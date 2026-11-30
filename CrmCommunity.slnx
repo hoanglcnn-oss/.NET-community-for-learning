@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CrmCommunity.Web/CrmCommunity.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CrmCommunity.Tests/CrmCommunity.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,6 +1,7 @@
 using CrmCommunity.Web.Common.Abstractions;
 using CrmCommunity.Web.Data;
 using CrmCommunity.Web.Data.Entities;
+using CrmCommunity.Web.Features.Attachments;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -13,6 +14,7 @@ public sealed class PostsController(
     AppDbContext db,
     ICurrentUser currentUser,
     IGroupAuthorizationService groupAuth,
+    IPostAttachmentService postAttachmentService,
     TimeProvider timeProvider,
     IValidator<CreatePostViewModel> createValidator,
     IValidator<EditPostViewModel> editValidator) : Controller
@@ -87,17 +89,56 @@ public sealed class PostsController(
             return Forbid();
         }
 
-        var post = new Post
+        AttachmentUploadInput? uploadInput = null;
+        Stream? uploadStream = null;
+        try
         {
-            Id = Guid.NewGuid(),
-            GroupId = model.GroupId,
-            AuthorUserId = userId,
-            Content = model.Content.Trim(),
-            CreatedAtUtc = timeProvider.GetUtcNow()
-        };
+            if (model.Attachment is not null)
+            {
+                uploadStream = model.Attachment.OpenReadStream();
+                uploadInput = new AttachmentUploadInput(
+                    model.Attachment.FileName,
+                    model.Attachment.Length,
+                    uploadStream);
+            }
 
-        db.Posts.Add(post);
-        await db.SaveChangesAsync(ct);
+            var createResult = await postAttachmentService.CreatePostAsync(
+                userId,
+                model.GroupId,
+                model.Content,
+                uploadInput,
+                ct);
+
+            if (!createResult.Succeeded)
+            {
+                ModelState.AddModelError(
+                    $"{nameof(PostFeedViewModel.CreateForm)}.{nameof(CreatePostViewModel.Attachment)}",
+                    createResult.ErrorMessage ?? "Tệp đính kèm không hợp lệ.");
+
+                if (model.ReturnGroupId.HasValue &&
+                    !await groupAuth.IsActiveMemberAsync(userId, model.ReturnGroupId.Value, ct))
+                {
+                    return Forbid();
+                }
+
+                var feedModel = await BuildFeedViewModelAsync(
+                    userId,
+                    model.ReturnGroupId,
+                    cursor: null,
+                    DefaultPageSize,
+                    createForm: model,
+                    ct);
+
+                return View(nameof(Index), feedModel);
+            }
+        }
+        finally
+        {
+            if (uploadStream is not null)
+            {
+                await uploadStream.DisposeAsync();
+            }
+        }
 
         TempData["SuccessMessage"] = "Đã đăng bài viết.";
         return RedirectToAction(nameof(Index), new { groupId = model.ReturnGroupId });
@@ -209,8 +250,21 @@ public sealed class PostsController(
             return Forbid();
         }
 
-        post.DeletedAtUtc = timeProvider.GetUtcNow();
+        var now = timeProvider.GetUtcNow();
+        post.DeletedAtUtc = now;
         post.DeletedByUserId = userId;
+
+        var activeAttachments = await db.Attachments
+            .Where(a => a.PostId == id)
+            .ToListAsync(ct);
+
+        foreach (var attachment in activeAttachments)
+        {
+            attachment.Status = AttachmentStatus.Deleted;
+            attachment.DeletedAtUtc = now;
+            attachment.DeletedByUserId = userId;
+        }
+
         await db.SaveChangesAsync(ct);
 
         TempData["SuccessMessage"] = "Đã xóa bài viết.";
@@ -269,12 +323,41 @@ public sealed class PostsController(
 
         var hasMore = rows.Count > pageSize;
         var pageRows = hasMore ? rows.Take(pageSize).ToList() : rows;
+        var postIds = pageRows.Select(p => p.Id).ToList();
+
+        var attachmentsByPost = postIds.Count == 0
+            ? new Dictionary<Guid, List<PostAttachmentViewModel>>()
+            : (await db.Attachments
+                .AsNoTracking()
+                .Where(a => postIds.Contains(a.PostId) && a.Status == AttachmentStatus.Ready)
+                .OrderBy(a => a.CreatedAtUtc)
+                .Select(a => new
+                {
+                    a.Id,
+                    a.PostId,
+                    a.OriginalFileName,
+                    a.ContentType,
+                    a.SizeBytes
+                })
+                .ToListAsync(ct))
+                .GroupBy(a => a.PostId)
+                .ToDictionary(
+                    g => g.Key,
+                    g => g.Select(a => new PostAttachmentViewModel(
+                        a.Id,
+                        a.OriginalFileName,
+                        a.ContentType,
+                        a.SizeBytes,
+                        AttachmentPolicy.IsInlineImageContentType(a.ContentType))).ToList());
 
         var posts = pageRows.Select(p =>
         {
             roleByGroup.TryGetValue(p.GroupId, out var role);
             var isAuthor = p.AuthorUserId == userId;
             var canDelete = isAuthor || role is GroupRole.Admin or GroupRole.Owner;
+            var postAttachments = attachmentsByPost.TryGetValue(p.Id, out var list)
+                ? (IReadOnlyList<PostAttachmentViewModel>)list
+                : [];
 
             return new PostFeedItemViewModel(
                 p.Id,
@@ -287,7 +370,8 @@ public sealed class PostsController(
                 p.CreatedAtUtc,
                 p.UpdatedAtUtc,
                 CanEdit: isAuthor,
-                CanDelete: canDelete);
+                CanDelete: canDelete,
+                Attachments: postAttachments);
         }).ToList();
 
         var nextCursor = hasMore && posts.Count > 0

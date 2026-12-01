@@ -4,6 +4,8 @@ using CrmCommunity.Web.Common.Security;
 using CrmCommunity.Web.Common.Storage;
 using CrmCommunity.Web.Data;
 using CrmCommunity.Web.Data.Entities;
+using CrmCommunity.Web.Features.Attachments;
+using FileSignatures;
 using FluentValidation;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Identity;
@@ -61,6 +63,9 @@ builder.Services.ConfigureApplicationCookie(options =>
 builder.Services.AddScoped<ICurrentUser, HttpContextCurrentUser>();
 builder.Services.AddScoped<IGroupAuthorizationService, GroupAuthorizationService>();
 builder.Services.AddSingleton<IFileStorage, LocalDiskFileStorage>();
+builder.Services.AddSingleton<IFileFormatInspector>(_ => new FileFormatInspector());
+builder.Services.AddSingleton<IAttachmentValidator, AttachmentValidator>();
+builder.Services.AddScoped<IPostAttachmentService, PostAttachmentService>();
 builder.Services.AddValidatorsFromAssemblyContaining<Program>();
 
 builder.Services.AddHealthChecks()

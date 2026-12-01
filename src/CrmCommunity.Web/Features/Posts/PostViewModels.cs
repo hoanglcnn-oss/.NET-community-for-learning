@@ -4,6 +4,13 @@ namespace CrmCommunity.Web.Features.Posts;
 
 public sealed record UserGroupOption(Guid GroupId, string GroupName, GroupRole Role);
 
+public sealed record PostAttachmentViewModel(
+    Guid Id,
+    string OriginalFileName,
+    string ContentType,
+    long SizeBytes,
+    bool IsImage);
+
 public sealed record PostFeedItemViewModel(
     Guid Id,
     Guid GroupId,
@@ -15,12 +22,14 @@ public sealed record PostFeedItemViewModel(
     DateTimeOffset CreatedAtUtc,
     DateTimeOffset? UpdatedAtUtc,
     bool CanEdit,
-    bool CanDelete);
+    bool CanDelete,
+    IReadOnlyList<PostAttachmentViewModel> Attachments);
 
 public sealed class CreatePostViewModel
 {
     public Guid GroupId { get; set; }
     public string Content { get; set; } = string.Empty;
+    public IFormFile? Attachment { get; set; }
     public Guid? ReturnGroupId { get; set; }
 }
 

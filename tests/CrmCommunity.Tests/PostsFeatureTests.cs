@@ -1,6 +1,7 @@
 using CrmCommunity.Web.Common.Abstractions;
 using CrmCommunity.Web.Data;
 using CrmCommunity.Web.Data.Entities;
+using CrmCommunity.Web.Features.Attachments;
 using CrmCommunity.Web.Features.Posts;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -140,6 +141,7 @@ public sealed class PostsFeatureTests
             db: new AppDbContext(options),
             currentUser: new StubCurrentUser(Guid.NewGuid()),
             groupAuth: new StubGroupAuthorizationService(isActiveMember),
+            postAttachmentService: new StubPostAttachmentService(),
             timeProvider: TimeProvider.System,
             createValidator: new CreatePostViewModelValidator(),
             editValidator: new EditPostViewModelValidator())
@@ -151,6 +153,17 @@ public sealed class PostsFeatureTests
         };
 
         return controller;
+    }
+
+    private sealed class StubPostAttachmentService : IPostAttachmentService
+    {
+        public Task<CreatePostResult> CreatePostAsync(
+            Guid userId,
+            Guid groupId,
+            string content,
+            AttachmentUploadInput? attachment,
+            CancellationToken ct = default)
+            => Task.FromResult(new CreatePostResult(true, Guid.NewGuid()));
     }
 
     private sealed class StubCurrentUser(Guid userId) : ICurrentUser

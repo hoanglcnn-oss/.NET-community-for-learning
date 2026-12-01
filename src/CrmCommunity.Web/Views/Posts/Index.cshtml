@@ -1,0 +1,191 @@
+@model CrmCommunity.Web.Features.Posts.PostFeedViewModel
+@{
+    ViewData["Title"] = Model.SelectedGroupName is null ? "Bảng tin" : $"Bảng tin — {Model.SelectedGroupName}";
+}
+
+<div class="row g-4 mt-1">
+    <div class="col-lg-3">
+        <div class="card shadow-sm">
+            <div class="card-header bg-white fw-semibold">Nhóm của bạn</div>
+            <div class="list-group list-group-flush">
+                <a asp-controller="Posts"
+                   asp-action="Index"
+                   class="list-group-item list-group-item-action d-flex justify-content-between align-items-center @(Model.SelectedGroupId is null ? "active" : "")">
+                    <span>Tất cả nhóm</span>
+                </a>
+                @foreach (var g in Model.Groups)
+                {
+                    var isActive = Model.SelectedGroupId == g.GroupId;
+                    <a asp-controller="Posts"
+                       asp-action="Index"
+                       asp-route-groupId="@g.GroupId"
+                       class="list-group-item list-group-item-action d-flex justify-content-between align-items-center @(isActive ? "active" : "")">
+                        <span class="text-truncate me-2">@g.GroupName</span>
+                        <span class="badge @(isActive ? "text-bg-light text-dark" : "text-bg-secondary")">@g.Role</span>
+                    </a>
+                }
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-9">
+        @if (TempData["SuccessMessage"] is string successMessage)
+        {
+            <div class="alert alert-success alert-dismissible fade show" role="alert">
+                @successMessage
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Đóng"></button>
+            </div>
+        }
+
+        <div class="d-flex justify-content-between align-items-center mb-3">
+            <h1 class="h4 mb-0">
+                @(Model.SelectedGroupName is null ? "Bảng tin tổng hợp" : Model.SelectedGroupName)
+            </h1>
+            <span class="text-muted small">Phân trang cursor (CreatedAtUtc, Id)</span>
+        </div>
+
+        @if (Model.Groups.Count == 0)
+        {
+            <div class="alert alert-warning">
+                Bạn chưa tham gia nhóm nào nên chưa thể đăng hoặc xem bài viết.
+            </div>
+        }
+        else
+        {
+            <div class="card shadow-sm mb-4">
+                <div class="card-header bg-white fw-semibold">Đăng bài mới</div>
+                <div class="card-body">
+                    <form asp-controller="Posts" asp-action="Create" method="post" novalidate>
+                        <input asp-for="CreateForm.ReturnGroupId" type="hidden" />
+                        <div asp-validation-summary="ModelOnly" class="alert alert-danger py-2" role="alert"></div>
+
+                        <div class="mb-3">
+                            <label asp-for="CreateForm.GroupId" class="form-label">Nhóm</label>
+                            <select asp-for="CreateForm.GroupId" class="form-select">
+                                @foreach (var g in Model.Groups)
+                                {
+                                    <option value="@g.GroupId">@g.GroupName (@g.Role)</option>
+                                }
+                            </select>
+                            <span asp-validation-for="CreateForm.GroupId" class="text-danger small"></span>
+                        </div>
+
+                        <div class="mb-3">
+                            <label asp-for="CreateForm.Content" class="form-label">Nội dung</label>
+                            <textarea asp-for="CreateForm.Content" class="form-control" rows="3" placeholder="Chia sẻ cập nhật, ghi chú hoặc câu hỏi cho nhóm..."></textarea>
+                            <span asp-validation-for="CreateForm.Content" class="text-danger small"></span>
+                        </div>
+
+                        <div class="d-flex justify-content-end">
+                            <button type="submit" class="btn btn-primary">Đăng bài</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        }
+
+        @if (Model.Posts.Count == 0)
+        {
+            <div class="card shadow-sm">
+                <div class="card-body text-center text-muted py-5">
+                    Chưa có bài viết nào trong phạm vi này.
+                </div>
+            </div>
+        }
+        else
+        {
+            <div class="d-flex flex-column gap-3">
+                @foreach (var post in Model.Posts)
+                {
+                    <article class="card shadow-sm">
+                        <div class="card-body">
+                            <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+                                <div>
+                                    <div class="fw-semibold">
+                                        @post.AuthorDisplayName
+                                        @if (!string.IsNullOrWhiteSpace(post.AuthorDepartment))
+                                        {
+                                            <span class="text-muted fw-normal small">· @post.AuthorDepartment</span>
+                                        }
+                                    </div>
+                                    <div class="small text-muted">
+                                        <a asp-controller="Posts"
+                                           asp-action="Index"
+                                           asp-route-groupId="@post.GroupId"
+                                           class="badge text-bg-light text-dark border text-decoration-none me-1">
+                                            @post.GroupName
+                                        </a>
+                                        <span>@post.CreatedAtUtc.ToLocalTime().ToString("dd/MM/yyyy HH:mm")</span>
+                                        @if (post.UpdatedAtUtc.HasValue)
+                                        {
+                                            <span class="ms-1 fst-italic">(đã chỉnh sửa)</span>
+                                        }
+                                    </div>
+                                </div>
+
+                                @if (post.CanEdit || post.CanDelete)
+                                {
+                                    <div class="d-flex gap-1">
+                                        @if (post.CanEdit)
+                                        {
+                                            <a asp-controller="Posts"
+                                               asp-action="Edit"
+                                               asp-route-id="@post.Id"
+                                               class="btn btn-sm btn-outline-secondary">Sửa</a>
+                                        }
+                                        @if (post.CanDelete)
+                                        {
+                                            <form asp-controller="Posts"
+                                                  asp-action="Delete"
+                                                  asp-route-id="@post.Id"
+                                                  asp-route-returnGroupId="@Model.SelectedGroupId"
+                                                  method="post"
+                                                  class="d-inline"
+                                                  onsubmit="return confirm('Bạn có chắc muốn xóa bài viết này không?');">
+                                                <button type="submit" class="btn btn-sm btn-outline-danger">Xóa</button>
+                                            </form>
+                                        }
+                                    </div>
+                                }
+                            </div>
+
+                            <p class="mb-0" style="white-space: pre-wrap;">@post.Content</p>
+                        </div>
+                    </article>
+                }
+            </div>
+
+            <div class="d-flex justify-content-between align-items-center mt-4">
+                <div>
+                    @if (!string.IsNullOrEmpty(Model.CurrentCursor))
+                    {
+                        <a asp-controller="Posts"
+                           asp-action="Index"
+                           asp-route-groupId="@Model.SelectedGroupId"
+                           asp-route-pageSize="@Model.PageSize"
+                           class="btn btn-outline-secondary btn-sm">
+                            ← Về đầu bảng tin
+                        </a>
+                    }
+                </div>
+                <div>
+                    @if (Model.HasMore && !string.IsNullOrEmpty(Model.NextCursor))
+                    {
+                        <a asp-controller="Posts"
+                           asp-action="Index"
+                           asp-route-groupId="@Model.SelectedGroupId"
+                           asp-route-cursor="@Model.NextCursor"
+                           asp-route-pageSize="@Model.PageSize"
+                           class="btn btn-outline-primary btn-sm">
+                            Tải bài cũ hơn →
+                        </a>
+                    }
+                </div>
+            </div>
+        }
+    </div>
+</div>
+
+@section Scripts {
+    <partial name="_ValidationScriptsPartial" />
+}

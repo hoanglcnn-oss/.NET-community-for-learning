@@ -1,0 +1,46 @@
+using CrmCommunity.Web.Data.Entities;
+
+namespace CrmCommunity.Web.Features.Posts;
+
+public sealed record UserGroupOption(Guid GroupId, string GroupName, GroupRole Role);
+
+public sealed record PostFeedItemViewModel(
+    Guid Id,
+    Guid GroupId,
+    string GroupName,
+    Guid AuthorUserId,
+    string AuthorDisplayName,
+    string? AuthorDepartment,
+    string Content,
+    DateTimeOffset CreatedAtUtc,
+    DateTimeOffset? UpdatedAtUtc,
+    bool CanEdit,
+    bool CanDelete);
+
+public sealed class CreatePostViewModel
+{
+    public Guid GroupId { get; set; }
+    public string Content { get; set; } = string.Empty;
+    public Guid? ReturnGroupId { get; set; }
+}
+
+public sealed class EditPostViewModel
+{
+    public Guid Id { get; set; }
+    public Guid GroupId { get; set; }
+    public string GroupName { get; set; } = string.Empty;
+    public string Content { get; set; } = string.Empty;
+}
+
+public sealed class PostFeedViewModel
+{
+    public Guid? SelectedGroupId { get; init; }
+    public string? SelectedGroupName { get; init; }
+    public required IReadOnlyList<UserGroupOption> Groups { get; init; }
+    public required IReadOnlyList<PostFeedItemViewModel> Posts { get; init; }
+    public string? CurrentCursor { get; init; }
+    public string? NextCursor { get; init; }
+    public bool HasMore { get; init; }
+    public int PageSize { get; init; }
+    public required CreatePostViewModel CreateForm { get; init; }
+}

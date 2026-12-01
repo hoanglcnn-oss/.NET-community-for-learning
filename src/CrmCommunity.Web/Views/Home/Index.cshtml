@@ -30,7 +30,10 @@
 
     <div class="col-md-7">
         <div class="card shadow-sm">
-            <div class="card-header bg-white fw-semibold">Nhóm đang tham gia</div>
+            <div class="card-header bg-white d-flex justify-content-between align-items-center">
+                <span class="fw-semibold">Nhóm đang tham gia</span>
+                <a asp-controller="Posts" asp-action="Index" class="btn btn-sm btn-primary">Mở bảng tin</a>
+            </div>
             <div class="card-body">
                 @if (Model.Groups.Count == 0)
                 {
@@ -42,7 +45,9 @@
                         @foreach (var g in Model.Groups)
                         {
                             <li class="list-group-item d-flex justify-content-between align-items-center px-0">
-                                <span>@g.GroupName</span>
+                                <a asp-controller="Posts" asp-action="Index" asp-route-groupId="@g.GroupId" class="text-decoration-none">
+                                    @g.GroupName
+                                </a>
                                 <span class="badge text-bg-secondary">@g.Role</span>
                             </li>
                         }

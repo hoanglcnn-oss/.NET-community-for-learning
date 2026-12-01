@@ -1,8 +1,57 @@
-﻿@{
-    ViewData["Title"] = "Home Page";
+﻿@model CrmCommunity.Web.Models.HomeIndexViewModel
+@{
+    ViewData["Title"] = "Trang chủ";
 }
 
-<div class="text-center">
-    <h1 class="display-4">Welcome</h1>
-    <p>Learn about <a href="https://learn.microsoft.com/aspnet/core">building Web apps with ASP.NET Core</a>.</p>
+<div class="row g-4 mt-1">
+    <div class="col-md-5">
+        <div class="card shadow-sm">
+            <div class="card-header bg-white fw-semibold">Tài khoản hiện tại</div>
+            <div class="card-body">
+                <dl class="row mb-0 small">
+                    <dt class="col-sm-4">Họ tên</dt>
+                    <dd class="col-sm-8">@Model.DisplayName</dd>
+
+                    <dt class="col-sm-4">Email</dt>
+                    <dd class="col-sm-8"><code>@Model.Email</code></dd>
+
+                    <dt class="col-sm-4">Phòng ban</dt>
+                    <dd class="col-sm-8">@(Model.Department ?? "—")</dd>
+
+                    <dt class="col-sm-4">CRM ID</dt>
+                    <dd class="col-sm-8"><code>@(Model.ExternalIdentityId ?? "—")</code></dd>
+
+                    <dt class="col-sm-4">UserId</dt>
+                    <dd class="col-sm-8 text-break"><code>@Model.UserId</code></dd>
+                </dl>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-md-7">
+        <div class="card shadow-sm">
+            <div class="card-header bg-white fw-semibold">Nhóm đang tham gia</div>
+            <div class="card-body">
+                @if (Model.Groups.Count == 0)
+                {
+                    <p class="text-muted mb-0">Bạn chưa là thành viên của nhóm nào.</p>
+                }
+                else
+                {
+                    <ul class="list-group list-group-flush">
+                        @foreach (var g in Model.Groups)
+                        {
+                            <li class="list-group-item d-flex justify-content-between align-items-center px-0">
+                                <span>@g.GroupName</span>
+                                <span class="badge text-bg-secondary">@g.Role</span>
+                            </li>
+                        }
+                    </ul>
+                }
+                <p class="text-muted small mt-3 mb-0">
+                    Vai trò trong nhóm được kiểm tra trực tiếp từ SQL ở mỗi request — không lưu trong cookie đăng nhập.
+                </p>
+            </div>
+        </div>
+    </div>
 </div>

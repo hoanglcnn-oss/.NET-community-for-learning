@@ -142,6 +142,7 @@ public sealed class PostsFeatureTests
             currentUser: new StubCurrentUser(Guid.NewGuid()),
             groupAuth: new StubGroupAuthorizationService(isActiveMember),
             postAttachmentService: new StubPostAttachmentService(),
+            feedService: new StubPostFeedService(),
             timeProvider: TimeProvider.System,
             createValidator: new CreatePostViewModelValidator(),
             editValidator: new EditPostViewModelValidator())
@@ -153,6 +154,38 @@ public sealed class PostsFeatureTests
         };
 
         return controller;
+    }
+
+    [Theory]
+    [InlineData("/", true)]
+    [InlineData("/Posts", true)]
+    [InlineData("/Groups/123", true)]
+    [InlineData("//evil.com", false)]
+    [InlineData("/\\evil.com", false)]
+    [InlineData("https://evil.com", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void LocalReturnUrl_IsValid_Prevents_Open_Redirects(string? url, bool expected)
+    {
+        Assert.Equal(expected, LocalReturnUrl.IsValid(url));
+    }
+
+    private sealed class StubPostFeedService : IPostFeedService
+    {
+        public Task<PostFeedViewModel> GetFeedAsync(
+            Guid userId,
+            Guid? groupId,
+            string? cursor,
+            int pageSize,
+            CreatePostViewModel? createForm = null,
+            CancellationToken ct = default)
+            => Task.FromResult(new PostFeedViewModel
+            {
+                Groups = [],
+                Posts = [],
+                PageSize = pageSize,
+                CreateForm = createForm ?? new CreatePostViewModel()
+            });
     }
 
     private sealed class StubPostAttachmentService : IPostAttachmentService

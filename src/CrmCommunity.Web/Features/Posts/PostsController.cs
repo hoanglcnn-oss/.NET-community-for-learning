@@ -15,12 +15,12 @@ public sealed class PostsController(
     ICurrentUser currentUser,
     IGroupAuthorizationService groupAuth,
     IPostAttachmentService postAttachmentService,
+    IPostFeedService feedService,
     TimeProvider timeProvider,
     IValidator<CreatePostViewModel> createValidator,
     IValidator<EditPostViewModel> editValidator) : Controller
 {
     private const int DefaultPageSize = 10;
-    private const int MaxPageSize = 50;
 
     [HttpGet]
     public async Task<IActionResult> Index(
@@ -34,13 +34,23 @@ public sealed class PostsController(
             return Challenge();
         }
 
-        if (groupId.HasValue && !await groupAuth.IsActiveMemberAsync(userId, groupId.Value, ct))
+        if (groupId.HasValue)
         {
-            return Forbid();
+            if (!await groupAuth.IsActiveMemberAsync(userId, groupId.Value, ct))
+            {
+                return Forbid();
+            }
+
+            return RedirectToAction("Details", "Groups", new { id = groupId.Value, cursor, pageSize });
         }
 
-        var normalizedPageSize = Math.Clamp(pageSize, 1, MaxPageSize);
-        var model = await BuildFeedViewModelAsync(userId, groupId, cursor, normalizedPageSize, createForm: null, ct);
+        var model = await feedService.GetFeedAsync(
+            userId,
+            groupId: null,
+            cursor,
+            pageSize,
+            new CreatePostViewModel { ReturnUrl = "/Posts" },
+            ct);
 
         return View(model);
     }
@@ -59,29 +69,11 @@ public sealed class PostsController(
         var validation = await createValidator.ValidateAsync(model, ct);
         if (!validation.IsValid)
         {
-            foreach (var error in validation.Errors)
-            {
-                var key = string.IsNullOrWhiteSpace(error.PropertyName)
-                    ? string.Empty
-                    : $"{nameof(PostFeedViewModel.CreateForm)}.{error.PropertyName}";
-                ModelState.AddModelError(key, error.ErrorMessage);
-            }
-
-            if (model.ReturnGroupId.HasValue &&
-                !await groupAuth.IsActiveMemberAsync(userId, model.ReturnGroupId.Value, ct))
-            {
-                return Forbid();
-            }
-
-            var feedModel = await BuildFeedViewModelAsync(
+            return await RejectCreateAsync(
                 userId,
-                model.ReturnGroupId,
-                cursor: null,
-                DefaultPageSize,
-                createForm: model,
+                model,
+                validation.Errors.Select(e => (e.PropertyName, e.ErrorMessage)),
                 ct);
-
-            return View(nameof(Index), feedModel);
         }
 
         if (!await groupAuth.IsActiveMemberAsync(userId, model.GroupId, ct))
@@ -111,25 +103,11 @@ public sealed class PostsController(
 
             if (!createResult.Succeeded)
             {
-                ModelState.AddModelError(
-                    $"{nameof(PostFeedViewModel.CreateForm)}.{nameof(CreatePostViewModel.Attachment)}",
-                    createResult.ErrorMessage ?? "Tệp đính kèm không hợp lệ.");
-
-                if (model.ReturnGroupId.HasValue &&
-                    !await groupAuth.IsActiveMemberAsync(userId, model.ReturnGroupId.Value, ct))
-                {
-                    return Forbid();
-                }
-
-                var feedModel = await BuildFeedViewModelAsync(
+                return await RejectCreateAsync(
                     userId,
-                    model.ReturnGroupId,
-                    cursor: null,
-                    DefaultPageSize,
-                    createForm: model,
+                    model,
+                    [(nameof(CreatePostViewModel.Attachment), createResult.ErrorMessage ?? "Tệp đính kèm không hợp lệ.")],
                     ct);
-
-                return View(nameof(Index), feedModel);
             }
         }
         finally
@@ -141,11 +119,13 @@ public sealed class PostsController(
         }
 
         TempData["SuccessMessage"] = "Đã đăng bài viết.";
-        return RedirectToAction(nameof(Index), new { groupId = model.ReturnGroupId });
+        return LocalReturnUrl.IsValid(model.ReturnUrl)
+            ? LocalRedirect(model.ReturnUrl!)
+            : RedirectToAction("Index", "Home");
     }
 
     [HttpGet]
-    public async Task<IActionResult> Edit(Guid id, CancellationToken ct = default)
+    public async Task<IActionResult> Edit(Guid id, string? returnUrl = null, CancellationToken ct = default)
     {
         if (currentUser.UserId is not { } userId)
         {
@@ -180,7 +160,8 @@ public sealed class PostsController(
             Id = post.Id,
             GroupId = post.GroupId,
             GroupName = post.GroupName,
-            Content = post.Content
+            Content = post.Content,
+            ReturnUrl = LocalReturnUrl.IsValid(returnUrl) ? returnUrl : null
         });
     }
 
@@ -227,12 +208,12 @@ public sealed class PostsController(
         await db.SaveChangesAsync(ct);
 
         TempData["SuccessMessage"] = "Đã cập nhật bài viết.";
-        return RedirectToAction(nameof(Index), new { groupId = post.GroupId });
+        return RedirectAfterMutation(model.ReturnUrl, post.GroupId);
     }
 
     [HttpPost]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> Delete(Guid id, Guid? returnGroupId = null, CancellationToken ct = default)
+    public async Task<IActionResult> Delete(Guid id, string? returnUrl = null, CancellationToken ct = default)
     {
         if (currentUser.UserId is not { } userId)
         {
@@ -254,11 +235,11 @@ public sealed class PostsController(
         post.DeletedAtUtc = now;
         post.DeletedByUserId = userId;
 
-        var activeAttachments = await db.Attachments
+        var attachments = await db.Attachments
             .Where(a => a.PostId == id)
             .ToListAsync(ct);
 
-        foreach (var attachment in activeAttachments)
+        foreach (var attachment in attachments)
         {
             attachment.Status = AttachmentStatus.Deleted;
             attachment.DeletedAtUtc = now;
@@ -268,138 +249,45 @@ public sealed class PostsController(
         await db.SaveChangesAsync(ct);
 
         TempData["SuccessMessage"] = "Đã xóa bài viết.";
-        return RedirectToAction(nameof(Index), new { groupId = returnGroupId });
+        return RedirectAfterMutation(returnUrl, post.GroupId);
     }
 
-    private async Task<PostFeedViewModel> BuildFeedViewModelAsync(
+    private IActionResult RedirectAfterMutation(string? returnUrl, Guid groupId) =>
+        LocalReturnUrl.IsValid(returnUrl)
+            ? LocalRedirect(returnUrl!)
+            : RedirectToAction("Details", "Groups", new { id = groupId });
+
+    private async Task<IActionResult> RejectCreateAsync(
         Guid userId,
-        Guid? groupId,
-        string? cursor,
-        int pageSize,
-        CreatePostViewModel? createForm,
+        CreatePostViewModel model,
+        IEnumerable<(string Property, string Message)> errors,
         CancellationToken ct)
     {
-        var groups = await db.GroupMembers
-            .AsNoTracking()
-            .Where(m => m.UserId == userId && m.RemovedAtUtc == null)
-            .OrderBy(m => m.Group.Name)
-            .Select(m => new UserGroupOption(m.GroupId, m.Group.Name, m.Role))
-            .ToListAsync(ct);
+        var errorList = errors.ToList();
 
-        var roleByGroup = groups.ToDictionary(g => g.GroupId, g => g.Role);
-
-        var query = db.Posts.AsNoTracking();
-        query = groupId.HasValue
-            ? query.Where(p => p.GroupId == groupId.Value)
-            : query.Where(p => db.GroupMembers.Any(m =>
-                m.GroupId == p.GroupId && m.UserId == userId && m.RemovedAtUtc == null));
-
-        string? appliedCursor = null;
-        if (FeedCursor.TryDecode(cursor, out var cursorTime, out var cursorId))
+        // Coming from a Group Feed: surface the error there instead of re-rendering the aggregated feed.
+        if (LocalReturnUrl.IsGroupUrl(model.ReturnUrl))
         {
-            appliedCursor = cursor;
-            query = query.Where(p =>
-                p.CreatedAtUtc < cursorTime ||
-                (p.CreatedAtUtc == cursorTime && p.Id.CompareTo(cursorId) < 0));
+            TempData["ErrorMessage"] = string.Join(" ", errorList.Select(e => e.Message));
+            return LocalRedirect(model.ReturnUrl!);
         }
 
-        var rows = await query
-            .OrderByDescending(p => p.CreatedAtUtc)
-            .ThenByDescending(p => p.Id)
-            .Take(pageSize + 1)
-            .Select(p => new
-            {
-                p.Id,
-                p.GroupId,
-                GroupName = p.Group.Name,
-                p.AuthorUserId,
-                AuthorDisplayName = p.AuthorUser.DisplayName,
-                AuthorDepartment = p.AuthorUser.Department,
-                p.Content,
-                p.CreatedAtUtc,
-                p.UpdatedAtUtc
-            })
-            .ToListAsync(ct);
-
-        var hasMore = rows.Count > pageSize;
-        var pageRows = hasMore ? rows.Take(pageSize).ToList() : rows;
-        var postIds = pageRows.Select(p => p.Id).ToList();
-
-        var attachmentsByPost = postIds.Count == 0
-            ? new Dictionary<Guid, List<PostAttachmentViewModel>>()
-            : (await db.Attachments
-                .AsNoTracking()
-                .Where(a => postIds.Contains(a.PostId) && a.Status == AttachmentStatus.Ready)
-                .OrderBy(a => a.CreatedAtUtc)
-                .Select(a => new
-                {
-                    a.Id,
-                    a.PostId,
-                    a.OriginalFileName,
-                    a.ContentType,
-                    a.SizeBytes
-                })
-                .ToListAsync(ct))
-                .GroupBy(a => a.PostId)
-                .ToDictionary(
-                    g => g.Key,
-                    g => g.Select(a => new PostAttachmentViewModel(
-                        a.Id,
-                        a.OriginalFileName,
-                        a.ContentType,
-                        a.SizeBytes,
-                        AttachmentPolicy.IsInlineImageContentType(a.ContentType))).ToList());
-
-        var posts = pageRows.Select(p =>
+        foreach (var (property, message) in errorList)
         {
-            roleByGroup.TryGetValue(p.GroupId, out var role);
-            var isAuthor = p.AuthorUserId == userId;
-            var canDelete = isAuthor || role is GroupRole.Admin or GroupRole.Owner;
-            var postAttachments = attachmentsByPost.TryGetValue(p.Id, out var list)
-                ? (IReadOnlyList<PostAttachmentViewModel>)list
-                : [];
+            var key = string.IsNullOrWhiteSpace(property)
+                ? string.Empty
+                : $"{nameof(PostFeedViewModel.CreateForm)}.{property}";
+            ModelState.AddModelError(key, message);
+        }
 
-            return new PostFeedItemViewModel(
-                p.Id,
-                p.GroupId,
-                p.GroupName,
-                p.AuthorUserId,
-                p.AuthorDisplayName,
-                p.AuthorDepartment,
-                p.Content,
-                p.CreatedAtUtc,
-                p.UpdatedAtUtc,
-                CanEdit: isAuthor,
-                CanDelete: canDelete,
-                Attachments: postAttachments);
-        }).ToList();
+        var feedModel = await feedService.GetFeedAsync(
+            userId,
+            groupId: null,
+            cursor: null,
+            DefaultPageSize,
+            model,
+            ct);
 
-        var nextCursor = hasMore && posts.Count > 0
-            ? FeedCursor.Encode(posts[^1].CreatedAtUtc, posts[^1].Id)
-            : null;
-
-        var selectedGroupName = groupId.HasValue
-            ? groups.FirstOrDefault(g => g.GroupId == groupId.Value)?.GroupName
-            : null;
-
-        var defaultGroupId = groupId ?? (groups.Count > 0 ? groups[0].GroupId : Guid.Empty);
-        var resolvedCreateForm = createForm ?? new CreatePostViewModel
-        {
-            GroupId = defaultGroupId,
-            ReturnGroupId = groupId
-        };
-
-        return new PostFeedViewModel
-        {
-            SelectedGroupId = groupId,
-            SelectedGroupName = selectedGroupName,
-            Groups = groups,
-            Posts = posts,
-            CurrentCursor = appliedCursor,
-            NextCursor = nextCursor,
-            HasMore = hasMore,
-            PageSize = pageSize,
-            CreateForm = resolvedCreateForm
-        };
+        return View(nameof(Index), feedModel);
     }
 }

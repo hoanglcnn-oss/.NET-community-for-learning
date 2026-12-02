@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using CrmCommunity.Web.Common.Abstractions;
 using CrmCommunity.Web.Data;
+using CrmCommunity.Web.Features.Posts;
 using CrmCommunity.Web.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -8,10 +9,18 @@ using Microsoft.EntityFrameworkCore;
 
 namespace CrmCommunity.Web.Controllers;
 
-public sealed class HomeController(ICurrentUser currentUser, AppDbContext db) : Controller
+public sealed class HomeController(
+    ICurrentUser currentUser,
+    AppDbContext db,
+    IPostFeedService feedService) : Controller
 {
+    private const int DefaultPageSize = 10;
+
     [Authorize]
-    public async Task<IActionResult> Index(CancellationToken ct)
+    public async Task<IActionResult> Index(
+        string? cursor = null,
+        int pageSize = DefaultPageSize,
+        CancellationToken ct = default)
     {
         if (currentUser.UserId is not { } userId)
         {
@@ -36,12 +45,13 @@ public sealed class HomeController(ICurrentUser currentUser, AppDbContext db) : 
             return Challenge();
         }
 
-        var groups = await db.GroupMembers
-            .AsNoTracking()
-            .Where(m => m.UserId == userId && m.RemovedAtUtc == null)
-            .OrderBy(m => m.Group.Name)
-            .Select(m => new UserGroupSummary(m.GroupId, m.Group.Name, m.Role))
-            .ToListAsync(ct);
+        var feed = await feedService.GetFeedAsync(
+            userId,
+            groupId: null,
+            cursor,
+            pageSize,
+            new CreatePostViewModel { ReturnUrl = "/" },
+            ct);
 
         return View(new HomeIndexViewModel
         {
@@ -50,7 +60,7 @@ public sealed class HomeController(ICurrentUser currentUser, AppDbContext db) : 
             Email = user.Email,
             Department = user.Department,
             ExternalIdentityId = user.ExternalIdentityId,
-            Groups = groups
+            Feed = feed
         });
     }
 

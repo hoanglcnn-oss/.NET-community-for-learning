@@ -5,6 +5,7 @@ using CrmCommunity.Web.Common.Storage;
 using CrmCommunity.Web.Data;
 using CrmCommunity.Web.Data.Entities;
 using CrmCommunity.Web.Features.Attachments;
+using CrmCommunity.Web.Features.Posts;
 using FileSignatures;
 using FluentValidation;
 using Microsoft.AspNetCore.Http.Features;
@@ -66,6 +67,7 @@ builder.Services.AddSingleton<IFileStorage, LocalDiskFileStorage>();
 builder.Services.AddSingleton<IFileFormatInspector>(_ => new FileFormatInspector());
 builder.Services.AddSingleton<IAttachmentValidator, AttachmentValidator>();
 builder.Services.AddScoped<IPostAttachmentService, PostAttachmentService>();
+builder.Services.AddScoped<IPostFeedService, PostFeedService>();
 builder.Services.AddValidatorsFromAssemblyContaining<Program>();
 
 builder.Services.AddHealthChecks()

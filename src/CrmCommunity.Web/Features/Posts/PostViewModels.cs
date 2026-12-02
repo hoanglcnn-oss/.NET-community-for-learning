@@ -30,7 +30,7 @@ public sealed class CreatePostViewModel
     public Guid GroupId { get; set; }
     public string Content { get; set; } = string.Empty;
     public IFormFile? Attachment { get; set; }
-    public Guid? ReturnGroupId { get; set; }
+    public string? ReturnUrl { get; set; }
 }
 
 public sealed class EditPostViewModel
@@ -39,6 +39,7 @@ public sealed class EditPostViewModel
     public Guid GroupId { get; set; }
     public string GroupName { get; set; } = string.Empty;
     public string Content { get; set; } = string.Empty;
+    public string? ReturnUrl { get; set; }
 }
 
 public sealed class PostFeedViewModel
@@ -53,3 +54,11 @@ public sealed class PostFeedViewModel
     public int PageSize { get; init; }
     public required CreatePostViewModel CreateForm { get; init; }
 }
+
+public sealed record PostFeedListPartialModel(
+    PostFeedViewModel Feed,
+    string ReturnUrl,
+    bool ShowGroupBadge,
+    string PagingController,
+    string PagingAction,
+    Guid? PagingRouteId);

@@ -1,0 +1,145 @@
+@using CrmCommunity.Web.Data.Entities
+@model CrmCommunity.Web.Features.Groups.GroupMembersViewModel
+@{
+    ViewData["Title"] = $"Thành viên — {Model.GroupName}";
+}
+
+<div class="mt-2">
+    @if (TempData["SuccessMessage"] is string successMessage)
+    {
+        <div class="alert alert-success alert-dismissible fade show" role="alert">
+            @successMessage
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Đóng"></button>
+        </div>
+    }
+    @if (TempData["ErrorMessage"] is string errorMessage)
+    {
+        <div class="alert alert-danger alert-dismissible fade show" role="alert">
+            @errorMessage
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Đóng"></button>
+        </div>
+    }
+
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+            <h1 class="h4 mb-0">Thành viên: @Model.GroupName</h1>
+            <div class="text-muted small">Vai trò của bạn: <span class="badge text-bg-secondary">@Model.MyRole</span></div>
+        </div>
+        <a asp-controller="Groups" asp-action="Details" asp-route-id="@Model.GroupId" class="btn btn-outline-secondary btn-sm">
+            ← Quay lại nhóm
+        </a>
+    </div>
+
+    @if (Model.CanModerate)
+    {
+        <div class="card shadow-sm mb-4">
+            <div class="card-header bg-white fw-semibold">Thêm thành viên mới</div>
+            <div class="card-body">
+                @if (Model.AvailableUsers.Count == 0)
+                {
+                    <p class="text-muted mb-0 small">Tất cả người dùng đang hoạt động đều đã ở trong nhóm này.</p>
+                }
+                else
+                {
+                    <form asp-controller="Groups" asp-action="AddMember" asp-route-id="@Model.GroupId" method="post" class="row g-2 align-items-end">
+                        <div class="col-md-6">
+                            <label for="targetUserId" class="form-label small">Người dùng</label>
+                            <select id="targetUserId" name="targetUserId" class="form-select">
+                                @foreach (var u in Model.AvailableUsers)
+                                {
+                                    <option value="@u.UserId">@u.DisplayName (@u.Email)@(string.IsNullOrWhiteSpace(u.Department) ? "" : $" — {u.Department}")</option>
+                                }
+                            </select>
+                        </div>
+
+                        <div class="col-md-3">
+                            <label for="role" class="form-label small">Vai trò</label>
+                            <select id="role" name="role" class="form-select">
+                                <option value="@GroupRole.Member">Member</option>
+                                @if (Model.IsOwner)
+                                {
+                                    <option value="@GroupRole.Admin">Admin</option>
+                                }
+                            </select>
+                        </div>
+
+                        <div class="col-md-3">
+                            <button type="submit" class="btn btn-primary w-100">Thêm vào nhóm</button>
+                        </div>
+                    </form>
+                }
+            </div>
+        </div>
+    }
+
+    <div class="card shadow-sm">
+        <div class="card-header bg-white fw-semibold">Danh sách thành viên (@Model.Members.Count)</div>
+        <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th>Thành viên</th>
+                        <th>Phòng ban</th>
+                        <th>Vai trò</th>
+                        <th>Tham gia</th>
+                        @if (Model.CanModerate)
+                        {
+                            <th class="text-end">Thao tác</th>
+                        }
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var m in Model.Members)
+                    {
+                        <tr>
+                            <td>
+                                <div class="fw-semibold">@m.DisplayName</div>
+                                <div class="small text-muted">@m.Email</div>
+                            </td>
+                            <td class="small">@(m.Department ?? "—")</td>
+                            <td>
+                                <span class="badge @(m.Role == GroupRole.Owner ? "text-bg-primary" : m.Role == GroupRole.Admin ? "text-bg-info" : "text-bg-secondary")">
+                                    @m.Role
+                                </span>
+                            </td>
+                            <td class="small text-muted">@m.JoinedAtUtc.ToLocalTime().ToString("dd/MM/yyyy")</td>
+                            @if (Model.CanModerate)
+                            {
+                                <td class="text-end">
+                                    <div class="d-inline-flex gap-1">
+                                        @if (m.CanChangeRole)
+                                        {
+                                            var targetRole = m.Role == GroupRole.Admin ? GroupRole.Member : GroupRole.Admin;
+                                            var btnLabel = m.Role == GroupRole.Admin ? "Hạ xuống Member" : "Nâng lên Admin";
+                                            <form asp-controller="Groups"
+                                                  asp-action="ChangeRole"
+                                                  asp-route-id="@Model.GroupId"
+                                                  asp-route-memberUserId="@m.UserId"
+                                                  method="post"
+                                                  class="d-inline">
+                                                <input type="hidden" name="newRole" value="@targetRole" />
+                                                <button type="submit" class="btn btn-sm btn-outline-secondary">@btnLabel</button>
+                                            </form>
+                                        }
+                                        @if (m.CanRemove)
+                                        {
+                                            <form asp-controller="Groups"
+                                                  asp-action="RemoveMember"
+                                                  asp-route-id="@Model.GroupId"
+                                                  asp-route-memberUserId="@m.UserId"
+                                                  method="post"
+                                                  class="d-inline"
+                                                  onsubmit="return confirm('Gỡ @m.DisplayName khỏi nhóm? Bài viết cũ vẫn giữ lại nhưng người này sẽ mất quyền truy cập ngay lập tức.');">
+                                                <button type="submit" class="btn btn-sm btn-outline-danger">Gỡ khỏi nhóm</button>
+                                            </form>
+                                        }
+                                    </div>
+                                </td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>

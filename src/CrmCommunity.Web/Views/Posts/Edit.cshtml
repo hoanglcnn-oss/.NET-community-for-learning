@@ -1,6 +1,10 @@
+@using CrmCommunity.Web.Features.Posts
 @model CrmCommunity.Web.Features.Posts.EditPostViewModel
 @{
     ViewData["Title"] = "Chỉnh sửa bài viết";
+    var cancelHref = LocalReturnUrl.IsValid(Model.ReturnUrl)
+        ? Model.ReturnUrl!
+        : Url.Action("Details", "Groups", new { id = Model.GroupId })!;
 }
 
 <div class="row justify-content-center mt-4">
@@ -15,6 +19,7 @@
                     <input asp-for="Id" type="hidden" />
                     <input asp-for="GroupId" type="hidden" />
                     <input asp-for="GroupName" type="hidden" />
+                    <input asp-for="ReturnUrl" type="hidden" />
                     <div asp-validation-summary="ModelOnly" class="alert alert-danger py-2" role="alert"></div>
 
                     <div class="mb-3">
@@ -24,7 +29,7 @@
                     </div>
 
                     <div class="d-flex justify-content-end gap-2">
-                        <a asp-controller="Posts" asp-action="Index" asp-route-groupId="@Model.GroupId" class="btn btn-outline-secondary">Hủy</a>
+                        <a href="@cancelHref" class="btn btn-outline-secondary">Hủy</a>
                         <button type="submit" class="btn btn-primary">Lưu thay đổi</button>
                     </div>
                 </form>

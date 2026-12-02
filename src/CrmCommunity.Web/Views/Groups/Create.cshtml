@@ -1,0 +1,38 @@
+@model CrmCommunity.Web.Features.Groups.CreateGroupViewModel
+@{
+    ViewData["Title"] = "Tạo nhóm mới";
+}
+
+<div class="row justify-content-center mt-4">
+    <div class="col-lg-6">
+        <div class="card shadow-sm">
+            <div class="card-header bg-white fw-semibold">Tạo nhóm mới</div>
+            <div class="card-body">
+                <form asp-controller="Groups" asp-action="Create" method="post" novalidate>
+                    <div asp-validation-summary="ModelOnly" class="alert alert-danger py-2" role="alert"></div>
+
+                    <div class="mb-3">
+                        <label asp-for="Name" class="form-label">Tên nhóm</label>
+                        <input asp-for="Name" class="form-control" placeholder="Ví dụ: Đội Kinh doanh Miền Nam" autofocus />
+                        <span asp-validation-for="Name" class="text-danger small"></span>
+                    </div>
+
+                    <div class="mb-3">
+                        <label asp-for="Description" class="form-label">Mô tả (tùy chọn)</label>
+                        <textarea asp-for="Description" class="form-control" rows="3" placeholder="Mục đích hoạt động hoặc phạm vi trao đổi của nhóm..."></textarea>
+                        <span asp-validation-for="Description" class="text-danger small"></span>
+                    </div>
+
+                    <div class="d-flex justify-content-end gap-2">
+                        <a asp-controller="Groups" asp-action="Index" class="btn btn-outline-secondary">Hủy</a>
+                        <button type="submit" class="btn btn-primary">Tạo nhóm</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+
+@section Scripts {
+    <partial name="_ValidationScriptsPartial" />
+}

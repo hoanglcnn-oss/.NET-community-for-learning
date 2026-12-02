@@ -71,7 +71,8 @@ builder.Services.AddScoped<IPostFeedService, PostFeedService>();
 builder.Services.AddValidatorsFromAssemblyContaining<Program>();
 
 builder.Services.AddHealthChecks()
-    .AddCheck<StorageWritableHealthCheck>("private_storage");
+    .AddCheck<StorageWritableHealthCheck>("private_storage")
+    .AddCheck<SqlServerHealthCheck>("sql_server");
 
 builder.Services.AddControllersWithViews();
 

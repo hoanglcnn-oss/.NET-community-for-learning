@@ -35,12 +35,14 @@ public sealed class GroupFeedViewModel
     public Guid GroupId { get; init; }
     public required string GroupName { get; init; }
     public string? GroupDescription { get; init; }
+    public string? OwnerDisplayName { get; init; }
     public GroupRole MyRole { get; init; }
     public int ActiveMemberCount { get; init; }
     public bool CanModerate { get; init; }
     public bool IsOwner { get; init; }
     public bool CanLeave { get; init; }
     public required PostFeedViewModel Feed { get; init; }
+    public GroupMembersViewModel? Membership { get; init; }
 }
 
 public sealed record GroupMemberItemViewModel(

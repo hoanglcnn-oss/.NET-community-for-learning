@@ -1,12 +1,19 @@
+@using CrmCommunity.Web.Data.Entities
 @using CrmCommunity.Web.Features.Attachments
 @using CrmCommunity.Web.Features.Posts
 @model CrmCommunity.Web.Features.Groups.GroupFeedViewModel
 @{
     ViewData["Title"] = Model.GroupName;
     var groupReturnUrl = $"/Groups/{Model.GroupId}";
+    var roleBadgeClass = Model.MyRole switch
+    {
+        GroupRole.Owner => "role-badge-owner",
+        GroupRole.Admin => "role-badge-admin",
+        _ => "role-badge-member"
+    };
 }
 
-<div class="mt-2">
+<div class="page-workspace">
     @if (TempData["SuccessMessage"] is string successMessage)
     {
         <div class="alert alert-success alert-dismissible fade show" role="alert">
@@ -22,95 +29,222 @@
         </div>
     }
 
-    <div class="card shadow-sm mb-4">
-        <div class="card-body d-flex flex-wrap justify-content-between align-items-start gap-3">
-            <div>
-                <div class="d-flex align-items-center gap-2 mb-1">
-                    <h1 class="h4 mb-0">@Model.GroupName</h1>
-                    <span class="badge text-bg-secondary">@Model.MyRole</span>
+    <section class="card group-hero-card">
+        <div class="group-cover-banner">
+            @if (!string.IsNullOrWhiteSpace(Model.OwnerDisplayName))
+            {
+                <div class="group-cover-owner">
+                    Nhóm của <strong>@Model.OwnerDisplayName</strong>
                 </div>
-                @if (!string.IsNullOrWhiteSpace(Model.GroupDescription))
-                {
-                    <p class="text-muted mb-1">@Model.GroupDescription</p>
-                }
-                <div class="small text-muted">@Model.ActiveMemberCount thành viên đang hoạt động</div>
+            }
+        </div>
+        <div class="group-hero-body align-items-center">
+            <div class="min-w-0">
+                <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                    <h1 class="page-title">@Model.GroupName</h1>
+                    <span class="role-badge @roleBadgeClass">@Model.MyRole</span>
+                </div>
+                <div class="small text-muted d-inline-flex align-items-center gap-1">
+                    <span class="icon" style="font-size: 16px;">groups</span>
+                    <span>@Model.ActiveMemberCount thành viên</span>
+                </div>
             </div>
 
-            <div class="d-flex flex-wrap gap-2">
-                <a asp-controller="Groups" asp-action="Members" asp-route-id="@Model.GroupId" class="btn btn-outline-primary btn-sm">
-                    Thành viên (@Model.ActiveMemberCount)
-                </a>
-                @if (Model.CanModerate)
+            <div class="d-flex flex-wrap align-items-center gap-2">
+                @if (Model.Membership is not null)
                 {
-                    <a asp-controller="Groups" asp-action="Edit" asp-route-id="@Model.GroupId" class="btn btn-outline-secondary btn-sm">
-                        Sửa nhóm
+                    <button type="button"
+                            class="btn btn-soft-primary btn-sm d-inline-flex align-items-center gap-1 px-3 py-2"
+                            data-open-members-dialog="true">
+                        <span class="icon" style="font-size: 17px;">group</span>
+                        <span>Thành viên (@Model.ActiveMemberCount)</span>
+                    </button>
+                }
+                else
+                {
+                    <a asp-controller="Groups" asp-action="Members" asp-route-id="@Model.GroupId" class="btn btn-soft-primary btn-sm d-inline-flex align-items-center gap-1 px-3 py-2">
+                        <span class="icon" style="font-size: 17px;">group</span>
+                        <span>Thành viên (@Model.ActiveMemberCount)</span>
                     </a>
                 }
-                @if (Model.CanLeave)
+                @if (Model.CanModerate)
                 {
-                    <form asp-controller="Groups"
-                          asp-action="Leave"
-                          asp-route-id="@Model.GroupId"
-                          method="post"
-                          class="d-inline"
-                          onsubmit="return confirm('Bạn có chắc muốn rời khỏi nhóm này? Bạn sẽ mất quyền xem bài viết và tệp đính kèm ngay lập tức.');">
-                        <button type="submit" class="btn btn-outline-warning btn-sm">Rời nhóm</button>
-                    </form>
+                    <a asp-controller="Groups" asp-action="Edit" asp-route-id="@Model.GroupId" class="btn btn-soft-neutral btn-sm d-inline-flex align-items-center gap-1 px-3 py-2">
+                        <span class="icon" style="font-size: 17px;">settings</span>
+                        <span>Sửa nhóm</span>
+                    </a>
                 }
-                @if (Model.IsOwner)
+                @if (Model.CanLeave || Model.IsOwner)
                 {
-                    <form asp-controller="Groups"
-                          asp-action="Delete"
-                          asp-route-id="@Model.GroupId"
-                          method="post"
-                          class="d-inline"
-                          onsubmit="return confirm('Bạn có chắc muốn xóa nhóm này không?');">
-                        <button type="submit" class="btn btn-outline-danger btn-sm">Xóa nhóm</button>
-                    </form>
+                    <div class="dropdown">
+                        <button type="button"
+                                class="btn btn-soft-neutral group-card-v2-more"
+                                data-bs-toggle="dropdown"
+                                aria-expanded="false"
+                                aria-label="Tùy chọn nhóm">
+                            <span class="icon" style="font-size: 18px;">more_horiz</span>
+                        </button>
+                        <ul class="dropdown-menu dropdown-menu-end action-dropdown-menu">
+                            @if (Model.CanLeave)
+                            {
+                                <li>
+                                    <form asp-controller="Groups"
+                                          asp-action="Leave"
+                                          asp-route-id="@Model.GroupId"
+                                          method="post"
+                                          class="m-0"
+                                          onsubmit="return confirm('Bạn có chắc muốn rời khỏi nhóm này? Bạn sẽ mất quyền xem bài viết và tệp đính kèm ngay lập tức.');">
+                                        <button type="submit" class="dropdown-item text-warning">
+                                            <span class="icon" style="font-size: 17px;">logout</span>
+                                            <span>Rời nhóm</span>
+                                        </button>
+                                    </form>
+                                </li>
+                            }
+                            @if (Model.IsOwner)
+                            {
+                                <li>
+                                    <form asp-controller="Groups"
+                                          asp-action="Delete"
+                                          asp-route-id="@Model.GroupId"
+                                          method="post"
+                                          class="m-0"
+                                          onsubmit="return confirm('Bạn có chắc muốn xóa nhóm này không?');">
+                                        <button type="submit" class="dropdown-item text-danger">
+                                            <span class="icon" style="font-size: 17px;">delete</span>
+                                            <span>Xóa nhóm</span>
+                                        </button>
+                                    </form>
+                                </li>
+                            }
+                        </ul>
+                    </div>
                 }
             </div>
         </div>
-    </div>
+    </section>
 
-    <div class="row g-4">
-        <div class="col-lg-8">
-            <div class="card shadow-sm mb-4">
-                <div class="card-header bg-white fw-semibold">Đăng bài trong @Model.GroupName</div>
-                <div class="card-body">
-                    <form asp-controller="Posts" asp-action="Create" method="post" enctype="multipart/form-data" novalidate>
-                        <input type="hidden" name="CreateForm.GroupId" value="@Model.GroupId" />
-                        <input type="hidden" name="CreateForm.ReturnUrl" value="@groupReturnUrl" />
+    <div class="feed-workspace" style="max-width: 100%;">
+        <section class="feed-column">
+            @{
+                var signedInName = User.Identity?.Name ?? "CC";
+                var localPart = signedInName.Split('@')[0];
+                var nameParts = localPart.Split(['.', '_', '-', ' '], StringSplitOptions.RemoveEmptyEntries);
+                var currentInitials = nameParts.Length >= 2
+                    ? $"{char.ToUpperInvariant(nameParts[0][0])}{char.ToUpperInvariant(nameParts[1][0])}"
+                    : localPart[..Math.Min(2, localPart.Length)].ToUpperInvariant();
+            }
+            <div class="card composer-trigger-card">
+                <span class="avatar" aria-hidden="true">@currentInitials</span>
+                <button type="button"
+                        class="composer-trigger-input"
+                        data-bs-toggle="modal"
+                        data-bs-target="#createPostModal">
+                    Bạn muốn chia sẻ điều gì trong @Model.GroupName?
+                </button>
+                <div class="composer-trigger-actions">
+                    <button type="button"
+                            class="composer-trigger-icon"
+                            title="Đính kèm file"
+                            aria-label="Đính kèm file"
+                            data-bs-toggle="modal"
+                            data-bs-target="#createPostModal"
+                            data-open-attachment="true">
+                        <span class="icon">attach_file</span>
+                    </button>
+                    <button type="button"
+                            class="composer-trigger-icon is-primary"
+                            title="Tạo bài viết"
+                            aria-label="Tạo bài viết"
+                            data-bs-toggle="modal"
+                            data-bs-target="#createPostModal">
+                        <span class="icon">edit_square</span>
+                    </button>
+                </div>
+            </div>
 
-                        <div class="mb-3">
-                            <label for="CreateForm_Content" class="form-label">Nội dung</label>
-                            <textarea id="CreateForm_Content" name="CreateForm.Content" class="form-control" rows="3" placeholder="Chia sẻ nội dung với thành viên nhóm..."></textarea>
+            <div class="modal fade create-post-modal" id="createPostModal" tabindex="-1" aria-labelledby="createPostModalLabel" aria-hidden="true">
+                <div class="modal-dialog modal-dialog-centered">
+                    <div class="modal-content">
+                        <div class="modal-header">
+                            <h2 class="modal-title" id="createPostModalLabel">Tạo bài viết</h2>
+                            <button type="button" class="composer-modal-close" data-bs-dismiss="modal" aria-label="Đóng">
+                                <span class="icon" style="font-size: 18px;">close</span>
+                            </button>
                         </div>
+                        <div class="modal-body">
+                            <form asp-controller="Posts" asp-action="Create" method="post" enctype="multipart/form-data" novalidate>
+                                <input type="hidden" name="CreateForm.GroupId" value="@Model.GroupId" />
+                                <input type="hidden" name="CreateForm.ReturnUrl" value="@groupReturnUrl" />
 
-                        <div class="mb-3">
-                            <label for="CreateForm_Attachment" class="form-label">Đính kèm ảnh hoặc tài liệu (tùy chọn)</label>
-                            <input id="CreateForm_Attachment" name="CreateForm.Attachment" type="file" class="form-control" accept="@AttachmentPolicy.AllowedExtensionsAcceptAttribute" />
-                            <div class="form-text">Hỗ trợ ảnh (.png, .jpg, .jpeg, .webp) và tài liệu (.pdf, .docx, .xlsx, .txt), tối đa 10 MB.</div>
-                        </div>
+                                <div class="d-flex align-items-center gap-3 mb-3">
+                                    <span class="avatar" aria-hidden="true">@currentInitials</span>
+                                    <div class="min-w-0">
+                                        <div class="fw-semibold text-truncate">@signedInName</div>
+                                        <span class="post-group-pill mt-1">
+                                            <span class="icon" style="font-size: 14px;">groups</span>
+                                            <span>@Model.GroupName</span>
+                                        </span>
+                                    </div>
+                                </div>
 
-                        <div class="d-flex justify-content-end">
-                            <button type="submit" class="btn btn-primary">Đăng bài</button>
+                                <div class="mb-2">
+                                    <label for="CreateForm_Content" class="visually-hidden">Nội dung</label>
+                                    <textarea id="CreateForm_Content"
+                                              name="CreateForm.Content"
+                                              class="form-control composer-modal-textarea"
+                                              rows="5"
+                                              placeholder="Chia sẻ nội dung với thành viên nhóm..."></textarea>
+                                </div>
+
+                                <div data-selected-file-wrap="true" hidden>
+                                    <div class="composer-modal-file-chip">
+                                        <span class="icon text-primary" style="font-size: 16px;">description</span>
+                                        <span class="text-truncate" data-selected-file-name="true"></span>
+                                        <button type="button" class="btn-close btn-close-sm ms-1" style="font-size: 10px;" data-clear-file="true" aria-label="Bỏ tệp đã chọn"></button>
+                                    </div>
+                                </div>
+
+                                <input id="CreateForm_Attachment"
+                                       name="CreateForm.Attachment"
+                                       type="file"
+                                       class="d-none"
+                                       accept="@AttachmentPolicy.AllowedExtensionsAcceptAttribute" />
+
+                                <div class="composer-modal-attach-box">
+                                    <span class="small fw-medium text-dark">Thêm vào bài viết của bạn</span>
+                                    <button type="button"
+                                            class="composer-modal-attach-btn"
+                                            data-trigger-file="true"
+                                            title="Đính kèm ảnh hoặc tài liệu (tối đa 10 MB)"
+                                            aria-label="Đính kèm ảnh hoặc tài liệu">
+                                        <span class="icon">attach_file</span>
+                                    </button>
+                                </div>
+
+                                <button type="submit" class="btn btn-primary w-100 py-2">Đăng bài</button>
+                            </form>
                         </div>
-                    </form>
+                    </div>
                 </div>
             </div>
 
             <partial name="_PostFeedList"
                      model="@(new PostFeedListPartialModel(Model.Feed, groupReturnUrl, ShowGroupBadge: false, PagingController: "Groups", PagingAction: "Details", PagingRouteId: Model.GroupId))" />
-        </div>
+        </section>
 
-        <div class="col-lg-4">
-            <div class="card shadow-sm">
-                <div class="card-header bg-white fw-semibold">Điều hướng nhanh</div>
-                <div class="list-group list-group-flush">
-                    <a asp-controller="Home" asp-action="Index" class="list-group-item list-group-item-action">← Về Bảng tin tổng hợp</a>
-                    <a asp-controller="Groups" asp-action="Index" class="list-group-item list-group-item-action">Danh sách nhóm của tôi</a>
-                </div>
+        <aside class="right-panel" aria-label="Thông tin nhóm">
+            <div class="card widget-card">
+                <h2 class="h6 fw-bold mb-2 text-dark">Giới thiệu</h2>
+                <p class="small text-secondary mb-0">
+                    @(string.IsNullOrWhiteSpace(Model.GroupDescription) ? "Nhóm chưa có mô tả chi tiết." : Model.GroupDescription)
+                </p>
             </div>
-        </div>
+        </aside>
     </div>
+
+    @if (Model.Membership is not null)
+    {
+        <partial name="_GroupMembersDialog" model="Model.Membership" />
+    }
 </div>

@@ -1,0 +1,117 @@
+@using CrmCommunity.Web.Data.Entities
+@model CrmCommunity.Web.Features.Groups.GroupsSidebarViewModel
+@functions {
+    private static string GetGroupInitials(string name)
+
+    {
+
+        if (string.IsNullOrWhiteSpace(name))
+
+            return "GR";
+
+        var parts = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+        if (parts.Length >= 2)
+
+            return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
+
+        return name[..Math.Min(2, name.Length)].ToUpperInvariant();
+
+    }
+
+
+
+    private static int GetToneIndex(Guid id)
+
+    {
+
+        return Math.Abs(id.GetHashCode()) % 6;
+
+    }
+
+
+
+    private static string GetRoleLabel(GroupRole role) => role switch
+
+    {
+
+        GroupRole.Owner => "Chủ nhóm",
+
+        GroupRole.Admin => "Quản trị viên",
+
+        _ => "Thành viên"
+
+    };
+}
+
+<aside class="groups-sidebar" id="groupsSidebar" aria-label="Điều hướng nhóm">
+    <div class="groups-sidebar-top">
+        <h2 class="groups-sidebar-title">Nhóm</h2>
+
+        <div class="groups-sidebar-search-wrap">
+            <span class="icon groups-sidebar-search-icon" aria-hidden="true">search</span>
+            <input type="search" class="groups-sidebar-search" placeholder="Tìm kiếm nhóm"
+                aria-label="Tìm kiếm nhóm trong danh sách" data-sidebar-group-search="true" />
+        </div>
+
+        <a asp-controller="Groups" asp-action="Create"
+            class="btn btn-soft-primary w-100 d-inline-flex align-items-center justify-content-center gap-1 mt-2">
+            <span class="icon" style="font-size: 18px;">add</span>
+            <span>Tạo nhóm mới</span>
+        </a>
+    </div>
+
+    <div class="groups-sidebar-divider"></div>
+
+    <div class="groups-sidebar-list-wrap">
+        <div class="groups-sidebar-section-head">
+            <span class="groups-sidebar-section-title">Nhóm bạn đã tham gia</span>
+            @if (Model.Groups.Count > 6)
+            {
+                <button type="button" class="groups-sidebar-see-all" data-sidebar-expand="true" aria-expanded="false">
+                    Xem tất cả
+                </button>
+            }
+            else
+            {
+                <a asp-controller="Groups" asp-action="Index" class="groups-sidebar-see-all">Xem tất cả</a>
+            }
+        </div>
+
+        @if (Model.Groups.Count == 0)
+
+        {
+            <p class="small text-muted px-2 mb-0">Bạn chưa tham gia nhóm nào.</p>
+        }
+
+        else
+
+        {
+            <div class="groups-sidebar-list" data-sidebar-group-list="true">
+                @for (var i = 0; i < Model.Groups.Count; i++)
+
+                {
+
+                    var g = Model.Groups[i];
+
+                    var isActive = Model.ActiveGroupId == g.Id;
+
+                    var isOverflow = i >= 6 && !isActive;
+                    <a asp-controller="Groups" asp-action="Details" asp-route-id="@g.Id"
+                        class="groups-sidebar-item @(isActive ? "is-active" : "") @(isOverflow ? "is-collapsed" : "")"
+                        data-sidebar-group-item="true" data-group-name="@g.Name.ToLowerInvariant()"
+                        data-is-overflow="@(isOverflow ? "true" : "false")">
+                        <span class="group-avatar-sq group-avatar-sq-sm group-tone-@GetToneIndex(g.Id)" aria-hidden="true">
+                            @GetGroupInitials(g.Name)
+                        </span>
+                        <span class="groups-sidebar-item-meta">
+                            <span class="groups-sidebar-item-name">@g.Name</span>
+                            <span class="groups-sidebar-item-sub">@g.ActiveMemberCount thành viên · @GetRoleLabel(g.Role)</span>
+                        </span>
+                    </a>
+                }
+            </div>
+            <p class="small text-muted px-2 mb-0 mt-2" data-sidebar-empty="true" hidden>Không tìm thấy nhóm phù hợp.</p>
+        }
+    </div>
+</aside>

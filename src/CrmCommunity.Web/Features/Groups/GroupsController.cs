@@ -139,6 +139,10 @@ public sealed class GroupsController(
                 g.Id,
                 g.Name,
                 g.Description,
+                OwnerDisplayName = g.Members
+                    .Where(m => m.RemovedAtUtc == null && m.Role == GroupRole.Owner)
+                    .Select(m => m.User.DisplayName)
+                    .FirstOrDefault() ?? g.CreatedByUser.DisplayName,
                 ActiveMemberCount = g.Members.Count(m => m.RemovedAtUtc == null)
             })
             .FirstOrDefaultAsync(ct);
@@ -160,17 +164,21 @@ public sealed class GroupsController(
             },
             ct);
 
+        var membership = await BuildMembersViewModelAsync(group.Id, group.Name, userId, myRole.Value, ct);
+
         return View(new GroupFeedViewModel
         {
             GroupId = group.Id,
             GroupName = group.Name,
             GroupDescription = group.Description,
+            OwnerDisplayName = group.OwnerDisplayName,
             MyRole = myRole.Value,
             ActiveMemberCount = group.ActiveMemberCount,
             CanModerate = GroupRolePolicy.CanModerate(myRole.Value),
             IsOwner = myRole.Value == GroupRole.Owner,
             CanLeave = GroupRolePolicy.CanLeaveGroup(myRole.Value),
-            Feed = feed
+            Feed = feed,
+            Membership = membership
         });
     }
 
@@ -296,9 +304,19 @@ public sealed class GroupsController(
             return NotFound();
         }
 
+        return View(await BuildMembersViewModelAsync(group.Id, group.Name, userId, myRole.Value, ct));
+    }
+
+    private async Task<GroupMembersViewModel> BuildMembersViewModelAsync(
+        Guid groupId,
+        string groupName,
+        Guid userId,
+        GroupRole myRole,
+        CancellationToken ct)
+    {
         var activeMembers = await db.GroupMembers
             .AsNoTracking()
-            .Where(m => m.GroupId == id && m.RemovedAtUtc == null)
+            .Where(m => m.GroupId == groupId && m.RemovedAtUtc == null)
             .OrderByDescending(m => m.Role)
             .ThenBy(m => m.JoinedAtUtc)
             .Select(m => new
@@ -319,11 +337,11 @@ public sealed class GroupsController(
             m.Department,
             m.Role,
             m.JoinedAtUtc,
-            CanChangeRole: GroupRolePolicy.CanChangeRole(myRole.Value, userId, m.UserId, m.Role, m.Role == GroupRole.Admin ? GroupRole.Member : GroupRole.Admin),
-            CanRemove: GroupRolePolicy.CanRemoveMember(myRole.Value, userId, m.UserId, m.Role)))
+            CanChangeRole: GroupRolePolicy.CanChangeRole(myRole, userId, m.UserId, m.Role, m.Role == GroupRole.Admin ? GroupRole.Member : GroupRole.Admin),
+            CanRemove: GroupRolePolicy.CanRemoveMember(myRole, userId, m.UserId, m.Role)))
             .ToList();
 
-        var canModerate = GroupRolePolicy.CanModerate(myRole.Value);
+        var canModerate = GroupRolePolicy.CanModerate(myRole);
         IReadOnlyList<AddGroupMemberOption> availableUsers = [];
         if (canModerate)
         {
@@ -340,16 +358,109 @@ public sealed class GroupsController(
                 .ToListAsync(ct);
         }
 
-        return View(new GroupMembersViewModel
+        return new GroupMembersViewModel
         {
-            GroupId = group.Id,
-            GroupName = group.Name,
-            MyRole = myRole.Value,
+            GroupId = groupId,
+            GroupName = groupName,
+            MyRole = myRole,
             CanModerate = canModerate,
-            IsOwner = myRole.Value == GroupRole.Owner,
+            IsOwner = myRole == GroupRole.Owner,
             Members = memberItems,
             AvailableUsers = availableUsers
-        });
+        };
+    }
+
+    [HttpPost("/Groups/{id:guid}/Members/AddBatch")]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> AddMembers(
+        Guid id,
+        Guid[]? targetUserIds,
+        string? returnUrl = null,
+        CancellationToken ct = default)
+    {
+        if (currentUser.UserId is not { } userId)
+        {
+            return Challenge();
+        }
+
+        var actorRole = await groupAuth.GetActiveRoleAsync(userId, id, ct);
+        if (actorRole is null || !GroupRolePolicy.CanAddMember(actorRole.Value, GroupRole.Member))
+        {
+            return Forbid();
+        }
+
+        var distinctIds = (targetUserIds ?? [])
+            .Where(x => x != Guid.Empty)
+            .Distinct()
+            .ToList();
+
+        if (distinctIds.Count == 0)
+        {
+            TempData["ErrorMessage"] = "Vui lòng chọn ít nhất một nhân viên.";
+            return RedirectToLocalOrDetails(id, returnUrl);
+        }
+
+        var existingMemberIds = await db.GroupMembers
+            .AsNoTracking()
+            .Where(m => m.GroupId == id && m.RemovedAtUtc == null && distinctIds.Contains(m.UserId))
+            .Select(m => m.UserId)
+            .ToListAsync(ct);
+
+        var candidateIds = distinctIds.Except(existingMemberIds).ToList();
+        if (candidateIds.Count == 0)
+        {
+            TempData["ErrorMessage"] = "Các nhân viên được chọn đều đã ở trong nhóm.";
+            return RedirectToLocalOrDetails(id, returnUrl);
+        }
+
+        var usersToAdd = await db.Users
+            .AsNoTracking()
+            .Where(u => u.IsActive && candidateIds.Contains(u.Id))
+            .Select(u => new { u.Id, u.DisplayName })
+            .ToListAsync(ct);
+
+        if (usersToAdd.Count == 0)
+        {
+            TempData["ErrorMessage"] = "Không tìm thấy người dùng hợp lệ để thêm vào nhóm.";
+            return RedirectToLocalOrDetails(id, returnUrl);
+        }
+
+        var now = timeProvider.GetUtcNow();
+        foreach (var user in usersToAdd)
+        {
+            db.GroupMembers.Add(new GroupMember
+            {
+                Id = Guid.NewGuid(),
+                GroupId = id,
+                UserId = user.Id,
+                Role = GroupRole.Member,
+                JoinedAtUtc = now
+            });
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        logger.LogInformation(
+            "Actor {ActorUserId} batch-added {Count} users to group {GroupId}.",
+            userId,
+            usersToAdd.Count,
+            id);
+
+        TempData["SuccessMessage"] = usersToAdd.Count == 1
+            ? $"Đã thêm {usersToAdd[0].DisplayName} vào nhóm với vai trò Member."
+            : $"Đã thêm {usersToAdd.Count} thành viên vào nhóm.";
+
+        return RedirectToLocalOrDetails(id, returnUrl);
+    }
+
+    private IActionResult RedirectToLocalOrDetails(Guid id, string? returnUrl)
+    {
+        if (!string.IsNullOrWhiteSpace(returnUrl) && Url.IsLocalUrl(returnUrl))
+        {
+            return LocalRedirect(returnUrl);
+        }
+
+        return RedirectToAction(nameof(Details), new { id });
     }
 
     [HttpPost("/Groups/{id:guid}/Members/Add")]
@@ -421,6 +532,7 @@ public sealed class GroupsController(
         Guid id,
         Guid memberUserId,
         GroupRole newRole,
+        string? returnUrl = null,
         CancellationToken ct = default)
     {
         if (currentUser.UserId is not { } userId)
@@ -460,12 +572,21 @@ public sealed class GroupsController(
             newRole);
 
         TempData["SuccessMessage"] = $"Đã đổi vai trò thành {newRole}.";
+        if (!string.IsNullOrWhiteSpace(returnUrl) && Url.IsLocalUrl(returnUrl))
+        {
+            return LocalRedirect(returnUrl);
+        }
+
         return RedirectToAction(nameof(Members), new { id });
     }
 
     [HttpPost("/Groups/{id:guid}/Members/{memberUserId:guid}/Remove")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> RemoveMember(Guid id, Guid memberUserId, CancellationToken ct = default)
+    public async Task<IActionResult> RemoveMember(
+        Guid id,
+        Guid memberUserId,
+        string? returnUrl = null,
+        CancellationToken ct = default)
     {
         if (currentUser.UserId is not { } userId)
         {
@@ -502,6 +623,11 @@ public sealed class GroupsController(
             id);
 
         TempData["SuccessMessage"] = "Đã gỡ thành viên khỏi nhóm.";
+        if (!string.IsNullOrWhiteSpace(returnUrl) && Url.IsLocalUrl(returnUrl))
+        {
+            return LocalRedirect(returnUrl);
+        }
+
         return RedirectToAction(nameof(Members), new { id });
     }
 

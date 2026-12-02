@@ -1,10 +1,39 @@
+@using CrmCommunity.Web.Data.Entities
 @model CrmCommunity.Web.Features.Groups.GroupListViewModel
 @{
     ViewData["Title"] = "Nhóm của tôi";
+
+    var adminGroups = Model.Groups.Where(g => g.MyRole is GroupRole.Owner or GroupRole.Admin).ToList();
+
+    var memberGroups = Model.Groups.Where(g => g.MyRole == GroupRole.Member).ToList();
+}
+@functions {
+    private static string GetGroupInitials(string name)
+
+    {
+
+        if (string.IsNullOrWhiteSpace(name))
+
+            return "GR";
+
+        var parts = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+        if (parts.Length >= 2)
+
+            return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
+
+        return name[..Math.Min(2, name.Length)].ToUpperInvariant();
+
+    }
+
+
+
+    private static int GetToneIndex(Guid id) => Math.Abs(id.GetHashCode()) % 6;
 }
 
-<div class="mt-2">
+<div class="page-workspace">
     @if (TempData["SuccessMessage"] is string successMessage)
+
     {
         <div class="alert alert-success alert-dismissible fade show" role="alert">
             @successMessage
@@ -12,65 +41,154 @@
         </div>
     }
 
-    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-        <div>
-            <h1 class="h4 mb-0">Nhóm của tôi</h1>
-            <div class="text-muted small">Chỉ hiển thị các nhóm bạn đang là thành viên hoạt động.</div>
-        </div>
-        <a asp-controller="Groups" asp-action="Create" class="btn btn-primary">+ Tạo nhóm mới</a>
-    </div>
-
-    <form asp-controller="Groups" asp-action="Index" method="get" class="row g-2 mb-4">
-        <div class="col-sm-8 col-md-5">
-            <input type="search" name="q" value="@Model.SearchQuery" class="form-control" placeholder="Tìm theo tên nhóm..." />
-        </div>
-        <div class="col-auto d-flex gap-2">
-            <button type="submit" class="btn btn-outline-primary">Tìm</button>
-            @if (!string.IsNullOrWhiteSpace(Model.SearchQuery))
-            {
-                <a asp-controller="Groups" asp-action="Index" class="btn btn-outline-secondary">Xóa lọc</a>
-            }
-        </div>
-    </form>
-
     @if (Model.Groups.Count == 0)
+
     {
-        <div class="card shadow-sm">
+        <div class="card">
             <div class="card-body text-center text-muted py-5">
-                Không tìm thấy nhóm nào phù hợp.
+                <span class="icon d-block mb-2" style="font-size: 36px;">groups</span>
+                <div>Không tìm thấy nhóm nào phù hợp.</div>
             </div>
         </div>
     }
+
     else
+
     {
-        <div class="row g-3">
-            @foreach (var g in Model.Groups)
-            {
-                <div class="col-md-6 col-lg-4">
-                    <div class="card shadow-sm h-100">
-                        <div class="card-body d-flex flex-column">
-                            <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
-                                <h2 class="h5 mb-0">
-                                    <a asp-controller="Groups" asp-action="Details" asp-route-id="@g.Id" class="text-decoration-none">
-                                        @g.Name
-                                    </a>
-                                </h2>
-                                <span class="badge text-bg-secondary">@g.MyRole</span>
+        @if (adminGroups.Count > 0)
+
+        {
+            <section class="group-section" aria-labelledby="adminSectionTitle">
+                <div class="section-header">
+                    <h2 class="section-heading admin-heading" id="adminSectionTitle">
+                        <span class="icon">shield_person</span>
+                        <span>Nhóm tôi quản trị</span>
+                        <span class="section-count">(@adminGroups.Count)</span>
+                    </h2>
+                </div>
+
+                <div class="group-grid group-grid-2col">
+                    @foreach (var g in adminGroups)
+
+                    {
+
+                        var isOwner = g.MyRole == GroupRole.Owner;
+                        <article class="card group-card-v2">
+                            <div class="group-card-v2-head">
+                                <span class="group-avatar-sq group-avatar-sq-lg group-tone-@GetToneIndex(g.Id)" aria-hidden="true">
+                                    @GetGroupInitials(g.Name)
+                                </span>
+                                <div class="group-card-v2-meta">
+                                    <h3 class="group-card-v2-title">
+                                        <a asp-controller="Groups" asp-action="Details" asp-route-id="@g.Id"
+                                            class="text-decoration-none text-dark">
+                                            @g.Name
+                                        </a>
+                                    </h3>
+                                    <div class="group-card-v2-sub">
+                                        <span class="icon" style="font-size: 15px;">groups</span>
+                                        <span>@g.ActiveMemberCount thành viên</span>
+                                    </div>
+                                </div>
+                                <span class="group-role-icon-badge"
+                                    title="@(isOwner ? "Chủ nhóm (Owner)" : "Quản trị viên (Admin)")">
+                                    <span class="icon" style="font-size: 18px;">@(isOwner ? "workspace_premium" :
+                            "verified_user")</span>
+                                </span>
                             </div>
-                            <p class="text-muted small flex-grow-1 mb-3">
-                                @(string.IsNullOrWhiteSpace(g.Description) ? "Chưa có mô tả." : g.Description)
+
+                            <p class="group-card-v2-desc">
+                                @(string.IsNullOrWhiteSpace(g.Description) ? "Chưa có mô tả cho nhóm này." : g.Description)
                             </p>
-                            <div class="d-flex justify-content-between align-items-center small text-muted border-top pt-2">
-                                <span>@g.ActiveMemberCount thành viên</span>
-                                <div class="d-flex gap-1">
-                                    <a asp-controller="Groups" asp-action="Members" asp-route-id="@g.Id" class="btn btn-sm btn-outline-secondary">Thành viên</a>
-                                    <a asp-controller="Groups" asp-action="Details" asp-route-id="@g.Id" class="btn btn-sm btn-primary">Mở nhóm</a>
+
+                            <div class="group-card-v2-actions">
+                                <a asp-controller="Groups" asp-action="Details" asp-route-id="@g.Id"
+                                    class="btn btn-soft-primary flex-grow-1">
+                                    Truy cập nhóm
+                                </a>
+                                <div class="dropdown">
+                                    <button type="button" class="btn btn-soft-neutral group-card-v2-more" data-bs-toggle="dropdown"
+                                        aria-expanded="false" aria-label="Tùy chọn nhóm @g.Name">
+                                        <span class="icon" style="font-size: 18px;">more_horiz</span>
+                                    </button>
+                                    <ul class="dropdown-menu dropdown-menu-end action-dropdown-menu">
+                                        <li>
+                                            <a asp-controller="Groups" asp-action="Members" asp-route-id="@g.Id"
+                                                class="dropdown-item">
+                                                <span class="icon" style="font-size: 17px;">group</span>
+                                                <span>Thành viên</span>
+                                            </a>
+                                        </li>
+                                        <li>
+                                            <a asp-controller="Groups" asp-action="Edit" asp-route-id="@g.Id" class="dropdown-item">
+                                                <span class="icon" style="font-size: 17px;">settings</span>
+                                                <span>Sửa nhóm</span>
+                                            </a>
+                                        </li>
+                                    </ul>
                                 </div>
                             </div>
-                        </div>
-                    </div>
+                        </article>
+                    }
                 </div>
-            }
-        </div>
+            </section>
+        }
+
+        @if (adminGroups.Count > 0 && memberGroups.Count > 0)
+
+        {
+            <hr class="my-4" style="border-color: var(--border); opacity: 1;" />
+        }
+
+        @if (memberGroups.Count > 0)
+
+        {
+            <section class="group-section" aria-labelledby="memberSectionTitle">
+                <div class="section-header">
+                    <h2 class="section-heading" id="memberSectionTitle">
+                        <span class="icon text-secondary">groups</span>
+                        <span>Nhóm tôi tham gia</span>
+                        <span class="section-count">(@memberGroups.Count)</span>
+                    </h2>
+                </div>
+
+                <div class="group-grid group-grid-2col">
+                    @foreach (var g in memberGroups)
+
+                    {
+                        <article class="card group-card-v2">
+                            <div class="group-card-v2-head">
+                                <span class="group-avatar-sq group-avatar-sq-lg group-tone-@GetToneIndex(g.Id)" aria-hidden="true">
+                                    @GetGroupInitials(g.Name)
+                                </span>
+                                <div class="group-card-v2-meta">
+                                    <h3 class="group-card-v2-title">
+                                        <a asp-controller="Groups" asp-action="Details" asp-route-id="@g.Id"
+                                            class="text-decoration-none text-dark">
+                                            @g.Name
+                                        </a>
+                                    </h3>
+                                    <div class="group-card-v2-sub">
+                                        <span class="icon" style="font-size: 15px;">groups</span>
+                                        <span>@g.ActiveMemberCount thành viên</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <p class="group-card-v2-desc">
+                                @(string.IsNullOrWhiteSpace(g.Description) ? "Chưa có mô tả cho nhóm này." : g.Description)
+                            </p>
+
+                            <div class="group-card-v2-actions">
+                                <a asp-controller="Groups" asp-action="Details" asp-route-id="@g.Id"
+                                    class="btn btn-soft-primary flex-grow-1">
+                                    Truy cập nhóm
+                                </a>
+                            </div>
+                        </article>
+                    }
+                </div>
+            </section>
+        }
     }
 </div>

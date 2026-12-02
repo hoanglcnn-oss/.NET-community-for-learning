@@ -1,0 +1,243 @@
+@using CrmCommunity.Web.Data.Entities
+@model CrmCommunity.Web.Features.Groups.GroupMembersViewModel
+@{
+    var dialogReturnUrl = $"/Groups/{Model.GroupId}?openMembers=1";
+
+    string GetInitials(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return "CC";
+        var parts = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length >= 2)
+            return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[^1][0])}";
+        return name[..Math.Min(2, name.Length)].ToUpperInvariant();
+    }
+
+    string GetRoleLabel(GroupRole role) => role switch
+    {
+        GroupRole.Owner => "Chủ nhóm",
+        GroupRole.Admin => "Quản trị viên",
+        _ => "Thành viên"
+    };
+
+    string GetRoleBadgeClass(GroupRole role) => role switch
+    {
+        GroupRole.Owner => "role-badge-owner",
+        GroupRole.Admin => "role-badge-admin",
+        _ => "role-badge-member"
+    };
+}
+
+<dialog id="membershipDialog" class="gm-dialog" aria-label="Quản lý thành viên">
+    <div class="gm-layout" id="gmLayout" data-stage="1">
+        <!-- BOX 1: DANH SÁCH THÀNH VIÊN -->
+        <section class="gm-panel" id="gmMembers">
+            <header class="gm-head">
+                <h2 id="gmTitle">Thành viên (@Model.Members.Count)</h2>
+                <button type="button" class="gm-close-btn" data-gm="close" aria-label="Đóng">
+                    <span class="icon" style="font-size: 18px;">close</span>
+                </button>
+            </header>
+
+            <div class="gm-tools">
+                <div class="gm-search-wrap">
+                    <span class="icon gm-search-icon" aria-hidden="true">search</span>
+                    <input type="search"
+                           class="gm-search"
+                           id="gmMemberSearch"
+                           placeholder="Tìm kiếm thành viên..."
+                           aria-label="Tìm kiếm thành viên" />
+                </div>
+                @if (Model.CanModerate)
+                {
+                    <button type="button"
+                            class="btn btn-primary btn-sm w-100 mt-2 d-inline-flex align-items-center justify-content-center gap-1"
+                            data-gm="expand"
+                            id="gmExpand">
+                        <span class="icon" style="font-size: 18px;">person_add</span>
+                        <span>Thêm thành viên</span>
+                    </button>
+                }
+            </div>
+
+            <div class="gm-list" id="gmMemberList">
+                @foreach (var m in Model.Members)
+                {
+                    var sub = string.IsNullOrWhiteSpace(m.Department) ? m.Email : $"{m.Department} · {m.Email}";
+                    <div class="gm-row"
+                         data-gm-member-item="true"
+                         data-search-text="@($"{m.DisplayName} {m.Email} {m.Department}".ToLowerInvariant())">
+                        <span class="avatar avatar-sm" aria-hidden="true">@GetInitials(m.DisplayName)</span>
+                        <div class="gm-row-meta">
+                            <div class="gm-row-name">@m.DisplayName</div>
+                            <div class="gm-row-sub" title="@sub">@sub</div>
+                        </div>
+                        <span class="role-badge @GetRoleBadgeClass(m.Role)">@GetRoleLabel(m.Role)</span>
+
+                        @if (m.CanChangeRole || m.CanRemove)
+                        {
+                            <div class="dropdown flex-shrink-0">
+                                <button type="button"
+                                        class="more-menu-btn more-menu-btn-sm"
+                                        data-bs-toggle="dropdown"
+                                        aria-expanded="false"
+                                        aria-label="Tùy chọn cho @m.DisplayName">
+                                    <span class="icon" style="font-size: 18px;">more_horiz</span>
+                                </button>
+                                <ul class="dropdown-menu dropdown-menu-end action-dropdown-menu">
+                                    @if (m.CanChangeRole)
+                                    {
+                                        var targetRole = m.Role == GroupRole.Admin ? GroupRole.Member : GroupRole.Admin;
+                                        var label = m.Role == GroupRole.Admin ? "Thu hồi quyền quản trị viên" : "Chỉ định làm quản trị viên";
+                                        <li>
+                                            <form asp-controller="Groups"
+                                                  asp-action="ChangeRole"
+                                                  asp-route-id="@Model.GroupId"
+                                                  asp-route-memberUserId="@m.UserId"
+                                                  method="post"
+                                                  class="m-0">
+                                                <input type="hidden" name="newRole" value="@targetRole" />
+                                                <input type="hidden" name="returnUrl" value="@dialogReturnUrl" />
+                                                <button type="submit" class="dropdown-item">
+                                                    <span class="icon" style="font-size: 16px;">admin_panel_settings</span>
+                                                    <span>@label</span>
+                                                </button>
+                                            </form>
+                                        </li>
+                                    }
+                                    @if (m.CanRemove)
+                                    {
+                                        <li>
+                                            <form asp-controller="Groups"
+                                                  asp-action="RemoveMember"
+                                                  asp-route-id="@Model.GroupId"
+                                                  asp-route-memberUserId="@m.UserId"
+                                                  method="post"
+                                                  class="m-0"
+                                                  onsubmit="return confirm('Gỡ @m.DisplayName khỏi nhóm? Bài viết cũ vẫn giữ lại nhưng người này sẽ mất quyền truy cập ngay lập tức.');">
+                                                <input type="hidden" name="returnUrl" value="@dialogReturnUrl" />
+                                                <button type="submit" class="dropdown-item text-danger">
+                                                    <span class="icon" style="font-size: 16px;">person_remove</span>
+                                                    <span>Xóa khỏi nhóm</span>
+                                                </button>
+                                            </form>
+                                        </li>
+                                    }
+                                </ul>
+                            </div>
+                        }
+                    </div>
+                }
+                <p class="small text-muted text-center py-4 mb-0" data-gm-member-empty="true" hidden>Không tìm thấy thành viên phù hợp.</p>
+            </div>
+        </section>
+
+        @if (Model.CanModerate)
+        {
+            <!-- BOX 2: CHỌN NHÂN VIÊN ĐỂ THÊM -->
+            <section class="gm-panel" id="gmCandidates" hidden>
+                <header class="gm-head">
+                    <h2>Thêm thành viên</h2>
+                    <button type="button" class="gm-close-btn" data-gm="cancel-add" aria-label="Đóng thêm thành viên">
+                        <span class="icon" style="font-size: 18px;">close</span>
+                    </button>
+                </header>
+
+                <div class="gm-tools">
+                    <div class="gm-search-wrap">
+                        <span class="icon gm-search-icon" aria-hidden="true">search</span>
+                        <input type="search"
+                               class="gm-search"
+                               id="gmCandidateSearch"
+                               placeholder="Tìm nhân viên..."
+                               aria-label="Tìm nhân viên" />
+                    </div>
+                </div>
+
+                <div class="gm-list" id="gmCandidateList">
+                    @if (Model.AvailableUsers.Count == 0)
+                    {
+                        <p class="small text-muted text-center py-4 px-3 mb-0">
+                            Tất cả nhân viên đang hoạt động đều đã ở trong nhóm này.
+                        </p>
+                    }
+                    else
+                    {
+                        @foreach (var u in Model.AvailableUsers)
+                        {
+                            var sub = string.IsNullOrWhiteSpace(u.Department) ? u.Email : $"{u.Department} · {u.Email}";
+                            <label class="gm-candidate-row"
+                                   data-gm-candidate-item="true"
+                                   data-user-id="@u.UserId"
+                                   data-user-name="@u.DisplayName"
+                                   data-user-sub="@sub"
+                                   data-user-initials="@GetInitials(u.DisplayName)"
+                                   data-search-text="@($"{u.DisplayName} {u.Email} {u.Department}".ToLowerInvariant())">
+                                <input type="checkbox" class="form-check-input gm-candidate-check" value="@u.UserId" />
+                                <span class="avatar avatar-sm" aria-hidden="true">@GetInitials(u.DisplayName)</span>
+                                <span class="gm-row-meta">
+                                    <span class="gm-row-name d-block">@u.DisplayName</span>
+                                    <span class="gm-row-sub d-block" title="@sub">@sub</span>
+                                </span>
+                            </label>
+                        }
+                        <p class="small text-muted text-center py-4 mb-0" data-gm-candidate-empty="true" hidden>Không tìm thấy nhân viên phù hợp.</p>
+                    }
+                </div>
+
+                <footer class="gm-footer">
+                    <p class="gm-footer-note">Chỉ hiển thị nhân viên chưa tham gia nhóm.</p>
+                    <button type="button" class="btn btn-soft-primary btn-sm w-100 mt-2 gm-mobile-review" data-gm="review" id="gmReview" hidden>
+                        Xem danh sách đã chọn
+                    </button>
+                </footer>
+            </section>
+
+            <!-- BOX 3: DANH SÁCH ĐÃ CHỌN & XÁC NHẬN -->
+            <section class="gm-panel gm-selected" id="gmSelected" hidden>
+                <header class="gm-head">
+                    <div class="d-flex align-items-center gap-2">
+                        <button type="button" class="gm-close-btn gm-mobile-back" data-gm="back-select" aria-label="Tiếp tục chọn">
+                            <span class="icon" style="font-size: 18px;">arrow_back</span>
+                        </button>
+                        <h2 id="gmSelectedTitle">Đã chọn (<span id="gmSelectedCount">0</span>)</h2>
+                    </div>
+                    <button type="button" class="gm-link-btn" data-gm="clear">Bỏ chọn tất cả</button>
+                </header>
+
+                <div class="gm-list" id="gmSelectedList"></div>
+
+                <footer class="gm-footer">
+                    <p class="gm-footer-note mb-2">Nhân viên sẽ được thêm trực tiếp với vai trò Thành viên.</p>
+                    <form asp-controller="Groups"
+                          asp-action="AddMembers"
+                          asp-route-id="@Model.GroupId"
+                          method="post"
+                          id="gmCommitForm">
+                        <input type="hidden" name="returnUrl" value="@dialogReturnUrl" />
+                        <div data-gm-selected-inputs="true"></div>
+                        <div class="d-flex gap-2">
+                            <button type="button" class="btn btn-soft-neutral btn-sm flex-fill py-2" data-gm="cancel-add">Hủy</button>
+                            <button type="submit" class="btn btn-primary btn-sm flex-fill py-2" id="gmCommit" disabled>Thêm</button>
+                        </div>
+                    </form>
+                </footer>
+            </section>
+        }
+    </div>
+
+    <!-- CẢNH BÁO KHI ĐÓNG / HỦY MÀ CHƯA LƯU -->
+    <div id="gmDiscard" class="gm-discard-overlay" role="alertdialog" aria-labelledby="gmDiscardTitle" aria-describedby="gmDiscardDescription" hidden>
+        <div class="gm-discard-card">
+            <div class="gm-discard-icon">
+                <span class="icon">warning</span>
+            </div>
+            <h3 id="gmDiscardTitle">Hủy thêm thành viên?</h3>
+            <p id="gmDiscardDescription">Bạn đang chọn nhân viên nhưng chưa lưu vào nhóm.</p>
+            <div class="gm-discard-actions">
+                <button type="button" class="btn btn-soft-neutral btn-sm flex-fill py-2" data-gm="keep">Tiếp tục chọn</button>
+                <button type="button" class="btn btn-danger btn-sm flex-fill py-2" data-gm="discard">Hủy thêm</button>
+            </div>
+        </div>
+    </div>
+</dialog>

@@ -412,6 +412,155 @@ public sealed class SqlServerIntegrationTests(CommunityWebAppFactory factory)
         }
     }
 
+    [Fact]
+    public async Task MultiReactions_Work_For_Posts_And_Comments_With_HardDelete_And_Auth_Checks()
+    {
+        using var ownerClient = factory.CreateNoRedirectClient();
+        using var outsiderClient = factory.CreateNoRedirectClient();
+        await IntegrationHttpHelper.SignInAsync(ownerClient, "owner@demo.local");
+        await IntegrationHttpHelper.SignInAsync(outsiderClient, "outsider@demo.local");
+
+        var groupId = await CreateGroupAsync(ownerClient, $"MultiReact-{Guid.NewGuid():N}");
+        var postText = $"Multi reaction post {Guid.NewGuid():N}";
+        await CreatePostAsync(ownerClient, groupId, postText);
+
+        Guid postId;
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            postId = await db.Posts
+                .Where(p => p.GroupId == groupId && p.Content == postText)
+                .Select(p => p.Id)
+                .SingleAsync();
+        }
+
+        // Create a comment on the post
+        var postToken = await IntegrationHttpHelper.GetAntiforgeryTokenAsync(ownerClient, $"/Posts/{postId}");
+        using (var commentForm = new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["__RequestVerificationToken"] = postToken,
+            ["Content"] = "Bình luận để react"
+        }))
+        {
+            var cResp = await ownerClient.PostAsync($"/Posts/{postId}/Comments", commentForm);
+            Assert.Equal(HttpStatusCode.Redirect, cResp.StatusCode);
+        }
+
+        Guid commentId;
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            commentId = await db.Comments
+                .Where(c => c.PostId == postId)
+                .Select(c => c.Id)
+                .SingleAsync();
+        }
+
+        // 1. Post reaction: Like -> Love -> Love (hard delete)
+        var likeResp = await SendReactionAjaxAsync(ownerClient, $"/Posts/{postId}/Like", postToken, "Like");
+        Assert.Equal("Like", likeResp.MyReaction);
+        Assert.Equal(1, likeResp.TotalCount);
+
+        var loveResp = await SendReactionAjaxAsync(ownerClient, $"/Posts/{postId}/Like", postToken, "Love");
+        Assert.Equal("Love", loveResp.MyReaction);
+        Assert.Equal(1, loveResp.TotalCount);
+
+        var unreactPostResp = await SendReactionAjaxAsync(ownerClient, $"/Posts/{postId}/Like", postToken, "Love");
+        Assert.Null(unreactPostResp.MyReaction);
+        Assert.Equal(0, unreactPostResp.TotalCount);
+
+        // 2. Comment reaction: Like -> Haha -> Haha (hard delete)
+        var cLikeResp = await SendReactionAjaxAsync(ownerClient, $"/Comments/{commentId}/Reaction", postToken, "Like");
+        Assert.Equal("Like", cLikeResp.MyReaction);
+        Assert.Equal(1, cLikeResp.TotalCount);
+
+        var cHahaResp = await SendReactionAjaxAsync(ownerClient, $"/Comments/{commentId}/Reaction", postToken, "Haha");
+        Assert.Equal("Haha", cHahaResp.MyReaction);
+        Assert.Equal(1, cHahaResp.TotalCount);
+
+        var cUnreactResp = await SendReactionAjaxAsync(ownerClient, $"/Comments/{commentId}/Reaction", postToken, "Haha");
+        Assert.Null(cUnreactResp.MyReaction);
+        Assert.Equal(0, cUnreactResp.TotalCount);
+
+        // 3. Invalid reaction type -> 400 BadRequest
+        using (var badForm = new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["__RequestVerificationToken"] = postToken,
+            ["reactionType"] = "NotAllowed"
+        }))
+        {
+            var badResp = await ownerClient.PostAsync($"/Comments/{commentId}/Reaction", badForm);
+            Assert.Equal(HttpStatusCode.BadRequest, badResp.StatusCode);
+        }
+
+        // 4. Outsider cannot react to comment -> 403 Forbidden
+        var outsiderToken = await IntegrationHttpHelper.GetAntiforgeryTokenAsync(outsiderClient, "/");
+        using (var outsiderForm = new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["__RequestVerificationToken"] = outsiderToken,
+            ["reactionType"] = "Like"
+        }))
+        {
+            await IntegrationHttpHelper.AssertForbiddenAsync(
+                outsiderClient,
+                await outsiderClient.PostAsync($"/Comments/{commentId}/Reaction", outsiderForm));
+        }
+
+        // 5. Soft-deleted comment cannot be reacted to -> 403 Forbidden
+        using (var delForm = new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["__RequestVerificationToken"] = postToken
+        }))
+        {
+            var delResp = await ownerClient.PostAsync($"/Comments/{commentId}/Delete", delForm);
+            Assert.Equal(HttpStatusCode.Redirect, delResp.StatusCode);
+        }
+
+        using (var deadForm = new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["__RequestVerificationToken"] = postToken,
+            ["reactionType"] = "Like"
+        }))
+        {
+            await IntegrationHttpHelper.AssertForbiddenAsync(
+                ownerClient,
+                await ownerClient.PostAsync($"/Comments/{commentId}/Reaction", deadForm));
+        }
+
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(0, await db.PostLikes.IgnoreQueryFilters().CountAsync(l => l.PostId == postId));
+            Assert.Equal(0, await db.CommentReactions.IgnoreQueryFilters().CountAsync(r => r.CommentId == commentId));
+        }
+    }
+
+    private static async Task<(string? MyReaction, int TotalCount)> SendReactionAjaxAsync(
+        HttpClient client,
+        string url,
+        string token,
+        string reactionType)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Content = new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["__RequestVerificationToken"] = token,
+                ["reactionType"] = reactionType
+            })
+        };
+        req.Headers.Add("X-Requested-With", "XMLHttpRequest");
+        var resp = await client.SendAsync(req);
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+
+        using var json = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        var myReaction = json.RootElement.TryGetProperty("myReaction", out var mr) && mr.ValueKind == JsonValueKind.String
+            ? mr.GetString()
+            : null;
+        var total = json.RootElement.GetProperty("likeCount").GetInt32();
+        return (myReaction, total);
+    }
+
     private static CommunityUser CreateStandaloneUser(string email, string? externalIdentityId) => new()
     {
         Id = Guid.NewGuid(),

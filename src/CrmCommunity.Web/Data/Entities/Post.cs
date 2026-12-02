@@ -31,6 +31,7 @@ public sealed class Comment
 
     public Post Post { get; set; } = null!;
     public CommunityUser AuthorUser { get; set; } = null!;
+    public ICollection<CommentReaction> Reactions { get; set; } = [];
 }
 
 public sealed class PostLike
@@ -39,7 +40,20 @@ public sealed class PostLike
     public Guid UserId { get; set; }
     public string ReactionType { get; set; } = "Like";
     public DateTimeOffset CreatedAtUtc { get; set; }
+    public DateTimeOffset? UpdatedAtUtc { get; set; }
 
     public Post Post { get; set; } = null!;
+    public CommunityUser User { get; set; } = null!;
+}
+
+public sealed class CommentReaction
+{
+    public Guid CommentId { get; set; }
+    public Guid UserId { get; set; }
+    public string ReactionType { get; set; } = "Like";
+    public DateTimeOffset CreatedAtUtc { get; set; }
+    public DateTimeOffset? UpdatedAtUtc { get; set; }
+
+    public Comment Comment { get; set; } = null!;
     public CommunityUser User { get; set; } = null!;
 }

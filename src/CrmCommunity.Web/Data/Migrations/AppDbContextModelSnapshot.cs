@@ -126,6 +126,35 @@ namespace CrmCommunity.Web.Data.Migrations
                     b.ToTable("Comments", "community");
                 });
 
+            modelBuilder.Entity("CrmCommunity.Web.Data.Entities.CommentReaction", b =>
+                {
+                    b.Property<Guid>("CommentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ReactionType")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("CommentId", "UserId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("CommentReactions", "community", t =>
+                        {
+                            t.HasCheckConstraint("CK_CommentReactions_ReactionType", "[ReactionType] IN ('Like', 'Love', 'Haha', 'Wow', 'Sad', 'Angry')");
+                        });
+                });
+
             modelBuilder.Entity("CrmCommunity.Web.Data.Entities.CommunityUser", b =>
                 {
                     b.Property<Guid>("Id")
@@ -342,11 +371,17 @@ namespace CrmCommunity.Web.Data.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("nvarchar(32)");
 
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
                     b.HasKey("PostId", "UserId");
 
                     b.HasIndex("UserId");
 
-                    b.ToTable("PostLikes", "community");
+                    b.ToTable("PostLikes", "community", t =>
+                        {
+                            t.HasCheckConstraint("CK_PostLikes_ReactionType", "[ReactionType] IN ('Like', 'Love', 'Haha', 'Wow', 'Sad', 'Angry')");
+                        });
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRole<System.Guid>", b =>
@@ -518,6 +553,25 @@ namespace CrmCommunity.Web.Data.Migrations
                     b.Navigation("Post");
                 });
 
+            modelBuilder.Entity("CrmCommunity.Web.Data.Entities.CommentReaction", b =>
+                {
+                    b.HasOne("CrmCommunity.Web.Data.Entities.Comment", "Comment")
+                        .WithMany("Reactions")
+                        .HasForeignKey("CommentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CrmCommunity.Web.Data.Entities.CommunityUser", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Comment");
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("CrmCommunity.Web.Data.Entities.Group", b =>
                 {
                     b.HasOne("CrmCommunity.Web.Data.Entities.CommunityUser", "CreatedByUser")
@@ -635,6 +689,11 @@ namespace CrmCommunity.Web.Data.Migrations
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("CrmCommunity.Web.Data.Entities.Comment", b =>
+                {
+                    b.Navigation("Reactions");
                 });
 
             modelBuilder.Entity("CrmCommunity.Web.Data.Entities.Group", b =>

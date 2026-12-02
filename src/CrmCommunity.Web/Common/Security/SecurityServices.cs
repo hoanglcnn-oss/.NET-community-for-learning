@@ -98,6 +98,15 @@ public sealed class GroupAuthorizationService(AppDbContext db) : IGroupAuthoriza
         return comment.AuthorUserId == userId || role is GroupRole.Admin or GroupRole.Owner;
     }
 
+    public async Task<bool> CanReactToCommentAsync(Guid userId, Guid commentId, CancellationToken ct = default)
+    {
+        return await db.Comments
+            .AsNoTracking()
+            .Where(c => c.Id == commentId && c.Post.DeletedAtUtc == null)
+            .AnyAsync(c => db.GroupMembers.Any(m =>
+                m.GroupId == c.Post.GroupId && m.UserId == userId && m.RemovedAtUtc == null), ct);
+    }
+
     public async Task<bool> CanDownloadAttachmentAsync(Guid userId, Guid attachmentId, CancellationToken ct = default)
     {
         return await db.Attachments

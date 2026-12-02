@@ -27,5 +27,6 @@ public interface IGroupAuthorizationService
     Task<bool> CanViewPostAsync(Guid userId, Guid postId, CancellationToken ct = default);
     Task<bool> CanDeletePostAsync(Guid userId, Guid postId, CancellationToken ct = default);
     Task<bool> CanDeleteCommentAsync(Guid userId, Guid commentId, CancellationToken ct = default);
+    Task<bool> CanReactToCommentAsync(Guid userId, Guid commentId, CancellationToken ct = default);
     Task<bool> CanDownloadAttachmentAsync(Guid userId, Guid attachmentId, CancellationToken ct = default);
 }

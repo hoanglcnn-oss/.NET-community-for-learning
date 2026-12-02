@@ -28,7 +28,11 @@ public sealed class AppDbContextModelTests
         var pkNames = postLikeEntity.FindPrimaryKey()!.Properties.Select(p => p.Name).ToArray();
         Assert.Equal([nameof(PostLike.PostId), nameof(PostLike.UserId)], pkNames);
 
-        var domainTypes = new[] { typeof(Group), typeof(GroupMember), typeof(Post), typeof(Comment), typeof(PostLike), typeof(Attachment) };
+        var commentReactionEntity = model.FindEntityType(typeof(CommentReaction))!;
+        var commentReactionPk = commentReactionEntity.FindPrimaryKey()!.Properties.Select(p => p.Name).ToArray();
+        Assert.Equal([nameof(CommentReaction.CommentId), nameof(CommentReaction.UserId)], commentReactionPk);
+
+        var domainTypes = new[] { typeof(Group), typeof(GroupMember), typeof(Post), typeof(Comment), typeof(PostLike), typeof(CommentReaction), typeof(Attachment) };
         foreach (var type in domainTypes)
         {
             var entityType = model.FindEntityType(type)!;

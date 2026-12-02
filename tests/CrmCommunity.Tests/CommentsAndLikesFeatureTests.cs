@@ -8,6 +8,7 @@ using CrmCommunity.Web.Features.Posts;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CrmCommunity.Tests;
 
@@ -62,6 +63,35 @@ public sealed class CommentsAndLikesFeatureTests
         Assert.IsType<ForbidResult>(result);
     }
 
+    [Theory]
+    [InlineData(null, true, "Like")]
+    [InlineData("", true, "Like")]
+    [InlineData("love", true, "Love")]
+    [InlineData("HAHA", true, "Haha")]
+    [InlineData("invalid-emoji", false, "")]
+    public void ReactionCatalog_TryNormalize_Validates_And_Normalizes(string? raw, bool expectedOk, string expectedCanonical)
+    {
+        var ok = ReactionCatalog.TryNormalize(raw, out var canonical);
+
+        Assert.Equal(expectedOk, ok);
+        Assert.Equal(expectedCanonical, canonical);
+    }
+
+    [Fact]
+    public async Task LikesController_Rejects_Invalid_ReactionType_And_Unauthorized_Comment_Reaction()
+    {
+        var controller = CreateLikesController(canViewPost: true, canReactToComment: false);
+
+        var badPostResult = await controller.Toggle(Guid.NewGuid(), reactionType: "Hack");
+        Assert.IsType<BadRequestObjectResult>(badPostResult);
+
+        var badCommentResult = await controller.ToggleComment(Guid.NewGuid(), reactionType: "Hack");
+        Assert.IsType<BadRequestObjectResult>(badCommentResult);
+
+        var forbidCommentResult = await controller.ToggleComment(Guid.NewGuid(), reactionType: "Love");
+        Assert.IsType<ForbidResult>(forbidCommentResult);
+    }
+
     [Fact]
     public async Task CommentsController_Create_And_Delete_Return_Forbid_When_Unauthorized()
     {
@@ -99,7 +129,7 @@ public sealed class CommentsAndLikesFeatureTests
         Assert.IsType<ForbidResult>(result);
     }
 
-    private static LikesController CreateLikesController(bool canViewPost)
+    private static LikesController CreateLikesController(bool canViewPost, bool canReactToComment = false)
     {
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseSqlServer("Server=localhost;Database=LikesGuardOnly;Trusted_Connection=True;")
@@ -108,8 +138,9 @@ public sealed class CommentsAndLikesFeatureTests
         return new LikesController(
             db: new AppDbContext(options),
             currentUser: new StubCurrentUser(Guid.NewGuid()),
-            groupAuth: new StubGroupAuthorizationService(canViewPost, canDeleteComment: false),
-            timeProvider: TimeProvider.System)
+            groupAuth: new StubGroupAuthorizationService(canViewPost, canDeleteComment: false, canReactToComment),
+            timeProvider: TimeProvider.System,
+            logger: NullLogger<LikesController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -139,7 +170,10 @@ public sealed class CommentsAndLikesFeatureTests
         public bool IsAuthenticated => true;
     }
 
-    private sealed class StubGroupAuthorizationService(bool canViewPost, bool canDeleteComment) : IGroupAuthorizationService
+    private sealed class StubGroupAuthorizationService(
+        bool canViewPost,
+        bool canDeleteComment,
+        bool canReactToComment = false) : IGroupAuthorizationService
     {
         public Task<GroupRole?> GetActiveRoleAsync(Guid userId, Guid groupId, CancellationToken ct = default)
             => Task.FromResult<GroupRole?>(canViewPost ? GroupRole.Member : null);
@@ -158,6 +192,9 @@ public sealed class CommentsAndLikesFeatureTests
 
         public Task<bool> CanDeleteCommentAsync(Guid userId, Guid commentId, CancellationToken ct = default)
             => Task.FromResult(canDeleteComment);
+
+        public Task<bool> CanReactToCommentAsync(Guid userId, Guid commentId, CancellationToken ct = default)
+            => Task.FromResult(canReactToComment);
 
         public Task<bool> CanDownloadAttachmentAsync(Guid userId, Guid attachmentId, CancellationToken ct = default)
             => Task.FromResult(canViewPost);

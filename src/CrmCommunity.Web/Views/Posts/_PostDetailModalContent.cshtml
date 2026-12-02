@@ -1,0 +1,310 @@
+@using CrmCommunity.Web.Features.Attachments
+@using CrmCommunity.Web.Features.Likes
+@using CrmCommunity.Web.Features.Posts
+@model CrmCommunity.Web.Features.Posts.PostDetailViewModel
+@{
+    var detailReturnUrl = $"/Posts/{Model.Post.Id}";
+
+    string GetInitials(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return "CC";
+        var parts = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length >= 2)
+            return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[^1][0])}";
+        return name[..Math.Min(2, name.Length)].ToUpperInvariant();
+    }
+
+    var commentPlaceholder = string.IsNullOrWhiteSpace(Model.CurrentUserDisplayName)
+        ? "Viết bình luận..."
+        : $"Bình luận dưới tên {Model.CurrentUserDisplayName}";
+}
+
+<div class="modal-header">
+    <div class="d-flex align-items-center gap-2 min-w-0">
+        <h2 class="modal-title h6 fw-bold mb-0 text-truncate">Bài viết của @Model.Post.AuthorDisplayName</h2>
+        <a asp-controller="Groups"
+           asp-action="Details"
+           asp-route-id="@Model.Post.GroupId"
+           class="badge text-bg-light text-dark border text-decoration-none">
+            @Model.Post.GroupName
+        </a>
+    </div>
+    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Đóng"></button>
+</div>
+
+<div class="modal-body p-0" data-post-modal-body="true" data-post-id="@Model.Post.Id" data-total-comments="@Model.TotalCommentCount">
+    <div class="p-3 p-md-4 border-bottom">
+        <div class="post-header mb-2">
+            <div class="post-author-block">
+                <div class="post-avatar-stack" aria-hidden="true">
+                    <span class="post-avatar-group">@GetInitials(Model.Post.GroupName)</span>
+                    <span class="post-avatar-author">@GetInitials(Model.Post.AuthorDisplayName)</span>
+                </div>
+                <div class="min-w-0">
+                    <div>
+                        <a asp-controller="Groups"
+                           asp-action="Details"
+                           asp-route-id="@Model.Post.GroupId"
+                           class="post-group-title">@Model.Post.GroupName</a>
+                    </div>
+                    <div class="post-meta">
+                        <span class="fw-medium">@Model.Post.AuthorDisplayName</span>
+                        <span>·</span>
+                        <span title="@Model.Post.CreatedAtUtc.ToLocalTime().ToString("dd/MM/yyyy HH:mm")">@RelativeTimeFormatter.Format(Model.Post.CreatedAtUtc)</span>
+                        @if (Model.Post.UpdatedAtUtc.HasValue)
+                        {
+                            <span>·</span>
+                            <span class="fst-italic">(đã chỉnh sửa)</span>
+                        }
+                    </div>
+                </div>
+            </div>
+
+            @if (Model.Post.CanEdit || Model.Post.CanDelete)
+            {
+                <div class="dropdown">
+                    <button type="button"
+                            class="more-menu-btn"
+                            data-bs-toggle="dropdown"
+                            aria-expanded="false"
+                            aria-label="Tùy chọn bài viết">
+                        <span class="icon">more_horiz</span>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end action-dropdown-menu shadow-sm">
+                        @if (Model.Post.CanEdit)
+                        {
+                            <li>
+                                <a asp-controller="Posts"
+                                   asp-action="Edit"
+                                   asp-route-id="@Model.Post.Id"
+                                   asp-route-returnUrl="@detailReturnUrl"
+                                   class="dropdown-item">
+                                    <span class="icon" style="font-size: 18px;">edit</span>
+                                    <span>Sửa</span>
+                                </a>
+                            </li>
+                        }
+                        @if (Model.Post.CanDelete)
+                        {
+                            <li>
+                                <form asp-controller="Posts"
+                                      asp-action="Delete"
+                                      asp-route-id="@Model.Post.Id"
+                                      asp-route-returnUrl="@(Model.ReturnUrl ?? "/")"
+                                      method="post"
+                                      class="m-0"
+                                      onsubmit="return confirm('Bạn có chắc muốn xóa bài viết này không?');">
+                                    <button type="submit" class="dropdown-item text-danger">
+                                        <span class="icon" style="font-size: 18px;">delete</span>
+                                        <span>Xóa</span>
+                                    </button>
+                                </form>
+                            </li>
+                        }
+                    </ul>
+                </div>
+            }
+        </div>
+
+        <p class="post-content mb-0">@Model.Post.Content</p>
+
+        @if (Model.Post.Attachments.Count > 0)
+        {
+            <div class="post-attachments mt-3">
+                @foreach (var att in Model.Post.Attachments)
+                {
+                    if (att.IsImage)
+                    {
+                        <div class="post-image-box">
+                            <img src="@Url.Action("Get", "Attachments", new { id = att.Id, inline = true })"
+                                 alt="@att.OriginalFileName"
+                                 loading="lazy"
+                                 class="img-fluid rounded d-block mb-2"
+                                 style="max-height: 420px;" />
+                            <div class="d-flex justify-content-between align-items-center small">
+                                <span class="text-muted text-truncate me-2">@att.OriginalFileName (@AttachmentPolicy.FormatFileSize(att.SizeBytes))</span>
+                                <a asp-controller="Attachments"
+                                   asp-action="Get"
+                                   asp-route-id="@att.Id"
+                                   class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center justify-content-center"
+                                   title="Tải xuống"
+                                   aria-label="Tải xuống @att.OriginalFileName">
+                                    <span class="icon" style="font-size: 18px;">download</span>
+                                </a>
+                            </div>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="post-file-card">
+                            <div class="d-flex align-items-center gap-2 min-w-0">
+                                <span class="icon text-primary">description</span>
+                                <div class="text-truncate">
+                                    <span class="fw-semibold small">@att.OriginalFileName</span>
+                                    <span class="text-muted small ms-1">(@AttachmentPolicy.FormatFileSize(att.SizeBytes))</span>
+                                </div>
+                            </div>
+                            <a asp-controller="Attachments"
+                               asp-action="Get"
+                               asp-route-id="@att.Id"
+                               class="btn btn-sm btn-outline-primary d-inline-flex align-items-center justify-content-center flex-shrink-0"
+                               title="Tải xuống"
+                               aria-label="Tải xuống @att.OriginalFileName">
+                                <span class="icon" style="font-size: 18px;">download</span>
+                            </a>
+                        </div>
+                    }
+                }
+            </div>
+        }
+
+        <div class="post-actions justify-content-between flex-wrap gap-2 mt-3 pt-2 border-top">
+            <partial name="_ReactionBar"
+                     model="@(new ReactionBarPartialModel(
+                         Url.Action("Toggle", "Likes", new { postId = Model.Post.Id })!,
+                         detailReturnUrl,
+                         Model.Post.Reactions ?? ReactionSummaryViewModel.Empty))" />
+            <span class="small text-muted d-inline-flex align-items-center gap-1"
+                  title="Số bình luận"
+                  aria-label="@Model.TotalCommentCount bình luận">
+                <span class="icon" style="font-size: 16px;">chat_bubble_outline</span>
+                <span>@Model.TotalCommentCount</span>
+            </span>
+        </div>
+    </div>
+
+    <div class="p-3 p-md-4">
+        @if (Model.Comments.Count == 0)
+        {
+            <div class="text-muted small text-center py-3">
+                Chưa có bình luận nào. Hãy là người đầu tiên bình luận.
+            </div>
+        }
+        else
+        {
+            <div class="d-flex flex-column gap-3">
+                @foreach (var c in Model.Comments)
+                {
+                    <div class="comment-row">
+                        <span class="avatar avatar-sm" aria-hidden="true">@GetInitials(c.AuthorDisplayName)</span>
+                        <div class="comment-bubble">
+                            <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
+                                <div>
+                                    <span class="fw-semibold small">@c.AuthorDisplayName</span>
+                                    @if (!string.IsNullOrWhiteSpace(c.AuthorDepartment))
+                                    {
+                                        <span class="text-muted small">· @c.AuthorDepartment</span>
+                                    }
+                                    <span class="text-muted small ms-2">@c.CreatedAtUtc.ToLocalTime().ToString("dd/MM/yyyy HH:mm")</span>
+                                    @if (c.UpdatedAtUtc.HasValue)
+                                    {
+                                        <span class="text-muted small fst-italic ms-1">(đã chỉnh sửa)</span>
+                                    }
+                                </div>
+
+                                @if (c.CanEdit || c.CanDelete)
+                                {
+                                    <div class="dropdown">
+                                        <button type="button"
+                                                class="more-menu-btn"
+                                                data-bs-toggle="dropdown"
+                                                aria-expanded="false"
+                                                aria-label="Tùy chọn bình luận">
+                                            <span class="icon" style="font-size: 16px;">more_horiz</span>
+                                        </button>
+                                        <ul class="dropdown-menu dropdown-menu-end action-dropdown-menu shadow-sm">
+                                            @if (c.CanEdit)
+                                            {
+                                                <li>
+                                                    <a asp-controller="Comments"
+                                                       asp-action="Edit"
+                                                       asp-route-id="@c.Id"
+                                                       asp-route-returnUrl="@detailReturnUrl"
+                                                       class="dropdown-item">
+                                                        <span class="icon" style="font-size: 16px;">edit</span>
+                                                        <span>Sửa</span>
+                                                    </a>
+                                                </li>
+                                            }
+                                            @if (c.CanDelete)
+                                            {
+                                                <li>
+                                                    <form asp-controller="Comments"
+                                                          asp-action="Delete"
+                                                          asp-route-id="@c.Id"
+                                                          asp-route-returnUrl="@detailReturnUrl"
+                                                          method="post"
+                                                          class="m-0"
+                                                          onsubmit="return confirm('Xóa bình luận này?');">
+                                                        <button type="submit" class="dropdown-item text-danger">
+                                                            <span class="icon" style="font-size: 16px;">delete</span>
+                                                            <span>Xóa</span>
+                                                        </button>
+                                                    </form>
+                                                </li>
+                                            }
+                                        </ul>
+                                    </div>
+                                }
+                            </div>
+                            <p class="mb-2 small" style="white-space: pre-wrap;">@c.Content</p>
+                            <partial name="_ReactionBar"
+                                     model="@(new ReactionBarPartialModel(
+                                         Url.Action("ToggleComment", "Likes", new { commentId = c.Id })!,
+                                         detailReturnUrl,
+                                         c.Reactions ?? ReactionSummaryViewModel.Empty,
+                                         Compact: true))" />
+                        </div>
+                    </div>
+                }
+            </div>
+
+            @if (Model.HasMoreComments)
+            {
+                <div class="text-center mt-3">
+                    <a asp-controller="Posts"
+                       asp-action="Details"
+                       asp-route-id="@Model.Post.Id"
+                       asp-route-commentsTake="@Model.NextCommentTake"
+                       asp-route-returnUrl="@Model.ReturnUrl"
+                       class="btn btn-outline-primary btn-sm"
+                       data-post-modal-reload="true">
+                        Xem thêm bình luận (@Model.DisplayedCommentCount / @Model.TotalCommentCount)
+                    </a>
+                </div>
+            }
+        }
+    </div>
+</div>
+
+<div class="modal-footer post-detail-sticky-footer">
+    <form asp-controller="Comments"
+          asp-action="Create"
+          asp-route-postId="@Model.Post.Id"
+          method="post"
+          class="w-100"
+          data-modal-comment-form="true"
+          data-post-id="@Model.Post.Id"
+          novalidate>
+        <input type="hidden" name="ReturnUrl" value="@detailReturnUrl" />
+        <div class="d-flex align-items-center gap-2 w-100">
+            <span class="avatar avatar-sm" aria-hidden="true">@GetInitials(Model.CurrentUserDisplayName)</span>
+            <div class="comment-pill-composer flex-grow-1">
+                <textarea name="Content"
+                          class="comment-pill-input"
+                          rows="1"
+                          maxlength="1000"
+                          placeholder="@commentPlaceholder"
+                          aria-label="@commentPlaceholder"
+                          data-comment-input="true"></textarea>
+                <button type="submit"
+                        class="comment-pill-send"
+                        title="Gửi bình luận"
+                        aria-label="Gửi bình luận">
+                    <span class="icon" style="font-size: 20px;">send</span>
+                </button>
+            </div>
+        </div>
+    </form>
+</div>

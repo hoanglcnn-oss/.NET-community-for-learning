@@ -1,0 +1,67 @@
+@using CrmCommunity.Web.Features.Likes
+@model ReactionBarPartialModel
+@{
+    var summary = Model.Summary;
+    var activeDef = ReactionCatalog.FindOrDefault(summary.MyReaction);
+    var isActive = !string.IsNullOrEmpty(summary.MyReaction);
+    var primaryReactionKey = summary.MyReaction ?? ReactionCatalog.DefaultKey;
+    var topDefs = summary.GetTopDefinitions(3);
+    var btnSizeClass = Model.Compact ? "btn-sm py-0 px-2" : "btn-sm";
+}
+
+<div class="reaction-bar" data-reaction-bar="true">
+    <div class="reaction-picker-wrap" data-reaction-picker-wrap="true">
+        <form action="@Model.ActionUrl"
+              method="post"
+              class="d-inline"
+              data-reaction-form="true"
+              data-reaction-primary-form="true">
+            @Html.AntiForgeryToken()
+            <input type="hidden" name="reactionType" value="@primaryReactionKey" data-reaction-primary-input="true" />
+            <input type="hidden" name="returnUrl" value="@Model.ReturnUrl" />
+            <button type="submit"
+                    class="btn @btnSizeClass @(Model.Compact ? "" : "post-action-btn") @(isActive ? "btn-primary" : "btn-outline-primary")"
+                    data-reaction-primary-btn="true"
+                    aria-pressed="@(isActive ? "true" : "false")">
+                <span data-reaction-primary-emoji="true">@activeDef.Emoji</span>
+                <span data-reaction-primary-label="true">@activeDef.Label</span>
+            </button>
+        </form>
+
+        <button type="button"
+                class="reaction-add-btn"
+                data-reaction-toggle-btn="true"
+                aria-expanded="false"
+                title="Chọn biểu cảm khác"
+                aria-label="Chọn biểu cảm khác">
+            <span class="icon" style="font-size: 18px;">add_reaction</span>
+        </button>
+
+        <div class="reaction-tray" role="menu" aria-label="Bảng chọn cảm xúc">
+            @foreach (var def in ReactionCatalog.All)
+            {
+                var isCurrent = string.Equals(summary.MyReaction, def.Key, StringComparison.OrdinalIgnoreCase);
+                <form action="@Model.ActionUrl"
+                      method="post"
+                      class="d-inline"
+                      data-reaction-form="true">
+                    @Html.AntiForgeryToken()
+                    <input type="hidden" name="reactionType" value="@def.Key" />
+                    <input type="hidden" name="returnUrl" value="@Model.ReturnUrl" />
+                    <button type="submit"
+                            class="reaction-tray-btn @(isCurrent ? "is-selected" : "")"
+                            data-reaction-choice="@def.Key"
+                            title="@def.Label"
+                            aria-label="@def.Label">
+                        @def.Emoji
+                    </button>
+                </form>
+            }
+        </div>
+    </div>
+
+    <span class="small text-muted @(summary.TotalCount > 0 ? "" : "d-none")" data-reaction-summary="true">
+        <span data-reaction-emojis="true">@string.Concat(topDefs.Select(d => d.Emoji))</span>
+        <span data-reaction-total="true">@summary.TotalCount</span>
+    </span>
+</div>

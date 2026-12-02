@@ -1,5 +1,6 @@
 using CrmCommunity.Web.Data.Entities;
 using CrmCommunity.Web.Features.Comments;
+using CrmCommunity.Web.Features.Likes;
 
 namespace CrmCommunity.Web.Features.Posts;
 
@@ -27,7 +28,8 @@ public sealed record PostFeedItemViewModel(
     IReadOnlyList<PostAttachmentViewModel> Attachments,
     int LikeCount = 0,
     bool IsLikedByCurrentUser = false,
-    int CommentCount = 0);
+    int CommentCount = 0,
+    ReactionSummaryViewModel? Reactions = null);
 
 public sealed class PostDetailViewModel
 {
@@ -38,6 +40,7 @@ public sealed class PostDetailViewModel
     public bool HasMoreComments { get; init; }
     public int NextCommentTake { get; init; }
     public string? ReturnUrl { get; init; }
+    public string? CurrentUserDisplayName { get; init; }
 }
 
 public sealed class CreatePostViewModel
@@ -77,3 +80,32 @@ public sealed record PostFeedListPartialModel(
     string PagingController,
     string PagingAction,
     Guid? PagingRouteId);
+
+public static class RelativeTimeFormatter
+{
+    public static string Format(DateTimeOffset createdAtUtc, DateTimeOffset? nowUtc = null)
+    {
+        var elapsed = (nowUtc ?? DateTimeOffset.UtcNow) - createdAtUtc.ToUniversalTime();
+        if (elapsed.TotalMinutes < 1)
+        {
+            return "Vừa xong";
+        }
+
+        if (elapsed.TotalHours < 1)
+        {
+            return $"{Math.Max(1, (int)elapsed.TotalMinutes)} phút";
+        }
+
+        if (elapsed.TotalDays < 1)
+        {
+            return $"{(int)elapsed.TotalHours} giờ";
+        }
+
+        if (elapsed.TotalDays < 7)
+        {
+            return $"{(int)elapsed.TotalDays} ngày";
+        }
+
+        return createdAtUtc.ToLocalTime().ToString("dd/MM/yyyy");
+    }
+}

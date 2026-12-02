@@ -3,6 +3,7 @@ using CrmCommunity.Web.Data;
 using CrmCommunity.Web.Data.Entities;
 using CrmCommunity.Web.Features.Attachments;
 using CrmCommunity.Web.Features.Comments;
+using CrmCommunity.Web.Features.Likes;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -30,6 +31,7 @@ public sealed class PostsController(
         Guid id,
         int commentsTake = DefaultCommentsTake,
         string? returnUrl = null,
+        bool modal = false,
         CancellationToken ct = default)
     {
         if (currentUser.UserId is not { } userId)
@@ -85,8 +87,26 @@ public sealed class PostsController(
                 AttachmentPolicy.IsInlineImageContentType(a.ContentType)))
             .ToListAsync(ct);
 
-        var likeCount = await db.PostLikes.AsNoTracking().CountAsync(l => l.PostId == id, ct);
-        var isLiked = await db.PostLikes.AsNoTracking().AnyAsync(l => l.PostId == id && l.UserId == userId, ct);
+        var postReactionRows = await db.PostLikes
+            .AsNoTracking()
+            .Where(l => l.PostId == id)
+            .GroupBy(l => l.ReactionType)
+            .Select(g => new { ReactionType = g.Key, Count = g.Count() })
+            .ToListAsync(ct);
+
+        var myPostReaction = await db.PostLikes
+            .AsNoTracking()
+            .Where(l => l.PostId == id && l.UserId == userId)
+            .Select(l => l.ReactionType)
+            .FirstOrDefaultAsync(ct);
+
+        var postReactionCounts = postReactionRows.ToDictionary(
+            x => x.ReactionType,
+            x => x.Count,
+            StringComparer.OrdinalIgnoreCase);
+        var postReactionTotal = postReactionCounts.Values.Sum();
+        var postReactionSummary = new ReactionSummaryViewModel(postReactionTotal, myPostReaction, postReactionCounts);
+
         var totalCommentCount = await db.Comments.AsNoTracking().CountAsync(c => c.PostId == id, ct);
 
         var rawComments = await db.Comments
@@ -108,18 +128,55 @@ public sealed class PostsController(
             })
             .ToListAsync(ct);
 
+        var commentIds = rawComments.Select(c => c.Id).ToList();
+
+        var commentReactionRows = commentIds.Count == 0
+            ? []
+            : await db.CommentReactions
+                .AsNoTracking()
+                .Where(r => commentIds.Contains(r.CommentId))
+                .GroupBy(r => new { r.CommentId, r.ReactionType })
+                .Select(g => new { g.Key.CommentId, g.Key.ReactionType, Count = g.Count() })
+                .ToListAsync(ct);
+
+        var myCommentReactions = commentIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await db.CommentReactions
+                .AsNoTracking()
+                .Where(r => commentIds.Contains(r.CommentId) && r.UserId == userId)
+                .ToDictionaryAsync(r => r.CommentId, r => r.ReactionType, ct);
+
+        var commentCountsById = commentReactionRows
+            .GroupBy(r => r.CommentId)
+            .ToDictionary(
+                g => g.Key,
+                g => (IReadOnlyDictionary<string, int>)g.ToDictionary(
+                    x => x.ReactionType,
+                    x => x.Count,
+                    StringComparer.OrdinalIgnoreCase));
+
         var comments = rawComments
-            .Select(c => new CommentItemViewModel(
-                c.Id,
-                c.PostId,
-                c.AuthorUserId,
-                c.AuthorDisplayName,
-                c.AuthorDepartment,
-                c.Content,
-                c.CreatedAtUtc,
-                c.UpdatedAtUtc,
-                CanEdit: c.AuthorUserId == userId,
-                CanDelete: c.AuthorUserId == userId || canModerate))
+            .Select(c =>
+            {
+                var cCounts = commentCountsById.TryGetValue(c.Id, out var dict)
+                    ? dict
+                    : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                myCommentReactions.TryGetValue(c.Id, out var cMyReaction);
+                var cSummary = new ReactionSummaryViewModel(cCounts.Values.Sum(), cMyReaction, cCounts);
+
+                return new CommentItemViewModel(
+                    c.Id,
+                    c.PostId,
+                    c.AuthorUserId,
+                    c.AuthorDisplayName,
+                    c.AuthorDepartment,
+                    c.Content,
+                    c.CreatedAtUtc,
+                    c.UpdatedAtUtc,
+                    CanEdit: c.AuthorUserId == userId,
+                    CanDelete: c.AuthorUserId == userId || canModerate,
+                    Reactions: cSummary);
+            })
             .ToList();
 
         var postItem = new PostFeedItemViewModel(
@@ -135,11 +192,18 @@ public sealed class PostsController(
             CanEdit: post.AuthorUserId == userId,
             CanDelete: post.AuthorUserId == userId || canModerate,
             Attachments: attachments,
-            LikeCount: likeCount,
-            IsLikedByCurrentUser: isLiked,
-            CommentCount: totalCommentCount);
+            LikeCount: postReactionTotal,
+            IsLikedByCurrentUser: myPostReaction is not null,
+            CommentCount: totalCommentCount,
+            Reactions: postReactionSummary);
 
-        return View(new PostDetailViewModel
+        var currentUserDisplayName = await db.Users
+            .AsNoTracking()
+            .Where(u => u.Id == userId)
+            .Select(u => u.DisplayName)
+            .FirstOrDefaultAsync(ct);
+
+        var detailModel = new PostDetailViewModel
         {
             Post = postItem,
             Comments = comments,
@@ -147,8 +211,13 @@ public sealed class PostsController(
             DisplayedCommentCount = comments.Count,
             HasMoreComments = totalCommentCount > comments.Count && clampedTake < MaxCommentsTake,
             NextCommentTake = Math.Min(clampedTake + DefaultCommentsTake, MaxCommentsTake),
-            ReturnUrl = LocalReturnUrl.IsValid(returnUrl) ? returnUrl : $"/Groups/{post.GroupId}"
-        });
+            ReturnUrl = LocalReturnUrl.IsValid(returnUrl) ? returnUrl : $"/Groups/{post.GroupId}",
+            CurrentUserDisplayName = currentUserDisplayName
+        };
+
+        return modal
+            ? PartialView("_PostDetailModalContent", detailModel)
+            : View(detailModel);
     }
 
     [HttpGet]

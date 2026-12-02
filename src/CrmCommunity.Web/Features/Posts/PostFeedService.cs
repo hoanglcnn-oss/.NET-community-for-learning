@@ -1,6 +1,7 @@
 using CrmCommunity.Web.Data;
 using CrmCommunity.Web.Data.Entities;
 using CrmCommunity.Web.Features.Attachments;
+using CrmCommunity.Web.Features.Likes;
 using Microsoft.EntityFrameworkCore;
 
 namespace CrmCommunity.Web.Features.Posts;
@@ -99,23 +100,30 @@ public sealed class PostFeedService(AppDbContext db) : IPostFeedService
                         a.SizeBytes,
                         AttachmentPolicy.IsInlineImageContentType(a.ContentType))).ToList());
 
-        var likeCounts = postIds.Count == 0
-            ? new Dictionary<Guid, int>()
+        var reactionRows = postIds.Count == 0
+            ? []
             : await db.PostLikes
                 .AsNoTracking()
                 .Where(l => postIds.Contains(l.PostId))
-                .GroupBy(l => l.PostId)
-                .Select(g => new { PostId = g.Key, Count = g.Count() })
-                .ToDictionaryAsync(x => x.PostId, x => x.Count, ct);
+                .GroupBy(l => new { l.PostId, l.ReactionType })
+                .Select(g => new { g.Key.PostId, g.Key.ReactionType, Count = g.Count() })
+                .ToListAsync(ct);
 
-        var likedPostIds = postIds.Count == 0
-            ? new HashSet<Guid>()
-            : (await db.PostLikes
+        var myReactions = postIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await db.PostLikes
                 .AsNoTracking()
                 .Where(l => postIds.Contains(l.PostId) && l.UserId == userId)
-                .Select(l => l.PostId)
-                .ToListAsync(ct))
-                .ToHashSet();
+                .ToDictionaryAsync(l => l.PostId, l => l.ReactionType, ct);
+
+        var countsByPost = reactionRows
+            .GroupBy(r => r.PostId)
+            .ToDictionary(
+                g => g.Key,
+                g => (IReadOnlyDictionary<string, int>)g.ToDictionary(
+                    x => x.ReactionType,
+                    x => x.Count,
+                    StringComparer.OrdinalIgnoreCase));
 
         var commentCounts = postIds.Count == 0
             ? new Dictionary<Guid, int>()
@@ -135,6 +143,13 @@ public sealed class PostFeedService(AppDbContext db) : IPostFeedService
                 ? (IReadOnlyList<PostAttachmentViewModel>)list
                 : [];
 
+            var counts = countsByPost.TryGetValue(p.Id, out var dict)
+                ? dict
+                : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            myReactions.TryGetValue(p.Id, out var myReaction);
+            var totalReactions = counts.Values.Sum();
+            var reactionSummary = new ReactionSummaryViewModel(totalReactions, myReaction, counts);
+
             return new PostFeedItemViewModel(
                 p.Id,
                 p.GroupId,
@@ -148,9 +163,10 @@ public sealed class PostFeedService(AppDbContext db) : IPostFeedService
                 CanEdit: isAuthor,
                 CanDelete: canDelete,
                 Attachments: postAttachments,
-                LikeCount: likeCounts.GetValueOrDefault(p.Id),
-                IsLikedByCurrentUser: likedPostIds.Contains(p.Id),
-                CommentCount: commentCounts.GetValueOrDefault(p.Id));
+                LikeCount: totalReactions,
+                IsLikedByCurrentUser: myReaction is not null,
+                CommentCount: commentCounts.GetValueOrDefault(p.Id),
+                Reactions: reactionSummary);
         }).ToList();
 
         var nextCursor = hasMore && posts.Count > 0

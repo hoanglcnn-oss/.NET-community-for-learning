@@ -1,3 +1,5 @@
+using CrmCommunity.Web.Features.Likes;
+
 namespace CrmCommunity.Web.Features.Comments;
 
 public sealed record CommentItemViewModel(
@@ -10,7 +12,8 @@ public sealed record CommentItemViewModel(
     DateTimeOffset CreatedAtUtc,
     DateTimeOffset? UpdatedAtUtc,
     bool CanEdit,
-    bool CanDelete);
+    bool CanDelete,
+    ReactionSummaryViewModel? Reactions = null);
 
 public sealed class CreateCommentViewModel
 {

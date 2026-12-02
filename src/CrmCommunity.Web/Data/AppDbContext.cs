@@ -15,6 +15,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<Post> Posts => Set<Post>();
     public DbSet<Comment> Comments => Set<Comment>();
     public DbSet<PostLike> PostLikes => Set<PostLike>();
+    public DbSet<CommentReaction> CommentReactions => Set<CommentReaction>();
     public DbSet<Attachment> Attachments => Set<Attachment>();
 
     protected override void OnModelCreating(ModelBuilder builder)
@@ -108,7 +109,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         builder.Entity<PostLike>(entity =>
         {
-            entity.ToTable("PostLikes");
+            entity.ToTable("PostLikes", t => t.HasCheckConstraint(
+                "CK_PostLikes_ReactionType",
+                "[ReactionType] IN ('Like', 'Love', 'Haha', 'Wow', 'Sad', 'Angry')"));
             entity.HasKey(x => new { x.PostId, x.UserId });
             entity.Property(x => x.ReactionType).HasMaxLength(32).IsRequired();
             entity.HasOne(x => x.Post)
@@ -120,6 +123,24 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
                 .HasForeignKey(x => x.UserId)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasQueryFilter(x => x.Post.DeletedAtUtc == null);
+        });
+
+        builder.Entity<CommentReaction>(entity =>
+        {
+            entity.ToTable("CommentReactions", t => t.HasCheckConstraint(
+                "CK_CommentReactions_ReactionType",
+                "[ReactionType] IN ('Like', 'Love', 'Haha', 'Wow', 'Sad', 'Angry')"));
+            entity.HasKey(x => new { x.CommentId, x.UserId });
+            entity.Property(x => x.ReactionType).HasMaxLength(32).IsRequired();
+            entity.HasOne(x => x.Comment)
+                .WithMany(c => c.Reactions)
+                .HasForeignKey(x => x.CommentId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.User)
+                .WithMany()
+                .HasForeignKey(x => x.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasQueryFilter(x => x.Comment.DeletedAtUtc == null && x.Comment.Post.DeletedAtUtc == null);
         });
 
         builder.Entity<Attachment>(entity =>

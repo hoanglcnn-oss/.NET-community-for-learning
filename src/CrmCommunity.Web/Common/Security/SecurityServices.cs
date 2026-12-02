@@ -76,6 +76,28 @@ public sealed class GroupAuthorizationService(AppDbContext db) : IGroupAuthoriza
         return post.AuthorUserId == userId || role is GroupRole.Admin or GroupRole.Owner;
     }
 
+    public async Task<bool> CanDeleteCommentAsync(Guid userId, Guid commentId, CancellationToken ct = default)
+    {
+        var comment = await db.Comments
+            .AsNoTracking()
+            .Where(c => c.Id == commentId && c.Post.DeletedAtUtc == null)
+            .Select(c => new { c.AuthorUserId, c.Post.GroupId })
+            .FirstOrDefaultAsync(ct);
+
+        if (comment is null)
+        {
+            return false;
+        }
+
+        var role = await GetActiveRoleAsync(userId, comment.GroupId, ct);
+        if (role is null)
+        {
+            return false;
+        }
+
+        return comment.AuthorUserId == userId || role is GroupRole.Admin or GroupRole.Owner;
+    }
+
     public async Task<bool> CanDownloadAttachmentAsync(Guid userId, Guid attachmentId, CancellationToken ct = default)
     {
         return await db.Attachments

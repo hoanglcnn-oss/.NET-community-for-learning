@@ -160,6 +160,9 @@ public sealed class GroupsFeatureTests
         public Task<bool> CanDeletePostAsync(Guid userId, Guid postId, CancellationToken ct = default)
             => Task.FromResult(activeRole is GroupRole.Owner or GroupRole.Admin);
 
+        public Task<bool> CanDeleteCommentAsync(Guid userId, Guid commentId, CancellationToken ct = default)
+            => Task.FromResult(activeRole is GroupRole.Owner or GroupRole.Admin);
+
         public Task<bool> CanDownloadAttachmentAsync(Guid userId, Guid attachmentId, CancellationToken ct = default)
             => Task.FromResult(activeRole.HasValue);
     }

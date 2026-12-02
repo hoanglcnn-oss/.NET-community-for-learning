@@ -1,4 +1,5 @@
 using CrmCommunity.Web.Data.Entities;
+using CrmCommunity.Web.Features.Comments;
 
 namespace CrmCommunity.Web.Features.Posts;
 
@@ -23,7 +24,21 @@ public sealed record PostFeedItemViewModel(
     DateTimeOffset? UpdatedAtUtc,
     bool CanEdit,
     bool CanDelete,
-    IReadOnlyList<PostAttachmentViewModel> Attachments);
+    IReadOnlyList<PostAttachmentViewModel> Attachments,
+    int LikeCount = 0,
+    bool IsLikedByCurrentUser = false,
+    int CommentCount = 0);
+
+public sealed class PostDetailViewModel
+{
+    public required PostFeedItemViewModel Post { get; init; }
+    public required IReadOnlyList<CommentItemViewModel> Comments { get; init; }
+    public int TotalCommentCount { get; init; }
+    public int DisplayedCommentCount { get; init; }
+    public bool HasMoreComments { get; init; }
+    public int NextCommentTake { get; init; }
+    public string? ReturnUrl { get; init; }
+}
 
 public sealed class CreatePostViewModel
 {

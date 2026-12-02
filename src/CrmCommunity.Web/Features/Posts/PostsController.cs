@@ -2,6 +2,7 @@ using CrmCommunity.Web.Common.Abstractions;
 using CrmCommunity.Web.Data;
 using CrmCommunity.Web.Data.Entities;
 using CrmCommunity.Web.Features.Attachments;
+using CrmCommunity.Web.Features.Comments;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -21,6 +22,134 @@ public sealed class PostsController(
     IValidator<EditPostViewModel> editValidator) : Controller
 {
     private const int DefaultPageSize = 10;
+    private const int DefaultCommentsTake = 20;
+    private const int MaxCommentsTake = 200;
+
+    [HttpGet("/Posts/{id:guid}")]
+    public async Task<IActionResult> Details(
+        Guid id,
+        int commentsTake = DefaultCommentsTake,
+        string? returnUrl = null,
+        CancellationToken ct = default)
+    {
+        if (currentUser.UserId is not { } userId)
+        {
+            return Challenge();
+        }
+
+        if (!await groupAuth.CanViewPostAsync(userId, id, ct))
+        {
+            return Forbid();
+        }
+
+        var post = await db.Posts
+            .AsNoTracking()
+            .Where(p => p.Id == id)
+            .Select(p => new
+            {
+                p.Id,
+                p.GroupId,
+                GroupName = p.Group.Name,
+                p.AuthorUserId,
+                AuthorDisplayName = p.AuthorUser.DisplayName,
+                AuthorDepartment = p.AuthorUser.Department,
+                p.Content,
+                p.CreatedAtUtc,
+                p.UpdatedAtUtc
+            })
+            .FirstOrDefaultAsync(ct);
+
+        if (post is null)
+        {
+            return NotFound();
+        }
+
+        var myRole = await groupAuth.GetActiveRoleAsync(userId, post.GroupId, ct);
+        if (myRole is null)
+        {
+            return Forbid();
+        }
+
+        var canModerate = myRole is GroupRole.Admin or GroupRole.Owner;
+        var clampedTake = Math.Clamp(commentsTake, 1, MaxCommentsTake);
+
+        var attachments = await db.Attachments
+            .AsNoTracking()
+            .Where(a => a.PostId == id && a.Status == AttachmentStatus.Ready)
+            .OrderBy(a => a.CreatedAtUtc)
+            .Select(a => new PostAttachmentViewModel(
+                a.Id,
+                a.OriginalFileName,
+                a.ContentType,
+                a.SizeBytes,
+                AttachmentPolicy.IsInlineImageContentType(a.ContentType)))
+            .ToListAsync(ct);
+
+        var likeCount = await db.PostLikes.AsNoTracking().CountAsync(l => l.PostId == id, ct);
+        var isLiked = await db.PostLikes.AsNoTracking().AnyAsync(l => l.PostId == id && l.UserId == userId, ct);
+        var totalCommentCount = await db.Comments.AsNoTracking().CountAsync(c => c.PostId == id, ct);
+
+        var rawComments = await db.Comments
+            .AsNoTracking()
+            .Where(c => c.PostId == id)
+            .OrderBy(c => c.CreatedAtUtc)
+            .ThenBy(c => c.Id)
+            .Take(clampedTake)
+            .Select(c => new
+            {
+                c.Id,
+                c.PostId,
+                c.AuthorUserId,
+                AuthorDisplayName = c.AuthorUser.DisplayName,
+                AuthorDepartment = c.AuthorUser.Department,
+                c.Content,
+                c.CreatedAtUtc,
+                c.UpdatedAtUtc
+            })
+            .ToListAsync(ct);
+
+        var comments = rawComments
+            .Select(c => new CommentItemViewModel(
+                c.Id,
+                c.PostId,
+                c.AuthorUserId,
+                c.AuthorDisplayName,
+                c.AuthorDepartment,
+                c.Content,
+                c.CreatedAtUtc,
+                c.UpdatedAtUtc,
+                CanEdit: c.AuthorUserId == userId,
+                CanDelete: c.AuthorUserId == userId || canModerate))
+            .ToList();
+
+        var postItem = new PostFeedItemViewModel(
+            post.Id,
+            post.GroupId,
+            post.GroupName,
+            post.AuthorUserId,
+            post.AuthorDisplayName,
+            post.AuthorDepartment,
+            post.Content,
+            post.CreatedAtUtc,
+            post.UpdatedAtUtc,
+            CanEdit: post.AuthorUserId == userId,
+            CanDelete: post.AuthorUserId == userId || canModerate,
+            Attachments: attachments,
+            LikeCount: likeCount,
+            IsLikedByCurrentUser: isLiked,
+            CommentCount: totalCommentCount);
+
+        return View(new PostDetailViewModel
+        {
+            Post = postItem,
+            Comments = comments,
+            TotalCommentCount = totalCommentCount,
+            DisplayedCommentCount = comments.Count,
+            HasMoreComments = totalCommentCount > comments.Count && clampedTake < MaxCommentsTake,
+            NextCommentTake = Math.Min(clampedTake + DefaultCommentsTake, MaxCommentsTake),
+            ReturnUrl = LocalReturnUrl.IsValid(returnUrl) ? returnUrl : $"/Groups/{post.GroupId}"
+        });
+    }
 
     [HttpGet]
     public async Task<IActionResult> Index(
@@ -244,6 +373,16 @@ public sealed class PostsController(
             attachment.Status = AttachmentStatus.Deleted;
             attachment.DeletedAtUtc = now;
             attachment.DeletedByUserId = userId;
+        }
+
+        var comments = await db.Comments
+            .Where(c => c.PostId == id)
+            .ToListAsync(ct);
+
+        foreach (var comment in comments)
+        {
+            comment.DeletedAtUtc = now;
+            comment.DeletedByUserId = userId;
         }
 
         await db.SaveChangesAsync(ct);

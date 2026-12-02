@@ -105,6 +105,30 @@ else
                         </div>
                     }
                 </div>
+                <div class="card-footer bg-white d-flex align-items-center gap-2">
+                    <form asp-controller="Likes"
+                          asp-action="Toggle"
+                          asp-route-postId="@post.Id"
+                          method="post"
+                          class="d-inline"
+                          data-like-form="true">
+                        <input type="hidden" name="returnUrl" value="@Model.ReturnUrl" />
+                        <button type="submit"
+                                class="btn btn-sm @(post.IsLikedByCurrentUser ? "btn-primary" : "btn-outline-primary")"
+                                data-like-button="true"
+                                aria-pressed="@(post.IsLikedByCurrentUser ? "true" : "false")">
+                            <span data-like-label="true">@(post.IsLikedByCurrentUser ? "Đã thích" : "Thích")</span>
+                            (<span data-like-count="true">@post.LikeCount</span>)
+                        </button>
+                    </form>
+                    <a asp-controller="Posts"
+                       asp-action="Details"
+                       asp-route-id="@post.Id"
+                       asp-route-returnUrl="@Model.ReturnUrl"
+                       class="btn btn-sm btn-outline-secondary">
+                        Bình luận (@post.CommentCount)
+                    </a>
+                </div>
             </article>
         }
     </div>

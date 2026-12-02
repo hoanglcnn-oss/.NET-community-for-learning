@@ -99,6 +99,33 @@ public sealed class PostFeedService(AppDbContext db) : IPostFeedService
                         a.SizeBytes,
                         AttachmentPolicy.IsInlineImageContentType(a.ContentType))).ToList());
 
+        var likeCounts = postIds.Count == 0
+            ? new Dictionary<Guid, int>()
+            : await db.PostLikes
+                .AsNoTracking()
+                .Where(l => postIds.Contains(l.PostId))
+                .GroupBy(l => l.PostId)
+                .Select(g => new { PostId = g.Key, Count = g.Count() })
+                .ToDictionaryAsync(x => x.PostId, x => x.Count, ct);
+
+        var likedPostIds = postIds.Count == 0
+            ? new HashSet<Guid>()
+            : (await db.PostLikes
+                .AsNoTracking()
+                .Where(l => postIds.Contains(l.PostId) && l.UserId == userId)
+                .Select(l => l.PostId)
+                .ToListAsync(ct))
+                .ToHashSet();
+
+        var commentCounts = postIds.Count == 0
+            ? new Dictionary<Guid, int>()
+            : await db.Comments
+                .AsNoTracking()
+                .Where(c => postIds.Contains(c.PostId))
+                .GroupBy(c => c.PostId)
+                .Select(g => new { PostId = g.Key, Count = g.Count() })
+                .ToDictionaryAsync(x => x.PostId, x => x.Count, ct);
+
         var posts = pageRows.Select(p =>
         {
             roleByGroup.TryGetValue(p.GroupId, out var role);
@@ -120,7 +147,10 @@ public sealed class PostFeedService(AppDbContext db) : IPostFeedService
                 p.UpdatedAtUtc,
                 CanEdit: isAuthor,
                 CanDelete: canDelete,
-                Attachments: postAttachments);
+                Attachments: postAttachments,
+                LikeCount: likeCounts.GetValueOrDefault(p.Id),
+                IsLikedByCurrentUser: likedPostIds.Contains(p.Id),
+                CommentCount: commentCounts.GetValueOrDefault(p.Id));
         }).ToList();
 
         var nextCursor = hasMore && posts.Count > 0

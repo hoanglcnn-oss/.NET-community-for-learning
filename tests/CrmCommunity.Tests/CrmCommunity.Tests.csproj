@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\CrmCommunity.Web\CrmCommunity.Web.csproj" />
+    <ProjectReference Include="..\..\tools\ResourceLab.StorageSmoke\ResourceLab.StorageSmoke.csproj" />
   </ItemGroup>
 
 </Project>

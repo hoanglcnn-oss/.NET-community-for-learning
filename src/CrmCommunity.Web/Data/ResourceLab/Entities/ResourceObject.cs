@@ -1,0 +1,17 @@
+namespace CrmCommunity.Web.Data.ResourceLab.Entities;
+
+public sealed class ResourceObject
+{
+    public Guid Id { get; set; }
+    public Guid ResourceId { get; set; }
+    public string ObjectKey { get; set; } = string.Empty;
+    public string Role { get; set; } = string.Empty;
+    public long SizeBytes { get; set; }
+    public string ContentType { get; set; } = string.Empty;
+    public bool IsRequired { get; set; } = true;
+    public ResourceObjectStatus Status { get; set; } = ResourceObjectStatus.Expected;
+    public string? OutputHash { get; set; }
+    public DateTimeOffset CreatedAtUtc { get; set; }
+
+    public Resource Resource { get; set; } = null!;
+}

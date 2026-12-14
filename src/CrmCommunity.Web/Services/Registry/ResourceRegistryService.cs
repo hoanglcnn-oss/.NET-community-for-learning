@@ -1,0 +1,250 @@
+using CrmCommunity.Web.Data.ResourceLab;
+using CrmCommunity.Web.Data.ResourceLab.Entities;
+using CrmCommunity.Web.Services.Storage;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+
+namespace CrmCommunity.Web.Services.Registry;
+
+public sealed record ReserveResourceRequest(
+    string OwnerModule,
+    string OwnerScope,
+    ResourceObjectType ResourceType,
+    string SourceHash,
+    long SourceSizeBytes,
+    string ProfileId,
+    string ProfileVersion,
+    string ContextId,
+    string ContextUnit,
+    string FileName);
+
+public enum ReservationOutcome
+{
+    ReservedNew,
+    ReusedReady,
+    RestoredFromPendingDeletion,
+    AlreadyPending
+}
+
+public sealed record ReserveResourceResult(
+    ReservationOutcome Outcome,
+    Guid ResourceId,
+    Guid? AttachmentId,
+    ResourceStatus ResourceStatus);
+
+public sealed record ExpectedResourceObject(
+    string ObjectKey,
+    string Role,
+    string ContentType,
+    bool IsRequired = true);
+
+public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvider timeProvider)
+{
+    private static readonly ResourceStatus[] ActiveIdentityStatuses =
+    [
+        ResourceStatus.Pending,
+        ResourceStatus.Ready,
+        ResourceStatus.PendingDeletion
+    ];
+
+    public async Task<ReserveResourceResult> ReserveOrReuseAsync(
+        ReserveResourceRequest request,
+        CancellationToken ct = default)
+    {
+        ValidateRequest(request);
+
+        var normalizedHash = request.SourceHash.Trim().ToLowerInvariant();
+        var existing = await FindActiveResourceAsync(request, normalizedHash, ct);
+        if (existing is not null)
+        {
+            return await HandleExistingActiveResourceAsync(existing, request, ct);
+        }
+
+        var now = timeProvider.GetUtcNow();
+        var newResource = new Resource
+        {
+            Id = Guid.NewGuid(),
+            OwnerModule = request.OwnerModule,
+            OwnerScope = request.OwnerScope,
+            ResourceType = request.ResourceType,
+            SourceHash = normalizedHash,
+            SourceSizeBytes = request.SourceSizeBytes,
+            ProfileId = request.ProfileId,
+            ProfileVersion = request.ProfileVersion,
+            Status = ResourceStatus.Pending,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        };
+
+        db.Resources.Add(newResource);
+
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            return new ReserveResourceResult(
+                ReservationOutcome.ReservedNew,
+                newResource.Id,
+                null,
+                ResourceStatus.Pending);
+        }
+        catch (DbUpdateException ex) when (IsSqlUniqueViolation(ex))
+        {
+            db.Entry(newResource).State = EntityState.Detached;
+
+            var winner = await FindActiveResourceAsync(request, normalizedHash, ct)
+                ?? throw new InvalidOperationException("Concurrent reservation conflict detected, but winning active resource was not found.", ex);
+
+            return await HandleExistingActiveResourceAsync(winner, request, ct);
+        }
+    }
+
+    public async Task RecordExpectedObjectsAsync(
+        Guid resourceId,
+        IEnumerable<ExpectedResourceObject> expectedObjects,
+        CancellationToken ct = default)
+    {
+        var now = timeProvider.GetUtcNow();
+        foreach (var item in expectedObjects)
+        {
+            db.ResourceObjects.Add(new ResourceObject
+            {
+                Id = Guid.NewGuid(),
+                ResourceId = resourceId,
+                ObjectKey = item.ObjectKey,
+                Role = item.Role,
+                ContentType = item.ContentType,
+                IsRequired = item.IsRequired,
+                Status = ResourceObjectStatus.Expected,
+                CreatedAtUtc = now
+            });
+        }
+
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task<Guid> MarkReadyAsync(
+        Guid resourceId,
+        string contextId,
+        string contextUnit,
+        string fileName,
+        CancellationToken ct = default)
+    {
+        var resource = await db.Resources
+            .FirstOrDefaultAsync(r => r.Id == resourceId, ct)
+            ?? throw new InvalidOperationException($"Resource '{resourceId}' not found.");
+
+        if (resource.Status != ResourceStatus.Pending)
+        {
+            throw new InvalidOperationException(
+                $"Cannot mark Resource '{resourceId}' Ready from status '{resource.Status}'.");
+        }
+
+        var now = timeProvider.GetUtcNow();
+        resource.Status = ResourceStatus.Ready;
+        resource.UpdatedAtUtc = now;
+
+        var attachment = new ResourceAttachment
+        {
+            Id = Guid.NewGuid(),
+            ContextId = contextId,
+            ContextUnit = contextUnit,
+            ResourceId = resource.Id,
+            FileName = fileName,
+            Status = ResourceAttachmentStatus.Active,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        };
+
+        db.Attachments.Add(attachment);
+        await db.SaveChangesAsync(ct);
+
+        return attachment.Id;
+    }
+
+    public async Task MarkFailedAsync(Guid resourceId, CancellationToken ct = default)
+    {
+        var resource = await db.Resources.FirstOrDefaultAsync(r => r.Id == resourceId, ct)
+            ?? throw new InvalidOperationException($"Resource '{resourceId}' not found.");
+
+        resource.Status = ResourceStatus.Failed;
+        resource.UpdatedAtUtc = timeProvider.GetUtcNow();
+        await db.SaveChangesAsync(ct);
+    }
+
+    private async Task<Resource?> FindActiveResourceAsync(
+        ReserveResourceRequest request,
+        string normalizedHash,
+        CancellationToken ct)
+    {
+        return await db.Resources.FirstOrDefaultAsync(r =>
+            r.OwnerModule == request.OwnerModule &&
+            r.OwnerScope == request.OwnerScope &&
+            r.SourceHash == normalizedHash &&
+            r.ProfileId == request.ProfileId &&
+            r.ProfileVersion == request.ProfileVersion &&
+            ActiveIdentityStatuses.Contains(r.Status), ct);
+    }
+
+    private async Task<ReserveResourceResult> HandleExistingActiveResourceAsync(
+        Resource existing,
+        ReserveResourceRequest request,
+        CancellationToken ct)
+    {
+        if (existing.Status == ResourceStatus.Pending)
+        {
+            return new ReserveResourceResult(
+                ReservationOutcome.AlreadyPending,
+                existing.Id,
+                null,
+                ResourceStatus.Pending);
+        }
+
+        var now = timeProvider.GetUtcNow();
+        var outcome = ReservationOutcome.ReusedReady;
+
+        if (existing.Status == ResourceStatus.PendingDeletion)
+        {
+            existing.Status = ResourceStatus.Ready;
+            existing.UpdatedAtUtc = now;
+            outcome = ReservationOutcome.RestoredFromPendingDeletion;
+        }
+
+        var attachment = new ResourceAttachment
+        {
+            Id = Guid.NewGuid(),
+            ContextId = request.ContextId,
+            ContextUnit = request.ContextUnit,
+            ResourceId = existing.Id,
+            FileName = request.FileName,
+            Status = ResourceAttachmentStatus.Active,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        };
+
+        db.Attachments.Add(attachment);
+        await db.SaveChangesAsync(ct);
+
+        return new ReserveResourceResult(outcome, existing.Id, attachment.Id, ResourceStatus.Ready);
+    }
+
+    private static void ValidateRequest(ReserveResourceRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.OwnerModule))
+            throw new ArgumentException("OwnerModule is required.", nameof(request));
+        if (string.IsNullOrWhiteSpace(request.OwnerScope))
+            throw new ArgumentException("OwnerScope is required.", nameof(request));
+        if (string.IsNullOrWhiteSpace(request.SourceHash) || request.SourceHash.Trim().Length != 64)
+            throw new ArgumentException("SourceHash must be a 64-character SHA-256 hex string.", nameof(request));
+        if (request.SourceSizeBytes <= 0)
+            throw new ArgumentOutOfRangeException(nameof(request), "SourceSizeBytes must be positive.");
+        if (string.IsNullOrWhiteSpace(request.ProfileId) || string.IsNullOrWhiteSpace(request.ProfileVersion))
+            throw new ArgumentException("ProfileId and ProfileVersion are required.", nameof(request));
+        if (string.IsNullOrWhiteSpace(request.ContextId) || string.IsNullOrWhiteSpace(request.ContextUnit))
+            throw new ArgumentException("ContextId and ContextUnit are required.", nameof(request));
+        if (string.IsNullOrWhiteSpace(request.FileName))
+            throw new ArgumentException("FileName is required.", nameof(request));
+    }
+
+    private static bool IsSqlUniqueViolation(DbUpdateException ex) =>
+        ex.InnerException is SqlException sqlEx && (sqlEx.Number == 2601 || sqlEx.Number == 2627);
+}

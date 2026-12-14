@@ -70,3 +70,78 @@
 
 ### 3. Key Learning (`1C-R1`)
 - Trên máy Windows có bật Windows Defender, ghi file EICAR ra đĩa temp bị OS chặn trước khi app mở đọc (`IOException: ... contains a virus or potentially unwanted software`). Để verify `clamd` nhận diện EICAR ổn định mà không phụ thuộc vào cấu hình loại trừ thư mục của Defender, `ClamAvRuntimeIntegrationTests` dùng `ScanStreamAsync` (stream thẳng qua `zINSTREAM` in-memory). File mẫu không bao giờ upload lên S3.
+
+---
+
+## Step 1D: SQL Registry & Atomic Reservation (`PASS`)
+
+### 1. Components Implemented in `CrmCommunity.Web`
+- `Data/ResourceLab/ResourceLabDbContext.cs` + `Entities/` (`Resource`, `ResourceAttachment`, `ResourceObject`, `ResourceJob`, `ResourceLabEnums.cs`) trên schema riêng `resourcelab` (`ResourceLabDb`).
+- `Data/ResourceLab/Migrations/*_InitialResourceLab.cs` (migration độc lập, không chạm `AppDbContext`).
+- `Services/Registry/ResourceRegistryService.cs` (`ReserveOrReuseAsync`, `RecordExpectedObjectsAsync`, `MarkReadyAsync`, `MarkFailedAsync`), xử lý race condition concurrent upload qua bắt `SqlException 2601/2627`.
+
+### 2. Sơ đồ ERD 4 bảng (`schema: resourcelab`)
+
+```mermaid
+erDiagram
+    Resources ||--o{ Attachments : "1:N (Restrict)"
+    Resources ||--o{ ResourceObjects : "1:N (Restrict)"
+    Resources ||--o{ ResourceJobs : "0..N (Restrict)"
+
+    Resources {
+        uniqueidentifier Id PK
+        nvarchar OwnerModule "Scoped identity"
+        nvarchar OwnerScope "Scoped identity"
+        nvarchar ResourceType "Images|Documents|Videos"
+        char SourceHash "SHA-256 (64)"
+        bigint SourceSizeBytes
+        nvarchar ProfileId
+        nvarchar ProfileVersion
+        nvarchar Status "UX_Resources_ActiveIdentity: Pending|Ready|PendingDeletion"
+        datetimeoffset CreatedAtUtc
+        datetimeoffset UpdatedAtUtc
+    }
+
+    Attachments {
+        uniqueidentifier Id PK
+        uniqueidentifier ResourceId FK
+        nvarchar ContextId
+        nvarchar ContextUnit
+        nvarchar FileName
+        nvarchar Status "Active|SoftDeleted|Released"
+        datetimeoffset CreatedAtUtc
+        datetimeoffset UpdatedAtUtc
+    }
+
+    ResourceObjects {
+        uniqueidentifier Id PK
+        uniqueidentifier ResourceId FK
+        nvarchar ObjectKey "Unique per ResourceId"
+        nvarchar Role "thumbnail|feed|full|canonical|poster|playlist"
+        bigint SizeBytes
+        nvarchar ContentType
+        bit IsRequired
+        nvarchar Status "Expected|Stored|Verified|DeletePending|Deleted"
+        char OutputHash
+        datetimeoffset CreatedAtUtc
+    }
+
+    ResourceJobs {
+        uniqueidentifier Id PK
+        uniqueidentifier ResourceId FK "Nullable before reserve"
+        nvarchar JobType
+        nvarchar Status "Queued|Running|Succeeded|Failed"
+        nvarchar WorkspacePath
+        int AttemptCount
+        nvarchar LastError
+        datetimeoffset CreatedAtUtc
+        datetimeoffset UpdatedAtUtc
+    }
+```
+
+### 3. Verification Matrix
+
+| ID | Capability | Status | Evidence (Observed) |
+|---|---|---|---|
+| `1D-U1` | EF Core model, `Restrict` FKs & filtered unique index | **PASS** | `dotnet test CrmCommunity.sln`: `59/59 Passed` (`ResourceLabModelTests`) |
+| `1D-R1` | Real SQL Server (`localhost,14333` / `ResourceLabDb`) migration, scoped dedup, concurrent race & state transitions | **PASS** | `RUN_SQL_TESTS=1` (`ResourceRegistrySqlServerTests`): `3/3 Passed` (reuse `Ready`, tách scope/profile, concurrent 2 luồng chỉ tạo 1 `Pending`, `Failed` không chặn reservation mới, `PendingDeletion` phục hồi về `Ready`) |

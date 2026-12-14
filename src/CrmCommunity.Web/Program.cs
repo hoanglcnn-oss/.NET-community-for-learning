@@ -4,7 +4,9 @@ using CrmCommunity.Web.Common.Security;
 using CrmCommunity.Web.Common.Storage;
 using CrmCommunity.Web.Data;
 using CrmCommunity.Web.Data.Entities;
+using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Options;
+using CrmCommunity.Web.Services.Registry;
 using CrmCommunity.Web.Services.Security;
 using CrmCommunity.Web.Services.Storage;
 using FluentValidation;
@@ -48,6 +50,16 @@ var connectionString = builder.Configuration.GetConnectionString("DefaultConnect
 
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlServer(connectionString));
+
+var resourceLabConnection = builder.Configuration.GetConnectionString("ResourceLabConnection");
+if (string.IsNullOrWhiteSpace(resourceLabConnection))
+{
+    resourceLabConnection = connectionString;
+}
+
+builder.Services.AddDbContext<ResourceLabDbContext>(options =>
+    options.UseSqlServer(resourceLabConnection));
+builder.Services.AddScoped<ResourceRegistryService>();
 
 builder.Services.AddIdentity<CommunityUser, IdentityRole<Guid>>(options =>
     {

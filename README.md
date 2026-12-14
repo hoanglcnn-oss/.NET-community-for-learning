@@ -42,7 +42,9 @@ crm-community/
 │   ├── Features/                        # [SỬA HẰNG NGÀY] Từng mảnh nghiệp vụ: Controller, ViewModel, Validator, Service
 │   │   └── Auth/                        #   Ví dụ: AuthController, LoginViewModel, DevPersonas
 │   ├── Services/                        # [SỬA HẰNG NGÀY] Các service domain/infrastructure theo slice
-│   │   └── Storage/                     #   ObjectStorageBoundaryGuard, ObjectKeyBuilder, IObjectStorageAdapter, S3ObjectStorageAdapter
+│   │   ├── Storage/                     #   ObjectStorageBoundaryGuard, ObjectKeyBuilder, IObjectStorageAdapter, S3ObjectStorageAdapter
+│   │   ├── Security/                    #   LocalWorkspaceManager, FileSignatureInspector, ClamAvMalwareScanner, UploadIngestService
+│   │   └── Registry/                    #   ResourceRegistryService (atomic reservation & scoped dedup)
 │   ├── Options/                         # [CONFIG CLASS] Strongly-typed options bind từ appsettings/secrets (ObjectStorageOptions...)
 │   ├── Views/                           # [SỬA HẰNG NGÀY] Giao diện Razor (.cshtml) — giống templates/ Thymeleaf
 │   │   ├── Auth/                        #   Trang Login, AccessDenied (403)
@@ -50,6 +52,7 @@ crm-community/
 │   │   └── Shared/                      #   _Layout.cshtml (navbar, Dev Switcher), Error.cshtml
 │   ├── Data/                            # [SỬA HẰNG NGÀY] EF Core DbContext, Entities, Seeder
 │   │   ├── Entities/                    #   Các bảng domain (CommunityUser, Group, Post, Attachment...)
+│   │   ├── ResourceLab/                 #   ResourceLabDbContext, 4 bảng registry (schema resourcelab) & Migrations riêng
 │   │   ├── Migrations/                  #   [TỰ SINH] Migration SQL của EF Core (giống Flyway) — tạo bằng CLI, hiếm khi sửa tay
 │   │   ├── AppDbContext.cs              #   Cấu hình schema, index, DeleteBehavior.Restrict, soft-delete filter
 │   │   └── DevDataSeeder.cs             #   Dữ liệu mẫu cho môi trường Development

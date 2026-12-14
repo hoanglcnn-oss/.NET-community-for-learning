@@ -7,7 +7,8 @@
     }
   },
   "ConnectionStrings": {
-    "DefaultConnection": "Server=localhost,14333;Database=CrmCommunityDev;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;"
+    "DefaultConnection": "Server=localhost,14333;Database=CrmCommunityDev;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;",
+    "ResourceLabConnection": "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;"
   },
   "Storage": {
     "RootPath": "storage-data",

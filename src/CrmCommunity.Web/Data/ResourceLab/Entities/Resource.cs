@@ -1,0 +1,22 @@
+using CrmCommunity.Web.Services.Storage;
+
+namespace CrmCommunity.Web.Data.ResourceLab.Entities;
+
+public sealed class Resource
+{
+    public Guid Id { get; set; }
+    public string OwnerModule { get; set; } = string.Empty;
+    public string OwnerScope { get; set; } = string.Empty;
+    public ResourceObjectType ResourceType { get; set; }
+    public string SourceHash { get; set; } = string.Empty;
+    public long SourceSizeBytes { get; set; }
+    public string ProfileId { get; set; } = string.Empty;
+    public string ProfileVersion { get; set; } = string.Empty;
+    public ResourceStatus Status { get; set; } = ResourceStatus.Pending;
+    public DateTimeOffset CreatedAtUtc { get; set; }
+    public DateTimeOffset UpdatedAtUtc { get; set; }
+
+    public ICollection<ResourceAttachment> Attachments { get; set; } = [];
+    public ICollection<ResourceObject> Objects { get; set; } = [];
+    public ICollection<ResourceJob> Jobs { get; set; } = [];
+}

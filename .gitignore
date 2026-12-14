@@ -484,4 +484,6 @@ $RECYCLE.BIN/
 # Project-specific private storage & local dev secrets
 storage-data/
 src/CrmCommunity.Web/storage-data/
+workspace-data/
+src/CrmCommunity.Web/workspace-data/
 src/CrmCommunity.Web/appsettings.Development.json

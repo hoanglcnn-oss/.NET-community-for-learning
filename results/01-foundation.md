@@ -46,3 +46,27 @@
 | `1B-U1` | `ObjectKeyBuilder` & `ObjectStorageBoundaryGuard` unit tests | **PASS** | `dotnet test CrmCommunity.sln`: `48/48 Passed` (bao gồm `ObjectKeyAndGuardTests`) |
 | `1B-U2` | `S3ObjectStorageAdapter` unit tests (mocked `IAmazonS3`) | **PASS** | `dotnet test CrmCommunity.sln`: `48/48 Passed` (bao gồm `S3ObjectStorageAdapterTests`) |
 | `1B-I1` | Opt-in integration check qua `S3ObjectStorageAdapter` thật vào `poc_lab/` | **NOT RUN** | Chưa chạy riêng; sẽ kiểm chứng cùng luồng upload ở bước sau khi có cấu hình User Secrets cho `CrmCommunity.Web` |
+
+---
+
+## Step 1C: Streaming Workspace, Security & SHA-256 Hash Foundation (`PASS`)
+
+### 1. Components Implemented in `CrmCommunity.Web`
+- `Options/WorkspaceOptions.cs` + `Options/MalwareScannerOptions.cs` + `appsettings.json` (`Workspace`, `MalwareScanner` với `FailClosed=true`).
+- `Services/Security/LocalWorkspaceManager.cs` (3 vùng `uploads/`, `processing/`, `quarantine/` ngoài `wwwroot`, chặn path traversal).
+- `Services/Security/FileSignatureInspector.cs` (magic-byte detection qua `FileSignatures` + container header WebP/MP4/MOV/WebM).
+- `Services/Security/IMalwareScanner.cs` + `ClamAvMalwareScanner.cs` (giao thức TCP `zINSTREAM\0`, hỗ trợ `ScanFileAsync` & `ScanStreamAsync`, fail-closed khi lỗi/timeout).
+- `Services/Security/UploadIngestService.cs` (stream trực tiếp ra đĩa, tính SHA-256 `IncrementalHash` lúc stream, check size & magic bytes, quét malware & quarantine khi infected).
+
+### 2. Verification Matrix
+
+| ID | Capability | Status | Evidence (Observed) |
+|---|---|---|---|
+| `1C-U1` | `LocalWorkspaceManager` isolation & quarantine | **PASS** | `dotnet test CrmCommunity.sln`: `55/55 Passed` (`UploadSecurityFoundationTests`) |
+| `1C-U2` | `UploadIngestService` streaming SHA-256 & size guards | **PASS** | `dotnet test CrmCommunity.sln`: `55/55 Passed` (reject empty & oversized, không sót file) |
+| `1C-U3` | `FileSignatureInspector` magic-byte & spoof rejection | **PASS** | `dotnet test CrmCommunity.sln`: `55/55 Passed` (PNG/WebP/PDF/MP4 pass; text/MZ spoof bị từ chối) |
+| `1C-U4` | Fail-closed malware scan & `clamd` TCP `zINSTREAM` protocol | **PASS** | `dotnet test CrmCommunity.sln`: `55/55 Passed` (mock `IMalwareScanner` + loopback `TcpListener` stub) |
+| `1C-R1` | `ClamAvMalwareScanner` runtime thật với `clamd` + EICAR test file | **PASS** | `RUN_CLAMAV_TESTS=1` trên `clamav/clamav:stable` (`127.0.0.1:3310`, `daily.cvd v28210`, `main.cvd v63`, `bytecode.cvd v339`): Clean PDF → `Verdict=Clean; Detail=stream: OK`; EICAR stream → `Verdict=Infected; Signature=Eicar-Test-Signature; Detail=stream: Eicar-Test-Signature FOUND` (`2/2 Passed`) |
+
+### 3. Key Learning (`1C-R1`)
+- Trên máy Windows có bật Windows Defender, ghi file EICAR ra đĩa temp bị OS chặn trước khi app mở đọc (`IOException: ... contains a virus or potentially unwanted software`). Để verify `clamd` nhận diện EICAR ổn định mà không phụ thuộc vào cấu hình loại trừ thư mục của Defender, `ClamAvRuntimeIntegrationTests` dùng `ScanStreamAsync` (stream thẳng qua `zINSTREAM` in-memory). File mẫu không bao giờ upload lên S3.

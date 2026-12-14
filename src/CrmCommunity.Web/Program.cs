@@ -5,6 +5,7 @@ using CrmCommunity.Web.Common.Storage;
 using CrmCommunity.Web.Data;
 using CrmCommunity.Web.Data.Entities;
 using CrmCommunity.Web.Options;
+using CrmCommunity.Web.Services.Security;
 using CrmCommunity.Web.Services.Storage;
 using FluentValidation;
 using Microsoft.AspNetCore.Http.Features;
@@ -29,9 +30,15 @@ builder.Services.Configure<FormOptions>(options =>
 
 builder.Services.Configure<StorageOptions>(builder.Configuration.GetSection(StorageOptions.SectionName));
 builder.Services.Configure<ObjectStorageOptions>(builder.Configuration.GetSection(ObjectStorageOptions.SectionName));
+builder.Services.Configure<WorkspaceOptions>(builder.Configuration.GetSection(WorkspaceOptions.SectionName));
+builder.Services.Configure<MalwareScannerOptions>(builder.Configuration.GetSection(MalwareScannerOptions.SectionName));
 builder.Services.AddSingleton<ObjectStorageBoundaryGuard>();
 builder.Services.AddSingleton<ObjectKeyBuilder>();
 builder.Services.AddSingleton<IObjectStorageAdapter, S3ObjectStorageAdapter>();
+builder.Services.AddSingleton<LocalWorkspaceManager>();
+builder.Services.AddSingleton<FileSignatureInspector>();
+builder.Services.AddSingleton<IMalwareScanner, ClamAvMalwareScanner>();
+builder.Services.AddSingleton<UploadIngestService>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddProblemDetails();

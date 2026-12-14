@@ -163,44 +163,44 @@ public sealed class ImageUploadPipelineService
             }
 
             jobId = reserve.ResourceId.ToString("N");
-            var outputDir = _workspace.GetProcessingOutputDirectory(jobId);
-
-            var processed = await _imageProcessor.ProcessAsync(ingest.SourcePath!, outputDir, ct);
-            if (!processed.IsSuccess)
-            {
-                await _registry.MarkFailedAsync(reserve.ResourceId, CancellationToken.None);
-                return new ImageUploadResult(
-                    ImageUploadOutcome.RejectedInvalidImage,
-                    reserve.ResourceId,
-                    AttachmentId: null,
-                    ingest.SourceSha256,
-                    ingest.SizeBytes,
-                    Variants: [],
-                    Detail: processed.FailureReason ?? "Image structural validation failed.");
-            }
-
-            var keyedVariants = processed.Variants.Select(v => new
-            {
-                Variant = v,
-                ObjectKey = _keyBuilder.BuildKey(
-                    request.OwnerModule,
-                    request.OwnerScope,
-                    ResourceObjectType.Images,
-                    jobId,
-                    v.ObjectPath)
-            }).ToList();
-
-            var expectedObjects = keyedVariants.Select(x => new ExpectedResourceObject(
-                ObjectKey: x.ObjectKey,
-                Role: x.Variant.Role,
-                ContentType: x.Variant.ContentType,
-                IsRequired: x.Variant.IsRequired));
-
-            // Persist expected inventory before any S3 PUT for partial-write recovery.
-            await _registry.RecordExpectedObjectsAsync(reserve.ResourceId, expectedObjects, ct);
-
             try
             {
+                var outputDir = _workspace.GetProcessingOutputDirectory(jobId);
+
+                var processed = await _imageProcessor.ProcessAsync(ingest.SourcePath!, outputDir, ct);
+                if (!processed.IsSuccess)
+                {
+                    await _registry.MarkFailedIfStillPendingAsync(reserve.ResourceId, CancellationToken.None);
+                    return new ImageUploadResult(
+                        ImageUploadOutcome.RejectedInvalidImage,
+                        reserve.ResourceId,
+                        AttachmentId: null,
+                        ingest.SourceSha256,
+                        ingest.SizeBytes,
+                        Variants: [],
+                        Detail: processed.FailureReason ?? "Image structural validation failed.");
+                }
+
+                var keyedVariants = processed.Variants.Select(v => new
+                {
+                    Variant = v,
+                    ObjectKey = _keyBuilder.BuildKey(
+                        request.OwnerModule,
+                        request.OwnerScope,
+                        ResourceObjectType.Images,
+                        jobId,
+                        v.ObjectPath)
+                }).ToList();
+
+                var expectedObjects = keyedVariants.Select(x => new ExpectedResourceObject(
+                    ObjectKey: x.ObjectKey,
+                    Role: x.Variant.Role,
+                    ContentType: x.Variant.ContentType,
+                    IsRequired: x.Variant.IsRequired));
+
+                // Persist expected inventory before any S3 PUT for partial-write recovery.
+                await _registry.RecordExpectedObjectsAsync(reserve.ResourceId, expectedObjects, ct);
+
                 var published = new List<PublishedImageVariant>(keyedVariants.Count);
 
                 foreach (var item in keyedVariants)
@@ -237,11 +237,13 @@ public sealed class ImageUploadPipelineService
                         v.OutputHashSha256));
                 }
 
+                var expectedRequiredCount = keyedVariants.Count(x => x.Variant.IsRequired);
                 var attachmentId = await _registry.MarkReadyAsync(
                     reserve.ResourceId,
                     request.ContextId,
                     request.ContextUnit,
                     request.FileName,
+                    expectedRequiredCount,
                     ct);
 
                 return new ImageUploadResult(
@@ -254,8 +256,8 @@ public sealed class ImageUploadPipelineService
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Image upload storage/publish failed for Resource {ResourceId}.", reserve.ResourceId);
-                await _registry.MarkFailedAsync(reserve.ResourceId, CancellationToken.None);
+                _logger.LogWarning(ex, "Image upload processing/storage failed for Resource {ResourceId}.", reserve.ResourceId);
+                await _registry.MarkFailedIfStillPendingAsync(reserve.ResourceId, CancellationToken.None);
                 return new ImageUploadResult(
                     ImageUploadOutcome.FailedStorageOrPublish,
                     reserve.ResourceId,

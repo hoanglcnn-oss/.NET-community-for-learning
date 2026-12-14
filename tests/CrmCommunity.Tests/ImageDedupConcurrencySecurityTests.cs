@@ -154,11 +154,9 @@ public sealed class ImageDedupConcurrencySecurityTests : IDisposable
         return data.ToArray();
     }
 
-    [Fact]
+    [EnvFact("RUN_SQL_TESTS")]
     public async Task UploadAsync_SameHashScopeProfile_RenamedFile_ReusesReadyWithoutReencodeOrS3Put_2C_I1()
     {
-        if (!ShouldRunSql()) return;
-
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -196,11 +194,9 @@ public sealed class ImageDedupConcurrencySecurityTests : IDisposable
         Assert.Empty(Directory.GetDirectories(Path.Combine(_workspaceRoot, "uploads")));
     }
 
-    [Fact]
+    [EnvFact("RUN_SQL_TESTS")]
     public async Task UploadAsync_DifferentScopeOrProfile_CreatesIndependentResourcesAndObjects_2C_I2()
     {
-        if (!ShouldRunSql()) return;
-
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -230,11 +226,9 @@ public sealed class ImageDedupConcurrencySecurityTests : IDisposable
         Assert.Equal(9, stored.Count);
     }
 
-    [Fact]
+    [EnvFact("RUN_SQL_TESTS")]
     public async Task UploadAsync_ConcurrentSameFileScopeProfile_CreatesSingleResourceNoDuplicatePut_2C_I3()
     {
-        if (!ShouldRunSql()) return;
-
         await using (var setupDb = CreateDbContext())
         {
             await setupDb.Database.MigrateAsync();
@@ -273,11 +267,9 @@ public sealed class ImageDedupConcurrencySecurityTests : IDisposable
         Assert.Equal(1, resourceCount);
     }
 
-    [Fact]
+    [EnvFact("RUN_SQL_TESTS")]
     public async Task UploadAsync_SecurityGate_BlocksSpoofedCorruptAndEicarBeforeS3_2C_I4()
     {
-        if (!ShouldRunSql()) return;
-
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 

@@ -159,8 +159,14 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
         string contextId,
         string contextUnit,
         string fileName,
+        int expectedRequiredCount = 1,
         CancellationToken ct = default)
     {
+        if (expectedRequiredCount < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(expectedRequiredCount), "expectedRequiredCount must be at least 1.");
+        }
+
         var resource = await db.Resources
             .FirstOrDefaultAsync(r => r.Id == resourceId, ct)
             ?? throw new InvalidOperationException($"Resource '{resourceId}' not found.");
@@ -171,12 +177,16 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
                 $"Cannot mark Resource '{resourceId}' Ready from status '{resource.Status}'.");
         }
 
-        var hasUnverifiedRequired = await db.ResourceObjects
-            .AnyAsync(o => o.ResourceId == resourceId && o.IsRequired && o.Status != ResourceObjectStatus.Verified, ct);
-        if (hasUnverifiedRequired)
+        var requiredStatuses = await db.ResourceObjects
+            .Where(o => o.ResourceId == resourceId && o.IsRequired)
+            .Select(o => o.Status)
+            .ToListAsync(ct);
+
+        if (requiredStatuses.Count != expectedRequiredCount ||
+            requiredStatuses.Any(s => s != ResourceObjectStatus.Verified))
         {
             throw new InvalidOperationException(
-                $"Cannot mark Resource '{resourceId}' Ready because one or more required objects are not Verified.");
+                $"Cannot mark Resource '{resourceId}' Ready: expected {expectedRequiredCount} Verified required object(s), found {requiredStatuses.Count} required ({requiredStatuses.Count(s => s == ResourceObjectStatus.Verified)} Verified).");
         }
 
         var now = timeProvider.GetUtcNow();
@@ -209,6 +219,31 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
         resource.Status = ResourceStatus.Failed;
         resource.UpdatedAtUtc = timeProvider.GetUtcNow();
         await db.SaveChangesAsync(ct);
+    }
+
+    public async Task<bool> MarkFailedIfStillPendingAsync(Guid resourceId, CancellationToken ct = default)
+    {
+        var actualStatus = await db.Resources
+            .AsNoTracking()
+            .Where(r => r.Id == resourceId)
+            .Select(r => (ResourceStatus?)r.Status)
+            .FirstOrDefaultAsync(ct);
+
+        if (actualStatus != ResourceStatus.Pending)
+        {
+            return false;
+        }
+
+        var resource = await db.Resources.FirstOrDefaultAsync(r => r.Id == resourceId, ct);
+        if (resource is null || resource.Status != ResourceStatus.Pending)
+        {
+            return false;
+        }
+
+        resource.Status = ResourceStatus.Failed;
+        resource.UpdatedAtUtc = timeProvider.GetUtcNow();
+        await db.SaveChangesAsync(ct);
+        return true;
     }
 
     private async Task<Resource?> FindActiveResourceAsync(

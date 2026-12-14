@@ -6,6 +6,7 @@ using CrmCommunity.Web.Data;
 using CrmCommunity.Web.Data.Entities;
 using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Options;
+using CrmCommunity.Web.Services.Delivery;
 using CrmCommunity.Web.Services.Processing;
 using CrmCommunity.Web.Services.Registry;
 using CrmCommunity.Web.Services.Security;
@@ -64,6 +65,8 @@ builder.Services.AddDbContext<ResourceLabDbContext>(options =>
     options.UseSqlServer(resourceLabConnection));
 builder.Services.AddScoped<ResourceRegistryService>();
 builder.Services.AddScoped<ImageUploadPipelineService>();
+builder.Services.AddSingleton<IResourceAccessPolicy, PoCResourceAccessPolicy>();
+builder.Services.AddScoped<ImageDeliveryService>();
 
 builder.Services.AddIdentity<CommunityUser, IdentityRole<Guid>>(options =>
     {

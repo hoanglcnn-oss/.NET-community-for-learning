@@ -50,11 +50,9 @@ public sealed class ImageUploadPipelineTests : IDisposable
         return new ResourceLabDbContext(options);
     }
 
-    [Fact]
+    [EnvFact("RUN_SQL_TESTS")]
     public async Task UploadAsync_HappyPath_RecordsExpectedBeforePut_VerifiesHead_CommitsReady_CleansWorkspace()
     {
-        if (!ShouldRunSql()) return;
-
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -130,11 +128,9 @@ public sealed class ImageUploadPipelineTests : IDisposable
         AssertWorkspaceClean();
     }
 
-    [Fact]
+    [EnvFact("RUN_SQL_TESTS")]
     public async Task UploadAsync_PartialS3Failure_MarksFailed_DoesNotCommitReady_PreservesInventory_CleansWorkspace_2B_I2()
     {
-        if (!ShouldRunSql()) return;
-
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -204,11 +200,9 @@ public sealed class ImageUploadPipelineTests : IDisposable
         AssertWorkspaceClean();
     }
 
-    [Fact]
+    [EnvFact("RUN_SQL_TESTS")]
     public async Task UploadAsync_CorruptJpegHeader_MarksFailed_ZeroS3Calls_CleansWorkspace()
     {
-        if (!ShouldRunSql()) return;
-
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -242,11 +236,9 @@ public sealed class ImageUploadPipelineTests : IDisposable
         AssertWorkspaceClean();
     }
 
-    [Fact]
+    [EnvFact("RUN_SQL_TESTS", "RUN_S3_E2E_TESTS")]
     public async Task UploadAsync_RealVnptS3_EndToEnd_VerifiesSha256AndCleansUp_2B_I1()
     {
-        if (!ShouldRunSql() || !ShouldRunS3E2E()) return;
-
         var config = new ConfigurationBuilder()
             .SetBasePath(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "CrmCommunity.Web")))
             .AddJsonFile("appsettings.json", optional: false)
@@ -330,11 +322,29 @@ public sealed class ImageUploadPipelineTests : IDisposable
         }
         finally
         {
-            foreach (var key in uploadedKeys)
+            await using var cleanupDb = CreateDbContext();
+            var dbKeys = await cleanupDb.ResourceObjects
+                .Where(o => o.Resource.OwnerScope == scope)
+                .Select(o => o.ObjectKey)
+                .ToListAsync();
+
+            foreach (var key in dbKeys.Union(uploadedKeys, StringComparer.Ordinal))
             {
                 await adapter.DeleteObjectAsync(key);
                 var afterDelete = await adapter.HeadObjectAsync(key);
                 Assert.Null(afterDelete);
+            }
+
+            var resourceIds = await cleanupDb.Resources
+                .Where(r => r.OwnerScope == scope)
+                .Select(r => r.Id)
+                .ToListAsync();
+
+            if (resourceIds.Count > 0)
+            {
+                await cleanupDb.Attachments.Where(a => resourceIds.Contains(a.ResourceId)).ExecuteDeleteAsync();
+                await cleanupDb.ResourceObjects.Where(o => resourceIds.Contains(o.ResourceId)).ExecuteDeleteAsync();
+                await cleanupDb.Resources.Where(r => resourceIds.Contains(r.Id)).ExecuteDeleteAsync();
             }
         }
     }

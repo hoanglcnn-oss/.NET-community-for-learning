@@ -57,10 +57,45 @@
 | ID | Capability | Status | Evidence (Observed) |
 |---|---|---|---|
 | `2C-I1` | Scoped Dedup (đổi tên file, cùng scope & profile) | **PASS** | `UploadAsync_SameHashScopeProfile_RenamedFile_ReusesReadyWithoutReencodeOrS3Put_2C_I1`: lần 2 trả `ReusedReady`, cùng `ResourceId`, `AttachmentId` mới; `SkiaImageProcessor` chỉ chạy 1 lần, S3 `PUT` giữ nguyên `3`, SQL có `1 Resource` + `2 Attachments` |
-| `2C-I2` | Scope & Profile Isolation | **PASS** | `UploadAsync_DifferentScopeOrProfile_CreatesIndependentResourcesAndObjects_2C_I2`: cùng byte ảnh cho `scopeA/v1`, `scopeB/v1`, `scopeA/v2` → `3` `ResourceId` độc lập, `9` S3 `PUT` |
+| `2C-I2` | Scope & Profile Isolation | **PASS** | `UploadAsync_DifferentScopeOrProfile_CreatesIndependentResourcesAndObjects_2C_I2`: cùng byte ảnh cho `scopeA/v1`, `scopeB/v1`, `scopeA/v2` → `3` `ResourceId` độc lập, `9` S3 `PUT`. *(Lưu ý phạm vi: `ProfileVersionOverride` hiện chứng minh tách identity SQL/S3; chưa thay đổi tham số thuật toán encode giữa `v1` và `v2`)* |
 | `2C-I3` | Concurrent upload cùng file + scope + profile | **PASS** | `UploadAsync_ConcurrentSameFileScopeProfile_CreatesSingleResourceNoDuplicatePut_2C_I3`: 2 luồng `Barrier(2)` → `1 PublishedNew` + `1 AlreadyPending/ReusedReady` cùng `ResourceId`, tổng S3 `PUT = 3`, SQL có đúng `1` row `Resources` |
 | `2C-I4` | Security Gate (spoof, corrupt, EICAR) trước S3 | **PASS** | `UploadAsync_SecurityGate_BlocksSpoofedCorruptAndEicarBeforeS3_2C_I4`: spoof text/MZ → `RejectedIngest`; corrupt JPEG → `RejectedInvalidImage` (`Resource.Status=Failed`, `0` attachment); EICAR → `RejectedIngest` + đưa vào `quarantine/`; `0` S3 `PUT`, `uploads/` & `processing/` sạch |
-| — | Default suite sau 2C | **PASS** | `dotnet test CrmCommunity.sln`: `73/73 Passed` (`Failed: 0, Skipped: 0`, `0` warnings) |
+
+---
+
+## Hardening P0 (`PASS`)
+
+### 1. Các lỗ hổng đã đóng
+- `ResourceRegistryService.MarkReadyAsync`: bắt buộc `expectedRequiredCount >= 1` và `requiredStatuses.Count == expectedRequiredCount` + tất cả đều `Verified` (chặn inventory rỗng `0` dòng hoặc thiếu).
+- `ImageUploadPipelineService` + `MarkFailedIfStillPendingAsync`: bọc toàn bộ phần sau `ReservedNew` trong `try/catch`, kiểm tra trạng thái thật trong DB trước khi compensate (không ghi đè `Ready` thành `Failed`), tránh `Resource` kẹt `Pending`.
+- `EnvFactAttribute`: thay early-return ở 16 integration tests bằng `Skip` tường minh khi thiếu `RUN_SQL_TESTS=1` / `RUN_S3_E2E_TESTS=1` / `RUN_CLAMAV_TESTS=1`.
+- `.github/workflows/ci.yml`: sửa branch trigger từ `main` sang `master`.
+- `2B-I1` cleanup: xóa S3 theo inventory SQL và dọn sạch các dòng test trong SQL để không để lại `Resource Ready` mồ côi.
+
+### 2. Verification Matrix
+
+| ID | Capability | Status | Evidence (Observed) |
+|---|---|---|---|
+| `2B-H1` | `MarkReadyAsync` chặn inventory rỗng & thiếu | **PASS** | `PipelineHardeningTests.MarkReadyAsync_RejectsEmptyOrIncompleteInventory_RequiresAllExpectedVerified_2B_H1`: throw trên `0/3` và `1/3`, chỉ cho qua khi `3/3 Verified` |
+| `2B-H2` | Exception khi processing không kẹt `Pending` & không ghi đè `Ready` | **PASS** | `PipelineHardeningTests.UploadAsync_ExceptionDuringProcessing_MarksFailedNotStuckPending_AndAllowsRetry_2B_H2`: crash ở `IImageProcessor` chuyển `Resource` sang `Failed`; `MarkFailedIfStillPendingAsync` trên `Ready` trả `false` |
+| `2B-H3` | Honest test reporting (`[EnvFact]`) | **PASS** | `dotnet test CrmCommunity.sln`: `61 Passed, 16 Skipped, 0 Failed (Total: 77)` |
+
+---
+
+## Step 2D: Authenticated Delivery & Minimum UI (`PASS`)
+
+### 1. Components Implemented in `CrmCommunity.Web`
+- `Services/Delivery/IResourceAccessPolicy.cs` + `PoCResourceAccessPolicy.cs` (server-side unit access: `owner`/`member` vào `LAB00001` & `LAB00002`, `outsider` chỉ vào `LAB00002`).
+- `Services/Delivery/ImageDeliveryService.cs` (`GetAttachmentMetadataAsync`, `OpenVariantAsync`, `GetPresignedVariantUrlAsync`, `ListAccessibleAttachmentsAsync`).
+- `Features/ResourceLab/ResourceLabController.cs` + `Views/ResourceLab/Index.cshtml` + link trên `Views/Shared/_Layout.cshtml` (`/ResourceLab`, `POST /resourcelab/images/upload`, `GET /resourcelab/attachments/{id}/meta`, `GET /resourcelab/attachments/{id}/variants/{role}`).
+
+### 2. Verification Matrix (`ImageDeliveryAndUiTests`, `RUN_SQL_TESTS=1`)
+
+| ID | Capability | Status | Evidence (Observed) |
+|---|---|---|---|
+| `2D-I1` | Server-side Auth Delivery (allow vs `403`, không lộ metadata) | **PASS** | `member@demo.local` nhận `200` trên `/meta` và `/variants/feed`; `outsider@demo.local` bị `403 Forbidden` và body không chứa `secret-board.webp` hay `ResourceId` |
+| `2D-I2` | Minimum UI responsive `srcset`/`sizes` + Full View | **PASS** | `GET /ResourceLab` trả `200` HTML chứa `srcset=`, `320w`, `960w`, `2560w`, `sizes=`, `loading="lazy"` và link `/variants/full` |
+| `2D-I3` | Backend proxy `Cache-Control`/`ETag` & Presigned GET | **PASS** | Proxy trả `Cache-Control: max-age=300, private` và `ETag`; `?mode=presigned` trả URL JSON; UI JS xử lý cả HTTP `403` và `500` cho presigned hết hạn |
 
 ---
 
@@ -68,5 +103,4 @@
 
 | ID | Nhóm | Trạng thái |
 |---|---|---|
-| `2D-I1`..`2D-I3` | Authenticated Delivery, Responsive UI & Cache/Presigned | **NOT RUN** |
 | `2E-B1`..`2E-B3` | Storage Benchmark, Resource Benchmark & Visual Quality | **NOT RUN** |

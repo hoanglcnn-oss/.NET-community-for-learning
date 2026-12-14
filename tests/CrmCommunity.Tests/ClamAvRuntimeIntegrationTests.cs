@@ -27,14 +27,9 @@ public sealed class ClamAvRuntimeIntegrationTests
             FailClosed = true
         }));
 
-    [Fact]
+    [EnvFact("RUN_CLAMAV_TESTS")]
     public async Task ScanFileAsync_RealClamd_CleanPdf_ReturnsClean()
     {
-        if (!ShouldRun())
-        {
-            return;
-        }
-
         var tempFile = Path.Combine(Path.GetTempPath(), $"clam-clean-{Guid.NewGuid():N}.pdf");
         try
         {
@@ -53,14 +48,9 @@ public sealed class ClamAvRuntimeIntegrationTests
         }
     }
 
-    [Fact]
+    [EnvFact("RUN_CLAMAV_TESTS")]
     public async Task ScanStreamAsync_RealClamd_EicarPayload_ReturnsInfected()
     {
-        if (!ShouldRun())
-        {
-            return;
-        }
-
         var eicar = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$" + "EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
         await using var ms = new MemoryStream(Encoding.ASCII.GetBytes(eicar));
 

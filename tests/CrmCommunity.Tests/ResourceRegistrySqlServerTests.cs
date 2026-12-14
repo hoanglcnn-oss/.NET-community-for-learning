@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Services.Registry;
@@ -8,9 +9,6 @@ namespace CrmCommunity.Tests;
 
 public sealed class ResourceRegistrySqlServerTests
 {
-    private static bool ShouldRun() =>
-        string.Equals(Environment.GetEnvironmentVariable("RUN_SQL_TESTS"), "1", StringComparison.Ordinal);
-
     private static string GetConnectionString() =>
         Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
         ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
@@ -24,13 +22,19 @@ public sealed class ResourceRegistrySqlServerTests
     }
 
     private static string NewSha256Hex() =>
-        Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Guid.NewGuid().ToByteArray()));
+        Convert.ToHexStringLower(SHA256.HashData(Guid.NewGuid().ToByteArray()));
 
-    [Fact]
+    private static async Task RecordAndVerifyDummyObjectAsync(ResourceRegistryService service, Guid resourceId, string scope)
+    {
+        var key = $"poc_lab/mxh/{scope}/images/{resourceId:N}/full.webp";
+        await service.RecordExpectedObjectsAsync(resourceId, [new ExpectedResourceObject(key, "full", "image/webp", true)]);
+        await service.MarkObjectStoredAsync(resourceId, key, 100, NewSha256Hex());
+        await service.MarkObjectVerifiedAsync(resourceId, key);
+    }
+
+    [EnvFact("RUN_SQL_TESTS")]
     public async Task ReserveOrReuseAsync_ScopedDedup_ReusesReadyInSameScope_SeparatesDifferentScopeOrProfile()
     {
-        if (!ShouldRun()) return;
-
         await using var db = CreateContext();
         await db.Database.MigrateAsync();
 
@@ -44,7 +48,8 @@ public sealed class ResourceRegistrySqlServerTests
         Assert.Equal(ReservationOutcome.ReservedNew, res1.Outcome);
         Assert.Equal(ResourceStatus.Pending, res1.ResourceStatus);
 
-        var att1 = await service.MarkReadyAsync(res1.ResourceId, "post-1", scopeA, "a.png");
+        await RecordAndVerifyDummyObjectAsync(service, res1.ResourceId, scopeA);
+        var att1 = await service.MarkReadyAsync(res1.ResourceId, "post-1", scopeA, "a.png", expectedRequiredCount: 1);
         Assert.NotEqual(Guid.Empty, att1);
 
         // Same module + scope + hash + profile => reuse Ready
@@ -66,11 +71,9 @@ public sealed class ResourceRegistrySqlServerTests
         Assert.NotEqual(res1.ResourceId, resOtherProfile.ResourceId);
     }
 
-    [Fact]
+    [EnvFact("RUN_SQL_TESTS")]
     public async Task ReserveOrReuseAsync_ConcurrentSameIdentity_CreatesSinglePendingResource()
     {
-        if (!ShouldRun()) return;
-
         await using (var setupDb = CreateContext())
         {
             await setupDb.Database.MigrateAsync();
@@ -107,11 +110,9 @@ public sealed class ResourceRegistrySqlServerTests
         Assert.Equal(1, count);
     }
 
-    [Fact]
+    [EnvFact("RUN_SQL_TESTS")]
     public async Task ReserveOrReuseAsync_FailedDoesNotBlockNewReservation_AndPendingDeletionRestores()
     {
-        if (!ShouldRun()) return;
-
         await using var db = CreateContext();
         await db.Database.MigrateAsync();
 
@@ -129,7 +130,8 @@ public sealed class ResourceRegistrySqlServerTests
         Assert.NotEqual(first.ResourceId, second.ResourceId);
 
         // Mark Ready -> set PendingDeletion -> ReserveOrReuse restores to Ready
-        await service.MarkReadyAsync(second.ResourceId, "post-s", scope, "doc.pdf");
+        await RecordAndVerifyDummyObjectAsync(service, second.ResourceId, scope);
+        await service.MarkReadyAsync(second.ResourceId, "post-s", scope, "doc.pdf", expectedRequiredCount: 1);
         var resEntity = await db.Resources.SingleAsync(r => r.Id == second.ResourceId);
         resEntity.Status = ResourceStatus.PendingDeletion;
         await db.SaveChangesAsync();

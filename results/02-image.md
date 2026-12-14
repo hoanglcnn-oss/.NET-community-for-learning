@@ -50,10 +50,23 @@
 
 ---
 
+## Step 2C: Scoped Dedup, Concurrency & Security Gate (`PASS`)
+
+### 1. Verification Matrix (`ImageDedupConcurrencySecurityTests`, `RUN_SQL_TESTS=1`)
+
+| ID | Capability | Status | Evidence (Observed) |
+|---|---|---|---|
+| `2C-I1` | Scoped Dedup (đổi tên file, cùng scope & profile) | **PASS** | `UploadAsync_SameHashScopeProfile_RenamedFile_ReusesReadyWithoutReencodeOrS3Put_2C_I1`: lần 2 trả `ReusedReady`, cùng `ResourceId`, `AttachmentId` mới; `SkiaImageProcessor` chỉ chạy 1 lần, S3 `PUT` giữ nguyên `3`, SQL có `1 Resource` + `2 Attachments` |
+| `2C-I2` | Scope & Profile Isolation | **PASS** | `UploadAsync_DifferentScopeOrProfile_CreatesIndependentResourcesAndObjects_2C_I2`: cùng byte ảnh cho `scopeA/v1`, `scopeB/v1`, `scopeA/v2` → `3` `ResourceId` độc lập, `9` S3 `PUT` |
+| `2C-I3` | Concurrent upload cùng file + scope + profile | **PASS** | `UploadAsync_ConcurrentSameFileScopeProfile_CreatesSingleResourceNoDuplicatePut_2C_I3`: 2 luồng `Barrier(2)` → `1 PublishedNew` + `1 AlreadyPending/ReusedReady` cùng `ResourceId`, tổng S3 `PUT = 3`, SQL có đúng `1` row `Resources` |
+| `2C-I4` | Security Gate (spoof, corrupt, EICAR) trước S3 | **PASS** | `UploadAsync_SecurityGate_BlocksSpoofedCorruptAndEicarBeforeS3_2C_I4`: spoof text/MZ → `RejectedIngest`; corrupt JPEG → `RejectedInvalidImage` (`Resource.Status=Failed`, `0` attachment); EICAR → `RejectedIngest` + đưa vào `quarantine/`; `0` S3 `PUT`, `uploads/` & `processing/` sạch |
+| — | Default suite sau 2C | **PASS** | `dotnet test CrmCommunity.sln`: `73/73 Passed` (`Failed: 0, Skipped: 0`, `0` warnings) |
+
+---
+
 ## Pending Steps (`NOT RUN`)
 
 | ID | Nhóm | Trạng thái |
 |---|---|---|
-| `2C-I1`..`2C-I4` | Scoped Dedup, Scope/Profile Isolation, Concurrency & Security Gate | **NOT RUN** |
 | `2D-I1`..`2D-I3` | Authenticated Delivery, Responsive UI & Cache/Presigned | **NOT RUN** |
 | `2E-B1`..`2E-B3` | Storage Benchmark, Resource Benchmark & Visual Quality | **NOT RUN** |

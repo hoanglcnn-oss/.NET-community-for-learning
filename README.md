@@ -25,15 +25,6 @@ Tất cả tài khoản demo dùng chung mật khẩu `DemoUser!2026` (hoặc b�
 - `member@demo.local` (Member của cả 2 nhóm)
 - `outsider@demo.local` (Chỉ là Member của `Company Announcements`, không có quyền vào `Sales Playbook`)
 
-## Kiến Trúc & 3 Đường Nối Tích Hợp CRM
-
-- **1 Web Project + Chia Theo `Features/`**: Gọn nhẹ, không đẻ nhiều assembly/project không cần thiết nhưng vẫn tách bạch ranh giới nghiệp vụ.
-- **Schema SQL Riêng (`community`)**: Tránh đụng độ tên bảng/ràng buộc nếu sau này ghép chung database với CRM hiện có.
-- **3 Đường Nối Mỏng (Seams) trong `Common/`**:
-  1. `ICurrentUser` + `CommunityUser.ExternalIdentityId` (filtered unique index khi khác `NULL`).
-  2. `IFileStorage` (`LocalDiskFileStorage` lưu ngoài `wwwroot`, dễ đổi sang NAS hoặc Object Storage).
-  3. `IGroupAuthorizationService` (kiểm tra membership và soft-delete sống trên SQL ở mỗi request, không cache role nhóm trong cookie).
-
 ## Cấu Trúc Dự Án (Vùng Code Hằng Ngày vs. Config Của .NET)
 
 Hiểu nhanh theo tư duy Flutter / Spring Boot: `src/CrmCommunity.Web/` tương đương thư mục `lib/` bên Flutter (hoặc `src/main/` bên Spring Boot). Khoảng **90% thời gian code hằng ngày** chỉ nằm trong `Features/`, `Views/`, `Data/` và `tests/`.
@@ -43,11 +34,16 @@ crm-community/
 ├── CrmCommunity.sln                     # [Config] File solution quản lý danh sách project (như multi-module pom.xml)
 ├── docker-compose.yml                   # [Hạ tầng] Container SQL Server 2022 local (port 14333)
 ├── dotnet-tools.json                    # [Config] Danh sách CLI tool nội bộ (ví dụ: dotnet-ef)
+├── progress.md                          # [PoC] Checkpoint tiến độ slice/step hiện tại
+├── results/                             # [PoC] Ghi nhận evidence & benchmark thực nghiệm theo slice (01-foundation.md...)
 ├── .github/workflows/ci.yml             # [Hạ tầng] Pipeline CI trên GitHub Actions
 │
 ├── src/CrmCommunity.Web/                # === PROJECT WEB CHÍNH (tương đương lib/ bên Flutter) ===
 │   ├── Features/                        # [SỬA HẰNG NGÀY] Từng mảnh nghiệp vụ: Controller, ViewModel, Validator, Service
 │   │   └── Auth/                        #   Ví dụ: AuthController, LoginViewModel, DevPersonas
+│   ├── Services/                        # [SỬA HẰNG NGÀY] Các service domain/infrastructure theo slice
+│   │   └── Storage/                     #   ObjectStorageBoundaryGuard, ObjectKeyBuilder, IObjectStorageAdapter, S3ObjectStorageAdapter
+│   ├── Options/                         # [CONFIG CLASS] Strongly-typed options bind từ appsettings/secrets (ObjectStorageOptions...)
 │   ├── Views/                           # [SỬA HẰNG NGÀY] Giao diện Razor (.cshtml) — giống templates/ Thymeleaf
 │   │   ├── Auth/                        #   Trang Login, AccessDenied (403)
 │   │   ├── Home/                        #   Trang chủ
@@ -72,8 +68,11 @@ crm-community/
 │   ├── storage-data/                    # [RUNTIME - GITIGNORED] Nơi lưu file upload riêng tư trên đĩa local
 │   └── bin/ & obj/                      # [BUILD OUTPUT - GITIGNORED] File biên dịch (như target/ hay build/)
 │
+├── tools/                               # === CLI PHỤ TRỢ (tách khỏi web app chính) ===
+│   └── ResourceLab.StorageSmoke/        #   Runner cô lập test kết nối & quyền VNPT S3 (không gói vào khi deploy web)
+│
 └── tests/CrmCommunity.Tests/            # === PROJECT TEST (như src/test/java) ===
-    ├── CrmCommunity.Tests.csproj        # [CONFIG] Khai báo gói test (xUnit, Mvc.Testing)
+    ├── CrmCommunity.Tests.csproj        # [CONFIG] Khai báo gói test (xUnit, Mvc.Testing, NSubstitute)
     └── *Tests.cs                        # [SỬA HẰNG NGÀY] Unit test & integration test
 ```
 
@@ -81,8 +80,9 @@ crm-community/
 
 | Nhóm | Folder / File | Khi nào cần đụng tới? |
 |---|---|---|
-| **Code chính (90% thời gian)** | `src/CrmCommunity.Web/Features/`, `Views/`, `Data/Entities/`, `tests/` | Thêm tính năng, sửa logic, sửa giao diện, viết test |
-| **Cấu hình app** | `Program.cs`, `*.csproj`, `appsettings*.json` | Khi cài thêm NuGet package, đăng ký DI service mới hoặc đổi cấu hình |
+| **Code chính (90% thời gian)** | `src/CrmCommunity.Web/Features/`, `Services/`, `Views/`, `Data/Entities/`, `tests/` | Thêm tính năng, sửa logic, sửa giao diện, viết test |
+| **Cấu hình app** | `Program.cs`, `Options/`, `*.csproj`, `appsettings*.json` | Khi cài thêm NuGet package, đăng ký DI service mới hoặc đổi cấu hình |
+| **PoC CLI & Evidence** | `tools/`, `progress.md`, `results/` | Chạy smoke test độc lập và ghi nhận kết quả thực nghiệm theo slice |
 | **Chưa cần quan tâm / không sửa tay** | `bin/`, `obj/`, `Data/Migrations/*.Designer.cs`, `Properties/`, `wwwroot/lib/`, `CrmCommunity.sln` | Do `.NET` / EF CLI tự sinh và quản lý |
 
 ## Build & Chạy Test

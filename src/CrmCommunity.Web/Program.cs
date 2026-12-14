@@ -4,6 +4,8 @@ using CrmCommunity.Web.Common.Security;
 using CrmCommunity.Web.Common.Storage;
 using CrmCommunity.Web.Data;
 using CrmCommunity.Web.Data.Entities;
+using CrmCommunity.Web.Options;
+using CrmCommunity.Web.Services.Storage;
 using FluentValidation;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Identity;
@@ -26,6 +28,10 @@ builder.Services.Configure<FormOptions>(options =>
 });
 
 builder.Services.Configure<StorageOptions>(builder.Configuration.GetSection(StorageOptions.SectionName));
+builder.Services.Configure<ObjectStorageOptions>(builder.Configuration.GetSection(ObjectStorageOptions.SectionName));
+builder.Services.AddSingleton<ObjectStorageBoundaryGuard>();
+builder.Services.AddSingleton<ObjectKeyBuilder>();
+builder.Services.AddSingleton<IObjectStorageAdapter, S3ObjectStorageAdapter>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddProblemDetails();

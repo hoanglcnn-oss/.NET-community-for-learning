@@ -28,6 +28,21 @@
 2. **Expired Presigned URL trả HTTP `500`:** Sau khi hết hạn 15s (chờ 18s), VNPT S3 từ chối request nhưng trả HTTP `500` thay vì `403`. Code xử lý lỗi ở Delivery/Client không được giả định chỉ có `403` cho presigned URL hết hạn.
 3. **Không phát sinh Delete Marker trên object test:** `DeleteObjectAsync` trả `204` với `DeleteMarker=none` và `HEAD` trả `404`. Tuy nhiên vẫn cần xác nhận chính sách versioning của bucket trước khi kết luận cho bài toán retention/GC.
 
-### 4. Pending / Out-of-Scope tại 1A
-- Chưa có xác nhận governance chính thức từ người phụ trách bucket `dofa` về prefix lab lâu dài (`poc_lab/` hay `_resource_lab/`) và thời hạn demo.
-- Chưa test `Range` requests (`Accept-Ranges` / `206 Partial Content`) — chuyển sang bước Storage Adapter / Slice 03.
+---
+
+## Step 1B: Storage Adapter & Boundary Guard (`Verified Unit Tests`)
+
+### 1. Components Implemented in `CrmCommunity.Web`
+- `Options/ObjectStorageOptions.cs` + `appsettings.json` (`ObjectStorage` section, `WriteEnabled=false`, `DeleteEnabled=false`, `BasePrefix="poc_lab/"`).
+- `Services/Storage/ObjectStorageBoundaryGuard.cs` (fail-closed prefix & write/delete guard).
+- `Services/Storage/ObjectKeyBuilder.cs` (canonical key `{BasePrefix}{ownerModule}/{ownerScope}/{type}/{resourceId}/{objectPath}`).
+- `Services/Storage/IObjectStorageAdapter.cs` + `S3ObjectStorageAdapter.cs` (`PutObjectAsync`, `HeadObjectAsync`, `OpenReadAsync` với byte range, `GetPresignedReadUrl`, `DeleteObjectAsync`, `ListKeysAsync`).
+- Đăng ký DI trong `Program.cs` (khởi tạo `IAmazonS3` lazy khi gọi thật để app/test không cần S3 secrets vẫn boot được).
+
+### 2. Verification Matrix
+
+| ID | Capability | Status | Evidence (Observed) |
+|---|---|---|---|
+| `1B-U1` | `ObjectKeyBuilder` & `ObjectStorageBoundaryGuard` unit tests | **PASS** | `dotnet test CrmCommunity.sln`: `48/48 Passed` (bao gồm `ObjectKeyAndGuardTests`) |
+| `1B-U2` | `S3ObjectStorageAdapter` unit tests (mocked `IAmazonS3`) | **PASS** | `dotnet test CrmCommunity.sln`: `48/48 Passed` (bao gồm `S3ObjectStorageAdapterTests`) |
+| `1B-I1` | Opt-in integration check qua `S3ObjectStorageAdapter` thật vào `poc_lab/` | **NOT RUN** | Chưa chạy riêng; sẽ kiểm chứng cùng luồng upload ở bước sau khi có cấu hình User Secrets cho `CrmCommunity.Web` |

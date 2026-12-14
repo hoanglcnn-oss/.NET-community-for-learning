@@ -122,6 +122,38 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
         await db.SaveChangesAsync(ct);
     }
 
+    public async Task MarkObjectStoredAsync(
+        Guid resourceId,
+        string objectKey,
+        long sizeBytes,
+        string outputHash,
+        CancellationToken ct = default)
+    {
+        var obj = await db.ResourceObjects
+            .FirstOrDefaultAsync(o => o.ResourceId == resourceId && o.ObjectKey == objectKey, ct)
+            ?? throw new InvalidOperationException(
+                $"ResourceObject '{objectKey}' for Resource '{resourceId}' not found.");
+
+        obj.SizeBytes = sizeBytes;
+        obj.OutputHash = outputHash;
+        obj.Status = ResourceObjectStatus.Stored;
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task MarkObjectVerifiedAsync(
+        Guid resourceId,
+        string objectKey,
+        CancellationToken ct = default)
+    {
+        var obj = await db.ResourceObjects
+            .FirstOrDefaultAsync(o => o.ResourceId == resourceId && o.ObjectKey == objectKey, ct)
+            ?? throw new InvalidOperationException(
+                $"ResourceObject '{objectKey}' for Resource '{resourceId}' not found.");
+
+        obj.Status = ResourceObjectStatus.Verified;
+        await db.SaveChangesAsync(ct);
+    }
+
     public async Task<Guid> MarkReadyAsync(
         Guid resourceId,
         string contextId,
@@ -137,6 +169,14 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
         {
             throw new InvalidOperationException(
                 $"Cannot mark Resource '{resourceId}' Ready from status '{resource.Status}'.");
+        }
+
+        var hasUnverifiedRequired = await db.ResourceObjects
+            .AnyAsync(o => o.ResourceId == resourceId && o.IsRequired && o.Status != ResourceObjectStatus.Verified, ct);
+        if (hasUnverifiedRequired)
+        {
+            throw new InvalidOperationException(
+                $"Cannot mark Resource '{resourceId}' Ready because one or more required objects are not Verified.");
         }
 
         var now = timeProvider.GetUtcNow();

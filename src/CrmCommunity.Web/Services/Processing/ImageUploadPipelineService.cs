@@ -1,0 +1,298 @@
+using CrmCommunity.Web.Options;
+using CrmCommunity.Web.Services.Registry;
+using CrmCommunity.Web.Services.Security;
+using CrmCommunity.Web.Services.Storage;
+using Microsoft.Extensions.Options;
+
+namespace CrmCommunity.Web.Services.Processing;
+
+public sealed record ImageUploadRequest(
+    Stream Content,
+    string FileName,
+    string OwnerModule,
+    string OwnerScope,
+    string ContextId,
+    string ContextUnit,
+    string? ProfileIdOverride = null,
+    string? ProfileVersionOverride = null);
+
+public enum ImageUploadOutcome
+{
+    PublishedNew,
+    ReusedReady,
+    RestoredFromPendingDeletion,
+    AlreadyPending,
+    RejectedIngest,
+    RejectedNotImage,
+    RejectedInvalidImage,
+    FailedStorageOrPublish
+}
+
+public sealed record PublishedImageVariant(
+    string Role,
+    string ObjectKey,
+    int Width,
+    int Height,
+    long SizeBytes,
+    string ContentType,
+    string OutputHashSha256);
+
+public sealed record ImageUploadResult(
+    ImageUploadOutcome Outcome,
+    Guid? ResourceId,
+    Guid? AttachmentId,
+    string? SourceSha256,
+    long SourceSizeBytes,
+    IReadOnlyList<PublishedImageVariant> Variants,
+    string? Detail = null);
+
+public sealed class ImageUploadPipelineService
+{
+    private readonly UploadIngestService _ingestService;
+    private readonly LocalWorkspaceManager _workspace;
+    private readonly ResourceRegistryService _registry;
+    private readonly IImageProcessor _imageProcessor;
+    private readonly ObjectKeyBuilder _keyBuilder;
+    private readonly IObjectStorageAdapter _storage;
+    private readonly ImageProcessingOptions _imageOptions;
+    private readonly ILogger<ImageUploadPipelineService> _logger;
+
+    public ImageUploadPipelineService(
+        UploadIngestService ingestService,
+        LocalWorkspaceManager workspace,
+        ResourceRegistryService registry,
+        IImageProcessor imageProcessor,
+        ObjectKeyBuilder keyBuilder,
+        IObjectStorageAdapter storage,
+        IOptions<ImageProcessingOptions> imageOptions,
+        ILogger<ImageUploadPipelineService> logger)
+    {
+        _ingestService = ingestService;
+        _workspace = workspace;
+        _registry = registry;
+        _imageProcessor = imageProcessor;
+        _keyBuilder = keyBuilder;
+        _storage = storage;
+        _imageOptions = imageOptions.Value;
+        _logger = logger;
+    }
+
+    public async Task<ImageUploadResult> UploadAsync(
+        ImageUploadRequest request,
+        CancellationToken ct = default)
+    {
+        var ingest = await _ingestService.IngestAsync(request.Content, ct);
+        if (ingest.Status != UploadIngestStatus.Accepted)
+        {
+            return new ImageUploadResult(
+                ImageUploadOutcome.RejectedIngest,
+                ResourceId: null,
+                AttachmentId: null,
+                SourceSha256: ingest.SourceSha256,
+                SourceSizeBytes: ingest.SizeBytes,
+                Variants: [],
+                Detail: ingest.Detail ?? ingest.Status.ToString());
+        }
+
+        string? jobId = null;
+
+        try
+        {
+            if (ingest.DetectedType?.ResourceType != ResourceObjectType.Images)
+            {
+                return new ImageUploadResult(
+                    ImageUploadOutcome.RejectedNotImage,
+                    ResourceId: null,
+                    AttachmentId: null,
+                    SourceSha256: ingest.SourceSha256,
+                    SourceSizeBytes: ingest.SizeBytes,
+                    Variants: [],
+                    Detail: $"Detected type '{ingest.DetectedType?.ResourceType}' is not an image.");
+            }
+
+            var profileId = string.IsNullOrWhiteSpace(request.ProfileIdOverride)
+                ? _imageOptions.ProfileId
+                : request.ProfileIdOverride;
+            var profileVersion = string.IsNullOrWhiteSpace(request.ProfileVersionOverride)
+                ? _imageOptions.ProfileVersion
+                : request.ProfileVersionOverride;
+
+            var reserve = await _registry.ReserveOrReuseAsync(new ReserveResourceRequest(
+                OwnerModule: request.OwnerModule,
+                OwnerScope: request.OwnerScope,
+                ResourceType: ResourceObjectType.Images,
+                SourceHash: ingest.SourceSha256!,
+                SourceSizeBytes: ingest.SizeBytes,
+                ProfileId: profileId,
+                ProfileVersion: profileVersion,
+                ContextId: request.ContextId,
+                ContextUnit: request.ContextUnit,
+                FileName: request.FileName), ct);
+
+            switch (reserve.Outcome)
+            {
+                case ReservationOutcome.ReusedReady:
+                    return new ImageUploadResult(
+                        ImageUploadOutcome.ReusedReady,
+                        reserve.ResourceId,
+                        reserve.AttachmentId,
+                        ingest.SourceSha256,
+                        ingest.SizeBytes,
+                        Variants: [],
+                        Detail: "Reused existing Ready resource.");
+
+                case ReservationOutcome.RestoredFromPendingDeletion:
+                    return new ImageUploadResult(
+                        ImageUploadOutcome.RestoredFromPendingDeletion,
+                        reserve.ResourceId,
+                        reserve.AttachmentId,
+                        ingest.SourceSha256,
+                        ingest.SizeBytes,
+                        Variants: [],
+                        Detail: "Restored existing PendingDeletion resource to Ready.");
+
+                case ReservationOutcome.AlreadyPending:
+                    return new ImageUploadResult(
+                        ImageUploadOutcome.AlreadyPending,
+                        reserve.ResourceId,
+                        AttachmentId: null,
+                        ingest.SourceSha256,
+                        ingest.SizeBytes,
+                        Variants: [],
+                        Detail: "Resource is currently Pending processing by another request.");
+            }
+
+            jobId = reserve.ResourceId.ToString("N");
+            var outputDir = _workspace.GetProcessingOutputDirectory(jobId);
+
+            var processed = await _imageProcessor.ProcessAsync(ingest.SourcePath!, outputDir, ct);
+            if (!processed.IsSuccess)
+            {
+                await _registry.MarkFailedAsync(reserve.ResourceId, CancellationToken.None);
+                return new ImageUploadResult(
+                    ImageUploadOutcome.RejectedInvalidImage,
+                    reserve.ResourceId,
+                    AttachmentId: null,
+                    ingest.SourceSha256,
+                    ingest.SizeBytes,
+                    Variants: [],
+                    Detail: processed.FailureReason ?? "Image structural validation failed.");
+            }
+
+            var keyedVariants = processed.Variants.Select(v => new
+            {
+                Variant = v,
+                ObjectKey = _keyBuilder.BuildKey(
+                    request.OwnerModule,
+                    request.OwnerScope,
+                    ResourceObjectType.Images,
+                    jobId,
+                    v.ObjectPath)
+            }).ToList();
+
+            var expectedObjects = keyedVariants.Select(x => new ExpectedResourceObject(
+                ObjectKey: x.ObjectKey,
+                Role: x.Variant.Role,
+                ContentType: x.Variant.ContentType,
+                IsRequired: x.Variant.IsRequired));
+
+            // Persist expected inventory before any S3 PUT for partial-write recovery.
+            await _registry.RecordExpectedObjectsAsync(reserve.ResourceId, expectedObjects, ct);
+
+            try
+            {
+                var published = new List<PublishedImageVariant>(keyedVariants.Count);
+
+                foreach (var item in keyedVariants)
+                {
+                    var v = item.Variant;
+                    await using (var fs = File.OpenRead(v.LocalFilePath))
+                    {
+                        await _storage.PutObjectAsync(item.ObjectKey, fs, v.ContentType, ct);
+                    }
+
+                    await _registry.MarkObjectStoredAsync(
+                        reserve.ResourceId,
+                        item.ObjectKey,
+                        v.SizeBytes,
+                        v.OutputHashSha256,
+                        ct);
+
+                    var head = await _storage.HeadObjectAsync(item.ObjectKey, ct);
+                    if (head is null || head.ContentLength != v.SizeBytes)
+                    {
+                        throw new InvalidOperationException(
+                            $"S3 HEAD verification failed for '{item.ObjectKey}' (expected {v.SizeBytes}, got {head?.ContentLength.ToString() ?? "null"}).");
+                    }
+
+                    await _registry.MarkObjectVerifiedAsync(reserve.ResourceId, item.ObjectKey, ct);
+
+                    published.Add(new PublishedImageVariant(
+                        v.Role,
+                        item.ObjectKey,
+                        v.Width,
+                        v.Height,
+                        v.SizeBytes,
+                        v.ContentType,
+                        v.OutputHashSha256));
+                }
+
+                var attachmentId = await _registry.MarkReadyAsync(
+                    reserve.ResourceId,
+                    request.ContextId,
+                    request.ContextUnit,
+                    request.FileName,
+                    ct);
+
+                return new ImageUploadResult(
+                    ImageUploadOutcome.PublishedNew,
+                    reserve.ResourceId,
+                    attachmentId,
+                    ingest.SourceSha256,
+                    ingest.SizeBytes,
+                    published);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Image upload storage/publish failed for Resource {ResourceId}.", reserve.ResourceId);
+                await _registry.MarkFailedAsync(reserve.ResourceId, CancellationToken.None);
+                return new ImageUploadResult(
+                    ImageUploadOutcome.FailedStorageOrPublish,
+                    reserve.ResourceId,
+                    AttachmentId: null,
+                    ingest.SourceSha256,
+                    ingest.SizeBytes,
+                    Variants: [],
+                    Detail: ex.Message);
+            }
+        }
+        finally
+        {
+            CleanupWorkspaceBestEffort(ingest.UploadId, jobId);
+        }
+    }
+
+    private void CleanupWorkspaceBestEffort(string uploadId, string? jobId)
+    {
+        try
+        {
+            _workspace.CleanupUpload(uploadId);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to cleanup upload workspace '{UploadId}'.", uploadId);
+        }
+
+        if (!string.IsNullOrWhiteSpace(jobId))
+        {
+            try
+            {
+                _workspace.CleanupProcessing(jobId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to cleanup processing workspace '{JobId}'.", jobId);
+            }
+        }
+    }
+}

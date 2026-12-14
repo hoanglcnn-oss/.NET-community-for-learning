@@ -45,7 +45,7 @@
 |---|---|---|---|
 | `1B-U1` | `ObjectKeyBuilder` & `ObjectStorageBoundaryGuard` unit tests | **PASS** | `dotnet test CrmCommunity.sln`: `48/48 Passed` (bao gồm `ObjectKeyAndGuardTests`) |
 | `1B-U2` | `S3ObjectStorageAdapter` unit tests (mocked `IAmazonS3`) | **PASS** | `dotnet test CrmCommunity.sln`: `48/48 Passed` (bao gồm `S3ObjectStorageAdapterTests`) |
-| `1B-I1` | Opt-in integration check qua `S3ObjectStorageAdapter` thật vào `poc_lab/` | **NOT RUN** | Chưa chạy riêng; sẽ kiểm chứng cùng luồng upload ở bước sau khi có cấu hình User Secrets cho `CrmCommunity.Web` |
+| `1B-I1` | Opt-in integration check qua `S3ObjectStorageAdapter` thật vào `poc_lab/` | **PASS** | Verified via `2B-I1` (`ImageUploadPipelineTests.UploadAsync_RealVnptS3_EndToEnd_VerifiesSha256AndCleansUp_2B_I1`, `RUN_SQL_TESTS=1` + `RUN_S3_E2E_TESTS=1`): 3 WebP objects `PUT` → `HEAD` → `OpenReadAsync` SHA-256 khớp 100% → `DELETE` → `HEAD` `null` dưới `poc_lab/` |
 
 ---
 

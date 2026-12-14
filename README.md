@@ -44,8 +44,9 @@ crm-community/
 │   ├── Services/                        # [SỬA HẰNG NGÀY] Các service domain/infrastructure theo slice
 │   │   ├── Storage/                     #   ObjectStorageBoundaryGuard, ObjectKeyBuilder, IObjectStorageAdapter, S3ObjectStorageAdapter
 │   │   ├── Security/                    #   LocalWorkspaceManager, FileSignatureInspector, ClamAvMalwareScanner, UploadIngestService
+│   │   ├── Processing/                  #   IImageProcessor, SkiaImageProcessor, ImageUploadPipelineService
 │   │   └── Registry/                    #   ResourceRegistryService (atomic reservation & scoped dedup)
-│   ├── Options/                         # [CONFIG CLASS] Strongly-typed options bind từ appsettings/secrets (ObjectStorageOptions...)
+│   ├── Options/                         # [CONFIG CLASS] Strongly-typed options bind từ appsettings/secrets (ObjectStorageOptions, ImageProcessingOptions...)
 │   ├── Views/                           # [SỬA HẰNG NGÀY] Giao diện Razor (.cshtml) — giống templates/ Thymeleaf
 │   │   ├── Auth/                        #   Trang Login, AccessDenied (403)
 │   │   ├── Home/                        #   Trang chủ

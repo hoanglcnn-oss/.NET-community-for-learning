@@ -41,7 +41,7 @@ public sealed class LikesController(
             return Forbid();
         }
 
-        var existing = await db.PostLikes
+        var existing = await db.PostReactions
             .FirstOrDefaultAsync(l => l.PostId == postId && l.UserId == userId, ct);
 
         try
@@ -50,7 +50,7 @@ public sealed class LikesController(
             {
                 if (string.Equals(existing.ReactionType, canonical, StringComparison.OrdinalIgnoreCase))
                 {
-                    db.PostLikes.Remove(existing);
+                    db.PostReactions.Remove(existing);
                 }
                 else
                 {
@@ -60,7 +60,7 @@ public sealed class LikesController(
             }
             else
             {
-                db.PostLikes.Add(new PostLike
+                db.PostReactions.Add(new PostReaction
                 {
                     PostId = postId,
                     UserId = userId,
@@ -185,14 +185,14 @@ public sealed class LikesController(
         Guid userId,
         CancellationToken ct)
     {
-        var grouped = await db.PostLikes
+        var grouped = await db.PostReactions
             .AsNoTracking()
             .Where(l => l.PostId == postId)
             .GroupBy(l => l.ReactionType)
             .Select(g => new { ReactionType = g.Key, Count = g.Count() })
             .ToListAsync(ct);
 
-        var myReaction = await db.PostLikes
+        var myReaction = await db.PostReactions
             .AsNoTracking()
             .Where(l => l.PostId == postId && l.UserId == userId)
             .Select(l => l.ReactionType)

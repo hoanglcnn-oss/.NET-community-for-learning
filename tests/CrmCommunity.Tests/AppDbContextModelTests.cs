@@ -24,15 +24,15 @@ public sealed class AppDbContextModelTests
         Assert.True(externalIdIndex.IsUnique);
         Assert.Equal("[ExternalIdentityId] IS NOT NULL", externalIdIndex.GetFilter());
 
-        var postLikeEntity = model.FindEntityType(typeof(PostLike))!;
-        var pkNames = postLikeEntity.FindPrimaryKey()!.Properties.Select(p => p.Name).ToArray();
-        Assert.Equal([nameof(PostLike.PostId), nameof(PostLike.UserId)], pkNames);
+        var postReactionEntity = model.FindEntityType(typeof(PostReaction))!;
+        var pkNames = postReactionEntity.FindPrimaryKey()!.Properties.Select(p => p.Name).ToArray();
+        Assert.Equal([nameof(PostReaction.PostId), nameof(PostReaction.UserId)], pkNames);
 
         var commentReactionEntity = model.FindEntityType(typeof(CommentReaction))!;
         var commentReactionPk = commentReactionEntity.FindPrimaryKey()!.Properties.Select(p => p.Name).ToArray();
         Assert.Equal([nameof(CommentReaction.CommentId), nameof(CommentReaction.UserId)], commentReactionPk);
 
-        var domainTypes = new[] { typeof(Group), typeof(GroupMember), typeof(Post), typeof(Comment), typeof(PostLike), typeof(CommentReaction), typeof(Attachment) };
+        var domainTypes = new[] { typeof(Group), typeof(GroupMember), typeof(Post), typeof(Comment), typeof(PostReaction), typeof(CommentReaction), typeof(Attachment) };
         foreach (var type in domainTypes)
         {
             var entityType = model.FindEntityType(type)!;

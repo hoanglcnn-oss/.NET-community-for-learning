@@ -102,7 +102,7 @@ public sealed class PostFeedService(AppDbContext db) : IPostFeedService
 
         var reactionRows = postIds.Count == 0
             ? []
-            : await db.PostLikes
+            : await db.PostReactions
                 .AsNoTracking()
                 .Where(l => postIds.Contains(l.PostId))
                 .GroupBy(l => new { l.PostId, l.ReactionType })
@@ -111,7 +111,7 @@ public sealed class PostFeedService(AppDbContext db) : IPostFeedService
 
         var myReactions = postIds.Count == 0
             ? new Dictionary<Guid, string>()
-            : await db.PostLikes
+            : await db.PostReactions
                 .AsNoTracking()
                 .Where(l => postIds.Contains(l.PostId) && l.UserId == userId)
                 .ToDictionaryAsync(l => l.PostId, l => l.ReactionType, ct);

@@ -374,7 +374,7 @@ public sealed class SqlServerIntegrationTests(CommunityWebAppFactory factory)
             Assert.Equal(1, json.RootElement.GetProperty("likeCount").GetInt32());
         }
 
-        // Toggle OFF via AJAX -> must hard-delete the PostLike row
+        // Toggle OFF via AJAX -> must hard-delete the PostReaction row
         using (var req = new HttpRequestMessage(HttpMethod.Post, $"/Posts/{postId}/Like")
         {
             Content = new FormUrlEncodedContent(new Dictionary<string, string>
@@ -395,7 +395,7 @@ public sealed class SqlServerIntegrationTests(CommunityWebAppFactory factory)
         await using (var scope = factory.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            Assert.Equal(0, await db.PostLikes.IgnoreQueryFilters().CountAsync(l => l.PostId == postId));
+            Assert.Equal(0, await db.PostReactions.IgnoreQueryFilters().CountAsync(l => l.PostId == postId));
 
             // Filtered unique index: multiple NULL ExternalIdentityId rows succeed
             db.Users.AddRange(
@@ -530,7 +530,7 @@ public sealed class SqlServerIntegrationTests(CommunityWebAppFactory factory)
         await using (var scope = factory.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            Assert.Equal(0, await db.PostLikes.IgnoreQueryFilters().CountAsync(l => l.PostId == postId));
+            Assert.Equal(0, await db.PostReactions.IgnoreQueryFilters().CountAsync(l => l.PostId == postId));
             Assert.Equal(0, await db.CommentReactions.IgnoreQueryFilters().CountAsync(r => r.CommentId == commentId));
         }
     }

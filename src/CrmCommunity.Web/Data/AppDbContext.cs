@@ -14,7 +14,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<GroupMember> GroupMembers => Set<GroupMember>();
     public DbSet<Post> Posts => Set<Post>();
     public DbSet<Comment> Comments => Set<Comment>();
-    public DbSet<PostLike> PostLikes => Set<PostLike>();
+    public DbSet<PostReaction> PostReactions => Set<PostReaction>();
     public DbSet<CommentReaction> CommentReactions => Set<CommentReaction>();
     public DbSet<Attachment> Attachments => Set<Attachment>();
 
@@ -107,15 +107,15 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.HasQueryFilter(x => x.DeletedAtUtc == null);
         });
 
-        builder.Entity<PostLike>(entity =>
+        builder.Entity<PostReaction>(entity =>
         {
-            entity.ToTable("PostLikes", t => t.HasCheckConstraint(
-                "CK_PostLikes_ReactionType",
+            entity.ToTable("PostReactions", t => t.HasCheckConstraint(
+                "CK_PostReactions_ReactionType",
                 "[ReactionType] IN ('Like', 'Love', 'Haha', 'Wow', 'Sad', 'Angry')"));
             entity.HasKey(x => new { x.PostId, x.UserId });
             entity.Property(x => x.ReactionType).HasMaxLength(32).IsRequired();
             entity.HasOne(x => x.Post)
-                .WithMany(p => p.Likes)
+                .WithMany(p => p.Reactions)
                 .HasForeignKey(x => x.PostId)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.User)

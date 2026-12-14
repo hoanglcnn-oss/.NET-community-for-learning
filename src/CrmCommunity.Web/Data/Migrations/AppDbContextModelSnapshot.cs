@@ -355,7 +355,7 @@ namespace CrmCommunity.Web.Data.Migrations
                     b.ToTable("Posts", "community");
                 });
 
-            modelBuilder.Entity("CrmCommunity.Web.Data.Entities.PostLike", b =>
+            modelBuilder.Entity("CrmCommunity.Web.Data.Entities.PostReaction", b =>
                 {
                     b.Property<Guid>("PostId")
                         .HasColumnType("uniqueidentifier");
@@ -378,9 +378,9 @@ namespace CrmCommunity.Web.Data.Migrations
 
                     b.HasIndex("UserId");
 
-                    b.ToTable("PostLikes", "community", t =>
+                    b.ToTable("PostReactions", "community", t =>
                         {
-                            t.HasCheckConstraint("CK_PostLikes_ReactionType", "[ReactionType] IN ('Like', 'Love', 'Haha', 'Wow', 'Sad', 'Angry')");
+                            t.HasCheckConstraint("CK_PostReactions_ReactionType", "[ReactionType] IN ('Like', 'Love', 'Haha', 'Wow', 'Sad', 'Angry')");
                         });
                 });
 
@@ -621,10 +621,10 @@ namespace CrmCommunity.Web.Data.Migrations
                     b.Navigation("Group");
                 });
 
-            modelBuilder.Entity("CrmCommunity.Web.Data.Entities.PostLike", b =>
+            modelBuilder.Entity("CrmCommunity.Web.Data.Entities.PostReaction", b =>
                 {
                     b.HasOne("CrmCommunity.Web.Data.Entities.Post", "Post")
-                        .WithMany("Likes")
+                        .WithMany("Reactions")
                         .HasForeignKey("PostId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
@@ -709,7 +709,7 @@ namespace CrmCommunity.Web.Data.Migrations
 
                     b.Navigation("Comments");
 
-                    b.Navigation("Likes");
+                    b.Navigation("Reactions");
                 });
 #pragma warning restore 612, 618
         }

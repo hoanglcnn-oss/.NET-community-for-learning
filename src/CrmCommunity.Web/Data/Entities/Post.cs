@@ -14,7 +14,7 @@ public sealed class Post
     public Group Group { get; set; } = null!;
     public CommunityUser AuthorUser { get; set; } = null!;
     public ICollection<Comment> Comments { get; set; } = [];
-    public ICollection<PostLike> Likes { get; set; } = [];
+    public ICollection<PostReaction> Reactions { get; set; } = [];
     public ICollection<Attachment> Attachments { get; set; } = [];
 }
 
@@ -34,7 +34,7 @@ public sealed class Comment
     public ICollection<CommentReaction> Reactions { get; set; } = [];
 }
 
-public sealed class PostLike
+public sealed class PostReaction
 {
     public Guid PostId { get; set; }
     public Guid UserId { get; set; }

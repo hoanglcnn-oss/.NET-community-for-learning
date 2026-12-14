@@ -87,14 +87,14 @@ public sealed class PostsController(
                 AttachmentPolicy.IsInlineImageContentType(a.ContentType)))
             .ToListAsync(ct);
 
-        var postReactionRows = await db.PostLikes
+        var postReactionRows = await db.PostReactions
             .AsNoTracking()
             .Where(l => l.PostId == id)
             .GroupBy(l => l.ReactionType)
             .Select(g => new { ReactionType = g.Key, Count = g.Count() })
             .ToListAsync(ct);
 
-        var myPostReaction = await db.PostLikes
+        var myPostReaction = await db.PostReactions
             .AsNoTracking()
             .Where(l => l.PostId == id && l.UserId == userId)
             .Select(l => l.ReactionType)

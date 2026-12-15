@@ -771,8 +771,8 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
         var timedOut = false;
         var workspaceExceeded = false;
 
-        var stdOutTask = ReadStreamBoundedAsync(process.StandardOutput, maxStdOutBytes, killCts.Token);
-        var stdErrTask = ReadStreamBoundedAsync(process.StandardError, maxStdErrBytes, killCts.Token);
+        var stdOutTask = ReadStreamBoundedAsync(process.StandardOutput, maxStdOutBytes, () => CancelSafely(killCts), killCts.Token);
+        var stdErrTask = ReadStreamBoundedAsync(process.StandardError, maxStdErrBytes, () => CancelSafely(killCts), killCts.Token);
 
         Task? workspaceMonitorTask = null;
         if (!string.IsNullOrWhiteSpace(workspaceMonitorDir))
@@ -877,9 +877,21 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
         }
     }
 
+    private static void CancelSafely(CancellationTokenSource cts)
+    {
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
     private static async Task<(string Text, bool Exceeded)> ReadStreamBoundedAsync(
         StreamReader reader,
         int maxBytes,
+        Action? onLimitExceeded,
         CancellationToken ct)
     {
         var sb = new StringBuilder();
@@ -899,6 +911,7 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
                 totalCharsApproxBytes += Encoding.UTF8.GetByteCount(buffer, 0, read);
                 if (totalCharsApproxBytes > maxBytes)
                 {
+                    onLimitExceeded?.Invoke();
                     return (sb.ToString(), true);
                 }
 

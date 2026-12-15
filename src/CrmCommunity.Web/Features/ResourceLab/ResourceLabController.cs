@@ -10,6 +10,7 @@ namespace CrmCommunity.Web.Features.ResourceLab;
 [Authorize]
 public sealed class ResourceLabController(
     ImageUploadPipelineService uploadPipeline,
+    DocumentUploadPipelineService documentUploadPipeline,
     ImageDeliveryService deliveryService,
     IResourceAccessPolicy accessPolicy,
     IOptions<ObjectStorageOptions> storageOptions) : Controller
@@ -69,6 +70,59 @@ public sealed class ResourceLabController(
             sourceSizeBytes = result.SourceSizeBytes,
             detail = result.Detail,
             variants = result.Variants
+        });
+    }
+
+    [HttpPost("/resourcelab/documents/upload")]
+    [RequestSizeLimit(53_477_376)]
+    [RequestFormLimits(MultipartBodyLengthLimit = 53_477_376)]
+    public async Task<IActionResult> UploadDocument(
+        [FromForm] IFormFile? file,
+        [FromForm] string ownerScope = "LAB00001",
+        [FromForm] string contextId = "post-poc",
+        [FromForm] string? profileId = null,
+        CancellationToken ct = default)
+    {
+        if (!accessPolicy.CanAccessUnit(User, ownerScope))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (file is null || file.Length == 0)
+        {
+            return BadRequest(new { error = "File is required." });
+        }
+
+        await using var stream = file.OpenReadStream();
+        var result = await documentUploadPipeline.UploadAsync(new DocumentUploadRequest(
+            Content: stream,
+            FileName: Path.GetFileName(file.FileName),
+            OwnerModule: "mxh",
+            OwnerScope: ownerScope.Trim(),
+            ContextId: string.IsNullOrWhiteSpace(contextId) ? "post-poc" : contextId.Trim(),
+            ContextUnit: ownerScope.Trim(),
+            ProfileIdOverride: string.IsNullOrWhiteSpace(profileId) ? null : profileId.Trim()), ct);
+
+        var statusCode = result.Outcome switch
+        {
+            DocumentUploadOutcome.PublishedNew or
+            DocumentUploadOutcome.ReusedReady or
+            DocumentUploadOutcome.RestoredFromPendingDeletion => StatusCodes.Status200OK,
+            DocumentUploadOutcome.AlreadyPending => StatusCodes.Status202Accepted,
+            DocumentUploadOutcome.FailedStorageOrPublish => StatusCodes.Status500InternalServerError,
+            _ => StatusCodes.Status400BadRequest
+        };
+
+        return StatusCode(statusCode, new
+        {
+            outcome = result.Outcome.ToString(),
+            resourceId = result.ResourceId,
+            attachmentId = result.AttachmentId,
+            sourceSha256 = result.SourceSha256,
+            sourceSizeBytes = result.SourceSizeBytes,
+            detail = result.Detail,
+            canonicalObject = result.CanonicalObject,
+            inspection = result.Inspection
         });
     }
 

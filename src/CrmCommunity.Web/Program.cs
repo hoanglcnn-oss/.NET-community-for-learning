@@ -67,6 +67,7 @@ builder.Services.AddDbContext<ResourceLabDbContext>(options =>
     options.UseSqlServer(resourceLabConnection));
 builder.Services.AddScoped<ResourceRegistryService>();
 builder.Services.AddScoped<ImageUploadPipelineService>();
+builder.Services.AddScoped<DocumentUploadPipelineService>();
 builder.Services.AddSingleton<IResourceAccessPolicy, PoCResourceAccessPolicy>();
 builder.Services.AddScoped<ImageDeliveryService>();
 

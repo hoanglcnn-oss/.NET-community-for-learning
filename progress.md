@@ -1,8 +1,8 @@
 # ResourceLab PoC Progress
 
 - **Current Slice:** `02 – Image` (**In Progress**)
-- **Current Step:** `2E – Benchmark Runner & Quantitative Evidence Done (Visual Review & Decision Gate PENDING)`
-- **Next Step:** `Human Visual Review (before-after/compare.html) + DevTools Delivery Check + Decision Gate`
+- **Current Step:** `2F – Evidence-Driven Revision Done (Stopped at Integration Decision Gate)`
+- **Next Step:** `Integration Decision Gate (DG-01C, DG-01D, ResourceObject.Width/Height) + Human Visual Review`
 - **Baseline:** `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md`
 
 ## Completed
@@ -15,9 +15,13 @@
 - `2C Scoped Dedup, Concurrency & Security Gate`: Tạo `ImageDedupConcurrencySecurityTests`, pass `2C-I1`..`2C-I4` trên SQL Server thật.
 - `Hardening P0 + 2D Authenticated Delivery & Minimum UI`: Đóng các finding 4.2, 4.3, 4.5, 5 (`MarkReadyAsync` exact count, `MarkFailedIfStillPendingAsync`, `[EnvFact]`, `ci.yml -> master`, `2B-I1` SQL cleanup); dựng `IResourceAccessPolicy`, `ImageDeliveryService`, `ResourceLabController`, Minimum UI `/ResourceLab` (`2B-H1..H3`, `2D-I1..I3` PASS; default suite `61 Passed, 16 Skipped, 0 Failed`).
 
+- `2E Benchmark & Quality Evidence`: Hoàn thành benchmark định lượng `2E-B1`, `2E-B2` trên dataset `test-assets/slice02/` và VNPT S3/SQL/ClamAV thật (`results/02-image.md`, commit `82c0ebd`).
+- `2F Evidence-Driven Revision`: Hoàn thành `2F-A` TopLeft fast-path (`b3048ac`), `2F-B` adaptive local experiment (`581ca38`), `2F-C` Feed/Full delivery separation (`9dafdf6`, verified Playwright `390×844` & `1440×900` @ `DPR=1,2`), và `2F-D` comparative + objective quality (`results/02-image-revision.md`).
+
 ## Accepted for PoC (Local Decisions)
 - `BasePrefix = poc_lab/` được chốt làm prefix cô lập cho PoC trên bucket `dofa`; thời hạn demo để mở (chưa đặt lịch).
+- `DG-01A`, `DG-01B` (đã thử nghiệm local ở `2F-B`), `DG-02` (`2F-A`), `DG-03` (`2F-C` Option C2-2 Feed/Full separation).
 
 ## Pending / Open Blockers
-- Bước `2E` đã hoàn thành benchmark định lượng (`2E-B1`, `2E-B2` processing/E2E) và ghi nhận vào `results/02-image.md`.
-- Còn chờ: **Human Visual Review** (`benchmark-output/before-after/compare.html` — đang `PENDING REVIEW`), bổ sung đo DevTools `transferSize`/`devicePixelRatio` (`NOT RUN` ở webview tool), và **Decision Gate** trước khi đóng Slice 02.
+- **Integration Decision Gate (Pending Approval):** `DG-01C` (explicit role coverage trong `ResourceObject` vs deterministic resolver), `DG-01D` (tách persisted `ProfileId`/`ProfileVersion`), và đề xuất lưu `ResourceObject.Width`/`Height` (hiện responsive Thumbnail/Feed selection đang `PARTIAL/DEFERRED`).
+- **Human Visual Review:** giữ trạng thái `PENDING` (`benchmark-output/before-after/compare.html` & `benchmark-output/2f-candidate-b/before-after/compare.html`); chưa kích hoạt adaptive strategy vào pipeline chính và chưa đóng Slice 02.

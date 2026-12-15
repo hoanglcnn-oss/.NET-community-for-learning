@@ -52,6 +52,10 @@ internal static class Program
                 await RunPhaseAAsync(datasetDir, outputDir, opts);
                 return 0;
 
+            case "2fb":
+                await RunPhase2FbAsync(datasetDir, outputDir, opts);
+                return 0;
+
             case "b":
                 if (!opts.AllowS3WriteDelete)
                 {
@@ -285,6 +289,24 @@ internal static class Program
         await File.WriteAllTextAsync(Path.Combine(beforeAfterDir, "compare.html"), CompareHtmlGenerator.Generate(storageResults));
 
         Console.WriteLine($"Phase A complete. Artifacts written to {outputDir}");
+    }
+
+    private static async Task RunPhase2FbAsync(string datasetDir, string outputDir, CliOptions opts)
+    {
+        var inspector = new FileSignatureInspector();
+        var baseEntries = new List<DatasetEntry>();
+        foreach (var spec in BaseDatasetSpecs)
+        {
+            var path = Path.Combine(datasetDir, spec.FileName);
+            if (!File.Exists(path))
+            {
+                throw new FileNotFoundException($"Required dataset file missing: {path}");
+            }
+            baseEntries.Add(InspectImageFile(spec.Id, spec.RoleDescription, path, inspector, isDerived: false, notes: null));
+        }
+
+        var report = await AdaptiveExperimentRunner.RunAsync(baseEntries, outputDir, opts.Runs, opts.SamplingMs, JsonOpts);
+        Console.WriteLine($"Phase 2FB complete. PhysicalOutputs={report.TotalPhysicalOutputs} | TotalBytes={report.TotalActualBytes} ({report.OverallSavingPercent}% saving) | Artifacts={outputDir}");
     }
 
     private static async Task RunPhaseBAsync(string repoRoot, string datasetDir, string outputDir, CliOptions opts)

@@ -1,8 +1,8 @@
 # ResourceLab PoC Progress
 
 - **Current Slice:** `02 – Image` (**In Progress**)
-- **Current Step:** `Hardening P0 + 2D – Authenticated Delivery & Minimum UI` (**DONE – Verified**)
-- **Next Step:** `2E – Benchmark, Quality Check & Record (2E-B1..B3)`
+- **Current Step:** `2E – Benchmark Runner & Quantitative Evidence Done (Visual Review & Decision Gate PENDING)`
+- **Next Step:** `Human Visual Review (before-after/compare.html) + DevTools Delivery Check + Decision Gate`
 - **Baseline:** `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md`
 
 ## Completed
@@ -19,4 +19,5 @@
 - `BasePrefix = poc_lab/` được chốt làm prefix cô lập cho PoC trên bucket `dofa`; thời hạn demo để mở (chưa đặt lịch).
 
 ## Pending / Open Blockers
-- Bước `2E` (`2E-B1..B3`: Benchmark & Visual Quality) của Slice 02 vẫn ở trạng thái `NOT RUN`.
+- Bước `2E` đã hoàn thành benchmark định lượng (`2E-B1`, `2E-B2` processing/E2E) và ghi nhận vào `results/02-image.md`.
+- Còn chờ: **Human Visual Review** (`benchmark-output/before-after/compare.html` — đang `PENDING REVIEW`), bổ sung đo DevTools `transferSize`/`devicePixelRatio` (`NOT RUN` ở webview tool), và **Decision Gate** trước khi đóng Slice 02.

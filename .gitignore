@@ -487,3 +487,4 @@ src/CrmCommunity.Web/storage-data/
 workspace-data/
 src/CrmCommunity.Web/workspace-data/
 src/CrmCommunity.Web/appsettings.Development.json
+benchmark-output/

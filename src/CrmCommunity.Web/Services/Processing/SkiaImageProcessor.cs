@@ -73,7 +73,13 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
             return Task.FromResult(ImageProcessingResult.Failure($"Corrupt or truncated image payload ({decodeResult})."));
         }
 
-        using var orientedBitmap = ApplyOrientation(rawBitmap, origin, decodeAlphaType);
+        SKBitmap? ownedOrientedBitmap = null;
+        var orientedBitmap = rawBitmap;
+        if (origin != SKEncodedOrigin.TopLeft)
+        {
+            ownedOrientedBitmap = ApplyOrientation(rawBitmap, origin, decodeAlphaType);
+            orientedBitmap = ownedOrientedBitmap;
+        }
 
         Directory.CreateDirectory(outputDirectory);
         var createdFiles = new List<string>();
@@ -116,6 +122,10 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
             }
 
             throw;
+        }
+        finally
+        {
+            ownedOrientedBitmap?.Dispose();
         }
     }
 

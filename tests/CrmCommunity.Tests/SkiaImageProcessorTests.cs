@@ -206,6 +206,67 @@ public sealed class SkiaImageProcessorTests : IDisposable
         Assert.False(Directory.Exists(pixelOut));
     }
 
+    [Fact]
+    public async Task ProcessAsync_TopLeftFastPath_ProducesDeterministicOutputsAndPreservesAlpha_2F_A()
+    {
+        var jpegPath = Path.Combine(_tempRoot, "topleft.jpg");
+        var pngPath = Path.Combine(_tempRoot, "topleft-alpha.png");
+        CreateSampleImage(jpegPath, 1200, 800, SKEncodedImageFormat.Jpeg, withAlpha: false);
+        CreateSampleImage(pngPath, 400, 300, SKEncodedImageFormat.Png, withAlpha: true);
+
+        var processor = CreateProcessor();
+        var run1 = await processor.ProcessAsync(jpegPath, Path.Combine(_tempRoot, "out-tl-1"));
+        var run2 = await processor.ProcessAsync(jpegPath, Path.Combine(_tempRoot, "out-tl-2"));
+
+        Assert.True(run1.IsSuccess, run1.FailureReason);
+        Assert.True(run2.IsSuccess, run2.FailureReason);
+        Assert.Equal("TopLeft", run1.EncodedOrigin);
+        Assert.Equal(1200, run1.SourceWidth);
+        Assert.Equal(800, run1.SourceHeight);
+        Assert.Equal(
+            run1.Variants.Select(v => (v.Role, v.Width, v.Height, v.OutputHashSha256)),
+            run2.Variants.Select(v => (v.Role, v.Width, v.Height, v.OutputHashSha256)));
+
+        var alphaRes = await processor.ProcessAsync(pngPath, Path.Combine(_tempRoot, "out-tl-alpha"));
+        Assert.True(alphaRes.IsSuccess, alphaRes.FailureReason);
+        Assert.True(alphaRes.HasAlpha);
+        var fullAlpha = Assert.Single(alphaRes.Variants, v => v.Role == "full");
+        using var decoded = SKBitmap.Decode(fullAlpha.LocalFilePath);
+        Assert.NotNull(decoded);
+        Assert.Equal(0, decoded!.GetPixel(20, 20).Alpha);
+        Assert.Equal(255, decoded.GetPixel(350, 250).Alpha);
+    }
+
+    [Fact]
+    public async Task ProcessAsync_ExifMirroringTopRight_AppliesOrientationCorrectly_2F_A()
+    {
+        var sourcePath = Path.Combine(_tempRoot, "exif-topright.jpg");
+        var outputDir = Path.Combine(_tempRoot, "out-2f-a-topright");
+        CreateJpegWithExifOrientation(sourcePath, 400, 200, orientationCode: 2);
+
+        using (var inputCodec = SKCodec.Create(sourcePath))
+        {
+            Assert.NotNull(inputCodec);
+            Assert.Equal(SKEncodedOrigin.TopRight, inputCodec!.EncodedOrigin);
+        }
+
+        var processor = CreateProcessor();
+        var result = await processor.ProcessAsync(sourcePath, outputDir);
+
+        Assert.True(result.IsSuccess, result.FailureReason);
+        Assert.Equal(400, result.SourceWidth);
+        Assert.Equal(200, result.SourceHeight);
+
+        var full = Assert.Single(result.Variants, v => v.Role == "full");
+        using var outBitmap = SKBitmap.Decode(full.LocalFilePath);
+        Assert.NotNull(outBitmap);
+        // Blue square at raw top-left (0..60, 0..60) flips horizontally to top-right (~370, 20).
+        var mirroredMarker = outBitmap!.GetPixel(370, 20);
+        var originalCorner = outBitmap.GetPixel(20, 20);
+        Assert.True(mirroredMarker.Blue > 180 && mirroredMarker.Red < 80, $"Expected blue marker at top-right, got {mirroredMarker}");
+        Assert.True(originalCorner.Red > 180 && originalCorner.Blue < 80, $"Expected red background at top-left, got {originalCorner}");
+    }
+
     private static SkiaImageProcessor CreateProcessor(ImageProcessingOptions? options = null) =>
         new(Microsoft.Extensions.Options.Options.Create(options ?? new ImageProcessingOptions()));
 
@@ -235,7 +296,10 @@ public sealed class SkiaImageProcessorTests : IDisposable
         data.SaveTo(fs);
     }
 
-    private static void CreateJpegWithExifRightTop(string path, int width, int height)
+    private static void CreateJpegWithExifRightTop(string path, int width, int height) =>
+        CreateJpegWithExifOrientation(path, width, height, orientationCode: 6);
+
+    private static void CreateJpegWithExifOrientation(string path, int width, int height, byte orientationCode)
     {
         using var bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque));
         using var canvas = new SKCanvas(bitmap);
@@ -250,14 +314,14 @@ public sealed class SkiaImageProcessorTests : IDisposable
         using var data = image.Encode(SKEncodedImageFormat.Jpeg, 95);
         var jpegBytes = data.ToArray();
 
-        // Inject APP1 EXIF Orientation = 6 (RightTop) immediately after JPEG SOI (0xFF 0xD8).
+        // Inject APP1 EXIF Orientation immediately after JPEG SOI (0xFF 0xD8).
         byte[] app1Exif =
         [
             0xFF, 0xE1, 0x00, 0x22, // APP1, length 34
             0x45, 0x78, 0x69, 0x66, 0x00, 0x00, // "Exif\0\0"
             0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, // Little-endian TIFF header
             0x01, 0x00, // IFD0: 1 entry
-            0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, // Orientation = 6 (RightTop)
+            0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, orientationCode, 0x00, 0x00, 0x00,
             0x00, 0x00, 0x00, 0x00 // Next IFD = 0
         ];
 

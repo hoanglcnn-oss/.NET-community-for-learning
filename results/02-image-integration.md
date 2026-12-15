@@ -2,7 +2,7 @@
 
 - **Cập nhật:** 15/12/2026
 - **Baseline:** Step `2E` (`82c0ebd`), Step `2F` (`6d305dc`, artifacts tại `benchmark-output/` được bảo toàn)
-- **Trạng thái tổng thể:** Hoàn thành tích hợp `2G-A → 2G-E` và **dừng tại Final Decision Gate**. Profile mặc định vẫn giữ `Fixed` (`image-webp-v1`), Human Visual Review giữ trạng thái **`PENDING`**, Slice 02 **chưa đóng**.
+- **Trạng thái tổng thể:** **Slice 02 Technical Implementation: `COMPLETED`** | **Default PoC Profile: `Adaptive` (`image-adaptive-v1`)** | **Contextual Human Review: `DEFERRED TO DEMO`** | **Business Quality Acceptance: `PENDING`**.
 
 > **Phân loại bằng chứng:**
 > - **Implemented:** thay đổi source code, migration, tests và benchmark tooling đã commit.
@@ -96,16 +96,31 @@ Chạy `python tools/ResourceLab.ImageBenchmark/scripts/objective_quality.py --m
 
 ---
 
-## 6. Final Decision Gate (`Pending approval`)
+## 6. Final Decision Gate & Technical Closure (`Implemented` / `Closed for PoC`)
 
-1. **Những thay đổi đã implement:** Hoàn thành `2G-A..2G-D` (`c89fadd`, `806bff1`, `493954c`, `081b3fd`), giữ `image-webp-v1` làm default.
-2. **Acceptance criteria:** `87/87` tests pass (`0` skipped, `0` failed), `15` objects Adaptive & `3,107,461 B` khớp kế hoạch, `0` Full-only requests trong Feed View, exact cleanup `AllVerified=True` trên cả 2 scope.
-3. **So sánh Fixed vs Adaptive:** Adaptive giảm `16.67%` số object S3 (`18 → 15`), giảm `4.25%` dung lượng tổng (`3,245,382 → 3,107,461 B`), triệt tiêu phình ở ảnh nhỏ (`IMG-05`: `-360% → 0%`), đổi lại ở `IMG-04` bản Feed dùng chung `Q90` nặng hơn `Q80` ~9.4 KB nhưng tiết kiệm được 1 S3 object.
-4. **Security & Consistency evidence:** `ConservativePreserveInspector` chặn metadata (`tEXt`, `eXIf`, `VP8X` flags), sai CRC-32, trailing bytes và multi-frame; `MarkReadyAsync` chặn thiếu/trùng/invalid `ImageRoleFlags` và thiếu dimensions; authorization kiểm tra trước khi resolve/stream; `IMG-08` corrupt bị chặn trước S3.
-5. **Trade-offs & Limitations:** Encode comparison vẫn chạy encoder cho canonical slot trước khi quyết định preserve (chưa có Direct Preserve zero-encoding); `IMG-02` chưa có EXIF rotation thật ở dataset gốc (đã test bằng synthetic EXIF `RightTop` và `TopRight` trong unit tests).
-6. **Đề xuất profile mặc định cho PoC:** **Đề xuất chuyển mặc định sang `image-adaptive-v1` (`Adaptive`)** sau khi project owner hoàn tất Human Visual Review — giữ `Fixed` làm default cho tới khi có xác nhận duyệt.
-7. **Các trường hợp cần project owner Visual Review:** `IMG-04` (`full.webp` Q90 dùng chung cho Feed), `IMG-05` (`full.png` preserved trên nền sáng/tối), `IMG-06` (`full.webp` preserved vs `feed.webp`), và `IMG-01`/`IMG-03` (`feed.webp` Q80).
-8. **Blocker thực tế:** Không còn blocker kỹ thuật nào; chỉ còn **Human Visual Review (`PENDING`)** và quyết định phê duyệt chuyển default profile trước khi đóng Slice 02.
+| Hạng mục | Final Status |
+|---|---|
+| Slice 02 Technical Implementation | **COMPLETED** |
+| Technical Validation | **ACCEPTED FOR POC** |
+| Default PoC Profile | **Adaptive (`image-adaptive-v1`)** |
+| Contextual Human Review | **DEFERRED TO DEMO** |
+| Business Quality Acceptance | **PENDING** |
+| Production Readiness | **NOT ASSESSED** |
+
+### Kết luận chính của Slice 02
+- **Chuyển dịch kiến trúc:** Từ Fixed Processing (`image-webp-v1`) sang Adaptive Resource Optimization (`image-adaptive-v1`), vẫn giữ nguyên `image-webp-v1` để tương thích ngược, đối chiếu và rollback.
+- **Conditional variant generation & conservative preservation:** Giảm số physical objects từ **`18 → 15`** (`-16.67%`) và tăng tổng storage saving từ **`69.22% → 70.53%`** trên dataset thực nghiệm (`3,245,382 B → 3,107,461 B`).
+- **Orientation fast-path (`2F-A`):** Giảm đáng kể native memory allocation không cần thiết khi `EncodedOrigin == TopLeft` (`IMG-01` Peak WS `170.07 → 139.61 MiB`, giữ nguyên 100% output hashes).
+- **Logical role coverage & responsive delivery (`2G-A/C/D`):** Bổ sung `ImageRoleFlags` + `Width`/`Height` trên `ResourceObject`, tách triệt để Feed/Full (`0` Full-only requests trong Feed View) và dựng `srcset` theo intrinsic dimensions thật.
+- **Trade-offs đã ghi nhận:** Encode comparison vẫn tốn compute cho canonical slot; `IMG-04` dùng chung `Q90` cho Feed tăng ~9.4 KB/Feed nhưng giảm 1 S3 object; `IMG-06` đã tối ưu sẵn vẫn phát sinh thêm `thumbnail` + `feed` để phục vụ delivery.
+- **Future Optimization (không phải blocker Slice 02):** *Benefit-driven Variant Generation* và *Direct Preserve zero-encoding*.
+
+### Demo Preparation & Contextual Human Review (`DEFERRED TO DEMO`)
+- Demo Preparation cần minh họa 3 trường hợp đại diện:
+  1. **`IMG-01`:** Large image optimization (`8.88 MB → 1.52 MB`, `+82.92%`).
+  2. **`IMG-05`:** Small image preservation (`72×72` PNG `989 B`, `1` object, `0%` overhead).
+  3. **`IMG-06`:** Already-optimized WebP — minh họa Storage vs Delivery trade-off (`full` preserved `220.8 KB`, tổng `373.3 KB`).
+- Contextual Human Review sẽ đánh giá chất lượng ảnh theo mục đích sử dụng thực tế: **Thumbnail**, **Feed** và **Full View** *(không tự đánh dấu PASS trước khi thực hiện)*.
 
 ---
 

@@ -20,7 +20,7 @@ public sealed class ImageProcessingOptions
     public const string AdaptiveProfileId = "image-adaptive-v1";
     public const string DefaultProfileVersion = "1";
 
-    public string ProfileId { get; set; } = FixedProfileId;
+    public string ProfileId { get; set; } = AdaptiveProfileId;
     public string ProfileVersion { get; set; } = DefaultProfileVersion;
     public long MaxPixels { get; set; } = 40_000_000L;
     public int MaxDimension { get; set; } = 12_000;

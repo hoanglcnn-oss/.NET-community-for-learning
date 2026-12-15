@@ -45,11 +45,12 @@ public class ResourceLabModelTests
     }
 
     [Fact]
-    public void ImageProcessingOptions_DefaultsToFixed_AndResolvesStrategiesExplicitly_2G_A()
+    public void ImageProcessingOptions_DefaultsToAdaptive_AndSupportsFixedRollback_2G_Closure()
     {
         var opts = new ImageProcessingOptions();
-        Assert.Equal(ImageProcessingOptions.FixedProfileId, opts.ProfileId);
+        Assert.Equal(ImageProcessingOptions.AdaptiveProfileId, opts.ProfileId);
         Assert.Equal(ImageProcessingOptions.DefaultProfileVersion, opts.ProfileVersion);
+        Assert.Equal(ImageProcessingStrategy.Adaptive, ImageProcessingOptions.ResolveStrategy(opts.ProfileId));
 
         Assert.Equal(ImageProcessingStrategy.Fixed, ImageProcessingOptions.ResolveStrategy(ImageProcessingOptions.FixedProfileId));
         Assert.Equal(ImageProcessingStrategy.Adaptive, ImageProcessingOptions.ResolveStrategy(ImageProcessingOptions.AdaptiveProfileId));

@@ -1,8 +1,8 @@
 # ResourceLab PoC Progress
 
-- **Current Slice:** `02 – Image` (**In Progress**)
-- **Current Step:** `2G – Adaptive Integration & Final Validation Done (Stopped at Final Decision Gate)`
-- **Next Step:** `Human Visual Review + Final Decision Gate (chốt profile mặc định PoC & đóng Slice 02)`
+- **Current Slice:** `02 – Image` (**Technical Implementation COMPLETED — Accepted for PoC**)
+- **Current Step:** `Slice 02 Technical Closure (Default Profile = Adaptive image-adaptive-v1)`
+- **Next Step:** `Chờ điều phối Demo Preparation (Contextual Human Review) hoặc Slice 03`
 - **Baseline:** `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md`
 
 ## Completed
@@ -21,7 +21,9 @@
 
 ## Accepted for PoC (Local Decisions)
 - `BasePrefix = poc_lab/` được chốt làm prefix cô lập cho PoC trên bucket `dofa`; thời hạn demo để mở (chưa đặt lịch).
-- `DG-01A..F`, `DG-02`, `DG-03` đã tích hợp hoàn chỉnh; profile mặc định hiện tại **vẫn giữ `Fixed` (`image-webp-v1`)** cho tới Final Decision Gate.
+- `DG-01A..F`, `DG-02`, `DG-03` đã tích hợp hoàn chỉnh; **Default PoC Profile = `Adaptive` (`image-adaptive-v1`, v1)**, giữ nguyên `Fixed` (`image-webp-v1`) để tương thích, đối chiếu và rollback.
 
-## Pending / Open Blockers
-- **Final Decision Gate:** Chờ project owner duyệt Human Visual Review (`PENDING`) và quyết định có chuyển mặc định sang `image-adaptive-v1` trước khi đóng Slice 02.
+## Pending / Deferred (Post-Technical Closure)
+- **Contextual Human Review:** `DEFERRED TO DEMO` (đánh giá theo ngữ cảnh Thumbnail / Feed / Full View trên 3 case đại diện `IMG-01`, `IMG-05`, `IMG-06`).
+- **Business Quality Acceptance:** `PENDING` | **Production Readiness:** `NOT ASSESSED`.
+- **Future Optimization (không phải blocker):** Benefit-driven Variant Generation, Direct Preserve zero-encoding.

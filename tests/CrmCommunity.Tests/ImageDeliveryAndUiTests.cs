@@ -144,16 +144,14 @@ public sealed class ImageDeliveryAndUiTests
             var outsiderVariant = await client.GetAsync($"/resourcelab/attachments/{attachmentId}/variants/feed");
             Assert.Equal(HttpStatusCode.Forbidden, outsiderVariant.StatusCode);
 
-            // 2D-I2: Minimum UI renders srcset, sizes, loading="lazy", and Full View
+            // 2F-C2: Feed View renders feed variant directly with loading="lazy" (no Full-only srcset), and Full View keeps explicit link
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(TestAuthHandler.SchemeName, "member@demo.local");
             var uiResp = await client.GetAsync("/ResourceLab");
             Assert.Equal(HttpStatusCode.OK, uiResp.StatusCode);
             var html = await uiResp.Content.ReadAsStringAsync();
-            Assert.Contains("srcset=", html);
-            Assert.Contains("320w", html);
-            Assert.Contains("960w", html);
-            Assert.Contains("2560w", html);
-            Assert.Contains("sizes=", html);
+            Assert.Contains($"/resourcelab/attachments/{attachmentId}/variants/feed", html);
+            Assert.DoesNotContain("2560w", html);
+            Assert.DoesNotContain("srcset=", html);
             Assert.Contains("loading=\"lazy\"", html);
             Assert.Contains($"/resourcelab/attachments/{attachmentId}/variants/full", html);
         }

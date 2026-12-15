@@ -416,7 +416,9 @@ internal static class Program
             }
 
             // Dedup test with IMG-07
-            var img07Path = Path.Combine(outputDir, "derived-inputs", "img07-duplicate-of-img01.jpg");
+            var derivedDir = Path.Combine(outputDir, "derived-inputs");
+            Directory.CreateDirectory(derivedDir);
+            var img07Path = Path.Combine(derivedDir, "img07-duplicate-of-img01.jpg");
             if (!File.Exists(img07Path))
             {
                 File.Copy(Path.Combine(datasetDir, "img01.jpg"), img07Path, overwrite: true);

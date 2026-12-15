@@ -68,14 +68,11 @@
             <div class="row g-3">
                 @foreach (var item in Model)
                 {
-                    var thumbUrl = $"/resourcelab/attachments/{item.AttachmentId}/variants/thumbnail";
                     var feedUrl = $"/resourcelab/attachments/{item.AttachmentId}/variants/feed";
                     var fullUrl = $"/resourcelab/attachments/{item.AttachmentId}/variants/full";
                     <div class="col-md-6 col-lg-4">
                         <div class="card h-100">
                             <img src="@feedUrl"
-                                 srcset="@thumbUrl 320w, @feedUrl 960w, @fullUrl 2560w"
-                                 sizes="(max-width: 768px) 320px, 960px"
                                  loading="lazy"
                                  class="card-img-top"
                                  alt="@item.FileName" />

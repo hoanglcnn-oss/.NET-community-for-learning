@@ -82,7 +82,16 @@ internal static class Program
 
     private static async Task RunPhaseAAsync(string datasetDir, string outputDir, CliOptions opts)
     {
-        var imageOptions = new ImageProcessingOptions();
+        var strategy = ImageProcessingOptions.ResolveStrategy(
+            string.Equals(opts.Profile, "adaptive", StringComparison.OrdinalIgnoreCase)
+                ? ImageProcessingOptions.AdaptiveProfileId
+                : ImageProcessingOptions.FixedProfileId);
+        var imageOptions = new ImageProcessingOptions
+        {
+            ProfileId = strategy == ImageProcessingStrategy.Adaptive
+                ? ImageProcessingOptions.AdaptiveProfileId
+                : ImageProcessingOptions.FixedProfileId
+        };
         var processor = new SkiaImageProcessor(Microsoft.Extensions.Options.Options.Create(imageOptions));
         var inspector = new FileSignatureInspector();
 
@@ -120,7 +129,7 @@ internal static class Program
 
         // Warm-up run (excluded from measured runs)
         var warmupOut = Path.Combine(workspaceDir, "warmup");
-        var warmupRes = await processor.ProcessAsync(img01Path, warmupOut);
+        var warmupRes = await processor.ProcessAsync(img01Path, warmupOut, strategy);
         if (!warmupRes.IsSuccess)
         {
             throw new InvalidOperationException($"Warm-up failed on IMG-01: {warmupRes.FailureReason}");
@@ -153,7 +162,7 @@ internal static class Program
                 using var sampler = new ProcessResourceSampler(opts.SamplingMs);
                 var sw = Stopwatch.StartNew();
 
-                var result = await processor.ProcessAsync(entry.FilePath, runOutDir);
+                var result = await processor.ProcessAsync(entry.FilePath, runOutDir, strategy);
 
                 sw.Stop();
                 var (peakWs, sampleCount) = sampler.StopAndRead();
@@ -188,8 +197,8 @@ internal static class Program
                     var variantMetrics = result.Variants.Select(v => new VariantStorageMetric(
                         Role: v.Role,
                         ObjectPath: v.ObjectPath,
-                        OutputFormat: "WebP",
-                        Quality: specMap[v.Role].Quality,
+                        OutputFormat: v.ContentType == "image/png" ? "Png" : "WebP",
+                        Quality: specMap.TryGetValue(v.Role, out var sp) ? sp.Quality : 90,
                         Width: v.Width,
                         Height: v.Height,
                         SizeBytes: v.SizeBytes,
@@ -251,7 +260,7 @@ internal static class Program
         // Verify IMG-08 corrupt gate in processor
         var corruptOut = Path.Combine(workspaceDir, "corrupt-check");
         var corruptEntry = datasetEntries.Single(d => d.Id == "IMG-08");
-        var corruptProcResult = await processor.ProcessAsync(corruptEntry.FilePath, corruptOut);
+        var corruptProcResult = await processor.ProcessAsync(corruptEntry.FilePath, corruptOut, strategy);
         var corruptFiles = Directory.Exists(corruptOut) ? Directory.GetFiles(corruptOut).Length : 0;
         if (Directory.Exists(corruptOut)) Directory.Delete(corruptOut, recursive: true);
         if (Directory.Exists(workspaceDir)) Directory.Delete(workspaceDir, recursive: true);
@@ -347,7 +356,9 @@ internal static class Program
         var scanner = new ClamAvMalwareScanner(scannerOpts);
         var ingest = new UploadIngestService(workspace, new FileSignatureInspector(), scanner, workspaceOpts);
         var registry = new ResourceRegistryService(db, TimeProvider.System);
-        var imageOpts = Microsoft.Extensions.Options.Options.Create(new ImageProcessingOptions());
+        var isAdaptive = string.Equals(opts.Profile, "adaptive", StringComparison.OrdinalIgnoreCase);
+        var activeProfileId = isAdaptive ? ImageProcessingOptions.AdaptiveProfileId : ImageProcessingOptions.FixedProfileId;
+        var imageOpts = Microsoft.Extensions.Options.Options.Create(new ImageProcessingOptions { ProfileId = activeProfileId });
         var countingProcessor = new CountingImageProcessor(new SkiaImageProcessor(imageOpts));
         var keyBuilder = new ObjectKeyBuilder(guard);
 
@@ -750,9 +761,9 @@ internal static class Program
         sb.AppendLine("Id,FileName,ActualFormat,OrientedWidth,OrientedHeight,HasAlpha,SourceBytes,ThumbBytes,FeedBytes,FullBytes,TotalStoredBytes,StorageDeltaBytes,StorageSavingPercent");
         foreach (var r in rows)
         {
-            var thumb = r.Variants.First(v => v.Role == "thumbnail").SizeBytes;
-            var feed = r.Variants.First(v => v.Role == "feed").SizeBytes;
-            var full = r.Variants.First(v => v.Role == "full").SizeBytes;
+            var thumb = r.Variants.FirstOrDefault(v => v.Role == "thumbnail")?.SizeBytes ?? 0;
+            var feed = r.Variants.FirstOrDefault(v => v.Role == "feed")?.SizeBytes ?? 0;
+            var full = r.Variants.FirstOrDefault(v => v.Role == "full")?.SizeBytes ?? 0;
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
                 $"{r.Id},{r.FileName},{r.ActualSourceFormat},{r.OrientedWidth},{r.OrientedHeight},{r.HasAlpha},{r.SourceBytes},{thumb},{feed},{full},{r.TotalStoredBytes},{r.StorageDeltaBytes},{r.StorageSavingPercent:F2}"));
         }
@@ -779,6 +790,7 @@ internal static class Program
             switch (args[i])
             {
                 case "--phase" when i + 1 < args.Length: opts.Phase = args[++i]; break;
+                case "--profile" when i + 1 < args.Length: opts.Profile = args[++i]; break;
                 case "--dataset-dir" when i + 1 < args.Length: opts.DatasetDir = args[++i]; break;
                 case "--output-dir" when i + 1 < args.Length: opts.OutputDir = args[++i]; break;
                 case "--runs" when i + 1 < args.Length: opts.Runs = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
@@ -798,6 +810,7 @@ internal static class Program
     private sealed class CliOptions
     {
         public string Phase { get; set; } = "a";
+        public string Profile { get; set; } = "fixed";
         public string? DatasetDir { get; set; }
         public string? OutputDir { get; set; }
         public int Runs { get; set; } = 3;

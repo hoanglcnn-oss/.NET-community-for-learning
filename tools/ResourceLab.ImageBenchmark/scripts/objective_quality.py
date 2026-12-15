@@ -1,3 +1,4 @@
+import argparse
 import csv
 import json
 import math
@@ -146,16 +147,26 @@ def evaluate_pair(src_path: Path, cand_path: Path, diff_out_path: Path):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=["2f", "2g"], default="2f")
+    args = parser.parse_args()
+
     repo_root = Path(__file__).resolve().parents[3]
     bench_out = repo_root / "benchmark-output"
-    comp_dir = bench_out / "2f-comparative"
+    if args.mode == "2g":
+        comp_dir = bench_out / "2g-final" / "objective-quality"
+        candidates = [
+            ("Fixed_2G", bench_out / "2g-final" / "fixed-phase-a" / "before-after", bench_out / "2g-final" / "fixed-phase-a" / "storage-metrics.json"),
+            ("Adaptive_2G", bench_out / "2g-final" / "adaptive-phase-a" / "before-after", bench_out / "2g-final" / "adaptive-phase-a" / "storage-metrics.json"),
+        ]
+    else:
+        comp_dir = bench_out / "2f-comparative"
+        candidates = [
+            ("Baseline_2E", bench_out / "before-after", bench_out / "storage-metrics.json"),
+            ("CandidateA_2FA", bench_out / "2f-candidate-a" / "before-after", bench_out / "2f-candidate-a" / "storage-metrics.json"),
+            ("CandidateB_2FB", bench_out / "2f-candidate-b" / "before-after", bench_out / "2f-candidate-b" / "storage-metrics.json"),
+        ]
     comp_dir.mkdir(parents=True, exist_ok=True)
-
-    candidates = [
-        ("Baseline_2E", bench_out / "before-after", bench_out / "storage-metrics.json"),
-        ("CandidateA_2FA", bench_out / "2f-candidate-a" / "before-after", bench_out / "2f-candidate-a" / "storage-metrics.json"),
-        ("CandidateB_2FB", bench_out / "2f-candidate-b" / "before-after", bench_out / "2f-candidate-b" / "storage-metrics.json"),
-    ]
 
     results = []
     for cand_label, ba_dir, storage_json in candidates:
@@ -180,7 +191,7 @@ def main():
                 results.append({
                     "candidate": cand_label,
                     "id": img_id,
-                    "role": v["Role"] if cand_label != "CandidateB_2FB" else rel,
+                    "role": v["Role"] if cand_label not in ("CandidateB_2FB", "Adaptive_2G") else rel,
                     "fileName": rel,
                     "bytes": v["SizeBytes"],
                     **metrics

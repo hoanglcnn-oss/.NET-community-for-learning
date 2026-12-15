@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Processing;
 using CrmCommunity.Web.Services.Storage;
 
@@ -92,6 +93,16 @@ public sealed class CountingImageProcessor(IImageProcessor inner) : IImageProces
     {
         Interlocked.Increment(ref _invocationCount);
         return inner.ProcessAsync(sourceFilePath, outputDirectory, cancellationToken);
+    }
+
+    public Task<ImageProcessingResult> ProcessAsync(
+        string sourceFilePath,
+        string outputDirectory,
+        ImageProcessingStrategy strategy,
+        CancellationToken cancellationToken = default)
+    {
+        Interlocked.Increment(ref _invocationCount);
+        return inner.ProcessAsync(sourceFilePath, outputDirectory, strategy, cancellationToken);
     }
 }
 

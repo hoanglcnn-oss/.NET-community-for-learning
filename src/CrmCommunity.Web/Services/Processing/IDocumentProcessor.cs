@@ -13,6 +13,12 @@ public enum PdfClassification
     InvalidOrCorrupt = 6
 }
 
+public sealed record PdfPageGeometry(
+    int PageNumber,
+    double[] MediaBox,
+    double[] CropBox,
+    int Rotation);
+
 public sealed record PdfStructuralInspection(
     bool IsValid,
     PdfClassification Classification,
@@ -24,7 +30,8 @@ public sealed record PdfStructuralInspection(
     bool HasUnsafeActions,
     bool HasEmbeddedFiles,
     int QpdfExitCode,
-    string? Detail);
+    string? Detail,
+    IReadOnlyList<PdfPageGeometry>? PageGeometries = null);
 
 public sealed record DocumentProcessingResult(
     bool IsSuccess,

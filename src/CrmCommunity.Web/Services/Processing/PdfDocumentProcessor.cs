@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using CrmCommunity.Web.Options;
 using Microsoft.Extensions.Options;
@@ -9,6 +10,7 @@ namespace CrmCommunity.Web.Services.Processing;
 public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> options) : IDocumentProcessor, IDisposable
 {
     private const string PdfContentType = "application/pdf";
+    private const double GeometryTolerancePoints = 0.5;
 
     private static readonly HashSet<string> UnsafeActionTypes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -26,20 +28,54 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
         string sourceFilePath,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (string.IsNullOrWhiteSpace(sourceFilePath) || !File.Exists(sourceFilePath))
         {
             return InvalidInspection(-1, "Source PDF file does not exist.");
         }
 
+        var sourceLength = new FileInfo(sourceFilePath).Length;
+        if (sourceLength <= 0 || sourceLength > _options.MaxDocumentSizeBytes)
+        {
+            return InvalidInspection(
+                -1,
+                $"PDF size ({sourceLength} B) is outside allowed bounds (1..{_options.MaxDocumentSizeBytes} B).");
+        }
+
+        await _concurrencyGate.WaitAsync(cancellationToken);
+        try
+        {
+            return await InspectCoreAsync(sourceFilePath, cancellationToken);
+        }
+        finally
+        {
+            _concurrencyGate.Release();
+        }
+    }
+
+    private async Task<PdfStructuralInspection> InspectCoreAsync(
+        string sourceFilePath,
+        CancellationToken cancellationToken)
+    {
         var check = await RunProcessAsync(
             _options.QpdfExecutablePath,
             ["--check", sourceFilePath],
             TimeSpan.FromSeconds(_options.QpdfTimeoutSeconds),
+            maxStdOutBytes: _options.MaxSubprocessLogBytes,
+            maxStdErrBytes: _options.MaxSubprocessLogBytes,
+            workspaceMonitorDir: null,
+            sourceBytesForWorkspace: 0,
             cancellationToken);
 
         if (check.TimedOut)
         {
             return InvalidInspection(-1, $"qpdf --check timed out after {_options.QpdfTimeoutSeconds}s.");
+        }
+
+        if (check.OutputLimitExceeded)
+        {
+            return InvalidInspection(-1, "qpdf --check output exceeded configured log byte limit.");
         }
 
         // Exit code 0 = clean valid PDF; exit code 3 = warnings/recovery (do NOT treat recovered as valid).
@@ -61,7 +97,8 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
                     HasUnsafeActions: false,
                     HasEmbeddedFiles: false,
                     QpdfExitCode: check.ExitCode,
-                    Detail: "Encrypted PDF is rejected by PoC policy because full structural/content inspection cannot be guaranteed.");
+                    Detail: "Encrypted PDF is rejected by PoC policy because full structural/content inspection cannot be guaranteed.",
+                    PageGeometries: []);
             }
 
             var reason = check.ExitCode == 3
@@ -74,9 +111,23 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
             _options.QpdfExecutablePath,
             ["--json", "--json-stream-data=none", sourceFilePath],
             TimeSpan.FromSeconds(_options.QpdfTimeoutSeconds),
+            maxStdOutBytes: _options.MaxQpdfJsonOutputBytes,
+            maxStdErrBytes: _options.MaxSubprocessLogBytes,
+            workspaceMonitorDir: null,
+            sourceBytesForWorkspace: 0,
             cancellationToken);
 
-        if (jsonRun.TimedOut || jsonRun.ExitCode != 0)
+        if (jsonRun.TimedOut)
+        {
+            return InvalidInspection(-1, $"qpdf --json timed out after {_options.QpdfTimeoutSeconds}s.");
+        }
+
+        if (jsonRun.OutputLimitExceeded)
+        {
+            return InvalidInspection(-1, $"qpdf --json output exceeded MaxQpdfJsonOutputBytes ({_options.MaxQpdfJsonOutputBytes} B).");
+        }
+
+        if (jsonRun.ExitCode != 0)
         {
             return InvalidInspection(
                 jsonRun.ExitCode,
@@ -118,7 +169,7 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
         var createdFiles = new List<string>();
         try
         {
-            var inspection = await InspectAsync(sourceFilePath, cancellationToken);
+            var inspection = await InspectCoreAsync(sourceFilePath, cancellationToken);
             if (!inspection.IsValid)
             {
                 return DocumentProcessingResult.Failure(
@@ -139,18 +190,34 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
                     inspection);
             }
 
+            // Enforce workspace budget on BOTH Preserve and Transform paths (source + canonical output)
+            if (sourceLength * 2 > _options.MaxTempWorkspaceBytes)
+            {
+                return DocumentProcessingResult.Failure(
+                    policy,
+                    PdfClassification.InvalidOrCorrupt,
+                    $"Required workspace footprint ({sourceLength * 2} B) exceeds MaxTempWorkspaceBytes ({_options.MaxTempWorkspaceBytes} B).",
+                    sourceLength,
+                    inspection);
+            }
+
             Directory.CreateDirectory(outputDirectory);
             var finalPath = Path.Combine(outputDirectory, "final.pdf");
             var sourceHash = await ComputeSha256Async(sourceFilePath, cancellationToken);
 
-            // Mandatory Preserve for Signed PDFs regardless of requested policy (Lossless/Balanced)
-            if (inspection.Classification == PdfClassification.Signed || policy == DocumentProcessingPolicy.Preserve)
+            // Mandatory Preserve for Signed, UnsignedInteractiveForm, EmptySignatureField, or explicit Preserve policy
+            var isMandatoryPreserve = inspection.Classification is
+                PdfClassification.Signed or
+                PdfClassification.UnsignedInteractiveForm or
+                PdfClassification.EmptySignatureField;
+
+            if (isMandatoryPreserve || policy == DocumentProcessingPolicy.Preserve)
             {
                 File.Copy(sourceFilePath, finalPath, overwrite: true);
                 createdFiles.Add(finalPath);
 
-                var reason = inspection.Classification == PdfClassification.Signed
-                    ? "Mandatory Preserve: populated digital signature detected; optimization subprocess skipped."
+                var reason = isMandatoryPreserve
+                    ? $"Mandatory Preserve ({inspection.Classification}): optimization subprocess skipped to protect document integrity."
                     : "Preserve policy requested; source bytes retained as canonical.";
 
                 return new DocumentProcessingResult(
@@ -180,6 +247,10 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
                     _options.QpdfExecutablePath,
                     ["--object-streams=generate", "--recompress-flate", "--compression-level=9", sourceFilePath, candidatePath],
                     TimeSpan.FromSeconds(_options.QpdfTimeoutSeconds),
+                    maxStdOutBytes: _options.MaxSubprocessLogBytes,
+                    maxStdErrBytes: _options.MaxSubprocessLogBytes,
+                    workspaceMonitorDir: outputDirectory,
+                    sourceBytesForWorkspace: sourceLength,
                     cancellationToken);
             }
             else
@@ -199,6 +270,10 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
                         sourceFilePath
                     ],
                     TimeSpan.FromSeconds(_options.GhostscriptTimeoutSeconds),
+                    maxStdOutBytes: _options.MaxSubprocessLogBytes,
+                    maxStdErrBytes: _options.MaxSubprocessLogBytes,
+                    workspaceMonitorDir: outputDirectory,
+                    sourceBytesForWorkspace: sourceLength,
                     cancellationToken);
             }
 
@@ -209,6 +284,14 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
             if (optRun.TimedOut)
             {
                 fallbackReason = $"{policy} optimization timed out; falling back to preserved source.";
+            }
+            else if (optRun.WorkspaceLimitExceeded)
+            {
+                fallbackReason = $"Sampled workspace footprint exceeded MaxTempWorkspaceBytes ({_options.MaxTempWorkspaceBytes} B); killed subprocess and preserved source.";
+            }
+            else if (optRun.OutputLimitExceeded)
+            {
+                fallbackReason = $"{policy} subprocess log output exceeded limit; preserved source.";
             }
             else if (optRun.ExitCode != 0 || !File.Exists(candidatePath))
             {
@@ -227,10 +310,14 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
                 }
                 else
                 {
-                    var candInspection = await InspectAsync(candidatePath, cancellationToken);
+                    var candInspection = await InspectCoreAsync(candidatePath, cancellationToken);
                     if (!candInspection.IsValid || candInspection.PageCount != inspection.PageCount)
                     {
-                        fallbackReason = $"Optimized candidate failed integrity/page-count verification (valid={candInspection.IsValid}, pages={candInspection.PageCount}/{inspection.PageCount}); preserved source.";
+                        fallbackReason = $"Optimized candidate failed structural/page-count verification (valid={candInspection.IsValid}, pages={candInspection.PageCount}/{inspection.PageCount}); preserved source.";
+                    }
+                    else if (!ArePageGeometriesEquivalent(inspection.PageGeometries, candInspection.PageGeometries, out var geomMismatch))
+                    {
+                        fallbackReason = $"Optimized candidate failed page geometry check ({geomMismatch}); preserved source.";
                     }
                     else
                     {
@@ -258,7 +345,7 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
                     OutputFilePath: finalPath,
                     OutputHashSha256: candHash,
                     ContentType: PdfContentType,
-                    DecisionReason: $"{policy} optimization reduced size from {sourceLength} B to {candidateSize} B and passed qpdf structural/page-count verification.",
+                    DecisionReason: $"{policy} optimization reduced size from {sourceLength} B to {candidateSize} B and passed qpdf structural/page-count/geometry verification.",
                     Inspection: inspection);
             }
 
@@ -318,7 +405,8 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
                 HasUnsafeActions: false,
                 HasEmbeddedFiles: false,
                 QpdfExitCode: checkExitCode,
-                Detail: "Encrypted PDF is rejected by PoC policy because full structural/content inspection cannot be guaranteed.");
+                Detail: "Encrypted PDF is rejected by PoC policy because full structural/content inspection cannot be guaranteed.",
+                PageGeometries: []);
         }
 
         var pageCount = root.TryGetProperty("pages", out var pagesEl) && pagesEl.ValueKind == JsonValueKind.Array
@@ -337,6 +425,7 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
         var hasPopulatedSig = false;
         var hasEmptySig = false;
         var unsafeDetail = (string?)null;
+        var pageGeometries = new List<PdfPageGeometry>();
 
         if (root.TryGetProperty("qpdf", out var qpdfArr) &&
             qpdfArr.ValueKind == JsonValueKind.Array &&
@@ -346,20 +435,47 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
             var objMap = qpdfArr[1];
             foreach (var prop in objMap.EnumerateObject())
             {
-                if (!prop.Value.TryGetProperty("value", out var val))
+                if (prop.Value.TryGetProperty("value", out var val))
                 {
-                    continue;
+                    ScanElementForUnsafeAndSig(
+                        val,
+                        objMap,
+                        ref hasEmbeddedFiles,
+                        ref hasUnsafeActions,
+                        ref unsafeDetail,
+                        ref hasAcroForm,
+                        ref hasPopulatedSig,
+                        ref hasEmptySig);
                 }
 
-                ScanElementForUnsafeAndSig(
-                    val,
-                    objMap,
-                    ref hasEmbeddedFiles,
-                    ref hasUnsafeActions,
-                    ref unsafeDetail,
-                    ref hasAcroForm,
-                    ref hasPopulatedSig,
-                    ref hasEmptySig);
+                // Also inspect stream dictionaries ("stream": { "dict": { ... } })
+                if (prop.Value.TryGetProperty("stream", out var streamEl) &&
+                    streamEl.TryGetProperty("dict", out var streamDict))
+                {
+                    ScanElementForUnsafeAndSig(
+                        streamDict,
+                        objMap,
+                        ref hasEmbeddedFiles,
+                        ref hasUnsafeActions,
+                        ref unsafeDetail,
+                        ref hasAcroForm,
+                        ref hasPopulatedSig,
+                        ref hasEmptySig);
+                }
+            }
+
+            if (pagesEl.ValueKind == JsonValueKind.Array)
+            {
+                var pageIndex = 1;
+                foreach (var pageEntry in pagesEl.EnumerateArray())
+                {
+                    if (pageEntry.TryGetProperty("object", out var pageRefEl) &&
+                        pageRefEl.ValueKind == JsonValueKind.String)
+                    {
+                        pageGeometries.Add(ExtractEffectivePageGeometry(pageIndex, pageRefEl.GetString()!, objMap));
+                    }
+                    pageIndex++;
+                }
             }
         }
 
@@ -376,7 +492,8 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
                 HasUnsafeActions: hasUnsafeActions,
                 HasEmbeddedFiles: hasEmbeddedFiles,
                 QpdfExitCode: checkExitCode,
-                Detail: unsafeDetail ?? "PDF contains embedded files or active/unsafe content rejected by PoC policy.");
+                Detail: unsafeDetail ?? "PDF contains embedded files or active/unsafe content rejected by PoC policy.",
+                PageGeometries: pageGeometries);
         }
 
         var classification = hasPopulatedSig
@@ -398,7 +515,107 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
             HasUnsafeActions: false,
             HasEmbeddedFiles: false,
             QpdfExitCode: checkExitCode,
-            Detail: null);
+            Detail: null,
+            PageGeometries: pageGeometries);
+    }
+
+    private static PdfPageGeometry ExtractEffectivePageGeometry(int pageNumber, string pageRef, JsonElement objMap)
+    {
+        double[]? mediaBox = null;
+        double[]? cropBox = null;
+        int? rotation = null;
+
+        var currentRef = pageRef;
+        for (var depth = 0; depth < 32 && !string.IsNullOrWhiteSpace(currentRef); depth++)
+        {
+            var key = currentRef.StartsWith("obj:", StringComparison.Ordinal) ? currentRef : $"obj:{currentRef}";
+            if (!objMap.TryGetProperty(key, out var objNode) ||
+                !objNode.TryGetProperty("value", out var dict) ||
+                dict.ValueKind != JsonValueKind.Object)
+            {
+                break;
+            }
+
+            mediaBox ??= TryReadBox(dict, "/MediaBox");
+            cropBox ??= TryReadBox(dict, "/CropBox");
+            if (!rotation.HasValue && dict.TryGetProperty("/Rotate", out var rotEl) && rotEl.TryGetInt32(out var rotVal))
+            {
+                rotation = ((rotVal % 360) + 360) % 360;
+            }
+
+            if (mediaBox is not null && cropBox is not null && rotation.HasValue)
+            {
+                break;
+            }
+
+            currentRef = dict.TryGetProperty("/Parent", out var parentEl) && parentEl.ValueKind == JsonValueKind.String
+                ? parentEl.GetString()
+                : null;
+        }
+
+        var resolvedMedia = mediaBox ?? [0, 0, 0, 0];
+        var resolvedCrop = cropBox ?? (double[])resolvedMedia.Clone();
+        return new PdfPageGeometry(pageNumber, resolvedMedia, resolvedCrop, rotation ?? 0);
+    }
+
+    private static double[]? TryReadBox(JsonElement dict, string propertyName)
+    {
+        if (!dict.TryGetProperty(propertyName, out var boxEl) ||
+            boxEl.ValueKind != JsonValueKind.Array ||
+            boxEl.GetArrayLength() != 4)
+        {
+            return null;
+        }
+
+        var arr = new double[4];
+        for (var i = 0; i < 4; i++)
+        {
+            if (!boxEl[i].TryGetDouble(out arr[i]))
+            {
+                return null;
+            }
+        }
+        return arr;
+    }
+
+    private static bool ArePageGeometriesEquivalent(
+        IReadOnlyList<PdfPageGeometry>? source,
+        IReadOnlyList<PdfPageGeometry>? candidate,
+        out string? mismatchReason)
+    {
+        if (source is null || candidate is null || source.Count != candidate.Count)
+        {
+            mismatchReason = $"Page geometry count mismatch ({candidate?.Count ?? 0} vs {source?.Count ?? 0}).";
+            return false;
+        }
+
+        for (var i = 0; i < source.Count; i++)
+        {
+            var s = source[i];
+            var c = candidate[i];
+            if (s.Rotation != c.Rotation)
+            {
+                mismatchReason = $"Page {s.PageNumber} rotation changed ({s.Rotation} -> {c.Rotation}).";
+                return false;
+            }
+
+            for (var k = 0; k < 4; k++)
+            {
+                if (Math.Abs(s.MediaBox[k] - c.MediaBox[k]) > GeometryTolerancePoints)
+                {
+                    mismatchReason = $"Page {s.PageNumber} MediaBox mismatch.";
+                    return false;
+                }
+                if (Math.Abs(s.CropBox[k] - c.CropBox[k]) > GeometryTolerancePoints)
+                {
+                    mismatchReason = $"Page {s.PageNumber} CropBox mismatch.";
+                    return false;
+                }
+            }
+        }
+
+        mismatchReason = null;
+        return true;
     }
 
     private static void ScanElementForUnsafeAndSig(
@@ -426,9 +643,12 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
         }
 
         if (element.TryGetProperty("/EmbeddedFiles", out _) ||
-            (element.TryGetProperty("/Type", out var tEl) && tEl.ValueKind == JsonValueKind.String && tEl.GetString() == "/Filespec" && element.TryGetProperty("/EF", out _)))
+            (element.TryGetProperty("/Type", out var tEl) && tEl.ValueKind == JsonValueKind.String &&
+             (tEl.GetString() == "/EmbeddedFile" ||
+              (tEl.GetString() == "/Filespec" && element.TryGetProperty("/EF", out _)))))
         {
             hasEmbeddedFiles = true;
+            unsafeDetail ??= "PDF contains embedded file (/EmbeddedFiles or /EmbeddedFile).";
         }
 
         if (element.TryGetProperty("/JavaScript", out _))
@@ -510,14 +730,24 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
     }
 
     private static PdfStructuralInspection InvalidInspection(int exitCode, string detail) =>
-        new(false, PdfClassification.InvalidOrCorrupt, 0, false, false, false, false, false, false, exitCode, detail);
+        new(false, PdfClassification.InvalidOrCorrupt, 0, false, false, false, false, false, false, exitCode, detail, []);
 
-    private sealed record ProcessRunResult(int ExitCode, string StdOut, string StdErr, bool TimedOut);
+    private sealed record ProcessRunResult(
+        int ExitCode,
+        string StdOut,
+        string StdErr,
+        bool TimedOut,
+        bool OutputLimitExceeded,
+        bool WorkspaceLimitExceeded);
 
-    private static async Task<ProcessRunResult> RunProcessAsync(
+    private async Task<ProcessRunResult> RunProcessAsync(
         string executable,
         IReadOnlyList<string> args,
         TimeSpan timeout,
+        int maxStdOutBytes,
+        int maxStdErrBytes,
+        string? workspaceMonitorDir,
+        long sourceBytesForWorkspace,
         CancellationToken cancellationToken)
     {
         var psi = new ProcessStartInfo
@@ -537,26 +767,147 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
         using var process = new Process { StartInfo = psi };
         process.Start();
 
-        var stdOutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        var stdErrTask = process.StandardError.ReadToEndAsync(cancellationToken);
+        using var killCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var timedOut = false;
+        var workspaceExceeded = false;
 
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(timeout);
+        var stdOutTask = ReadStreamBoundedAsync(process.StandardOutput, maxStdOutBytes, killCts.Token);
+        var stdErrTask = ReadStreamBoundedAsync(process.StandardError, maxStdErrBytes, killCts.Token);
+
+        Task? workspaceMonitorTask = null;
+        if (!string.IsNullOrWhiteSpace(workspaceMonitorDir))
+        {
+            workspaceMonitorTask = Task.Run(async () =>
+            {
+                var pollMs = Math.Max(10, _options.WorkspacePollIntervalMs);
+                while (!killCts.Token.IsCancellationRequested && !process.HasExited)
+                {
+                    try
+                    {
+                        var dirBytes = Directory.Exists(workspaceMonitorDir)
+                            ? Directory.GetFiles(workspaceMonitorDir).Sum(f => new FileInfo(f).Length)
+                            : 0L;
+                        if (sourceBytesForWorkspace + dirBytes > _options.MaxTempWorkspaceBytes)
+                        {
+                            workspaceExceeded = true;
+                            killCts.Cancel();
+                            break;
+                        }
+                        await Task.Delay(pollMs, killCts.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                    catch
+                    {
+                        // Ignore transient file-stat race while subprocess writes temp files.
+                    }
+                }
+            }, CancellationToken.None);
+        }
+
+        using var timeoutTimer = new Timer(_ =>
+        {
+            timedOut = true;
+            try { killCts.Cancel(); } catch { }
+        }, null, timeout, Timeout.InfiniteTimeSpan);
 
         try
         {
-            await process.WaitForExitAsync(timeoutCts.Token);
-            return new ProcessRunResult(process.ExitCode, await stdOutTask, await stdErrTask, TimedOut: false);
+            await process.WaitForExitAsync(killCts.Token);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-            try { process.Kill(entireProcessTree: true); } catch { }
-            return new ProcessRunResult(-1, string.Empty, "Process timed out.", TimedOut: true);
+            await KillProcessTreeAndWaitAsync(process);
+        }
+        finally
+        {
+            try { killCts.Cancel(); } catch { }
+            if (workspaceMonitorTask is not null)
+            {
+                try { await workspaceMonitorTask; } catch { }
+            }
+        }
+
+        var (stdOut, outExceeded) = await stdOutTask;
+        var (stdErr, errExceeded) = await stdErrTask;
+
+        if ((outExceeded || errExceeded) && !process.HasExited)
+        {
+            await KillProcessTreeAndWaitAsync(process);
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        return new ProcessRunResult(
+            process.HasExited ? process.ExitCode : -1,
+            stdOut,
+            stdErr,
+            timedOut,
+            outExceeded || errExceeded,
+            workspaceExceeded);
+    }
+
+    private static async Task KillProcessTreeAndWaitAsync(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
         }
         catch
         {
-            try { process.Kill(entireProcessTree: true); } catch { }
-            throw;
+            // Process may have exited concurrently.
+        }
+
+        using var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            await process.WaitForExitAsync(waitCts.Token);
+        }
+        catch
+        {
+            // Best-effort wait up to 5s.
+        }
+    }
+
+    private static async Task<(string Text, bool Exceeded)> ReadStreamBoundedAsync(
+        StreamReader reader,
+        int maxBytes,
+        CancellationToken ct)
+    {
+        var sb = new StringBuilder();
+        var buffer = new char[4096];
+        var totalCharsApproxBytes = 0;
+
+        try
+        {
+            while (true)
+            {
+                var read = await reader.ReadAsync(buffer.AsMemory(0, buffer.Length), ct);
+                if (read == 0)
+                {
+                    return (sb.ToString(), false);
+                }
+
+                totalCharsApproxBytes += Encoding.UTF8.GetByteCount(buffer, 0, read);
+                if (totalCharsApproxBytes > maxBytes)
+                {
+                    return (sb.ToString(), true);
+                }
+
+                sb.Append(buffer, 0, read);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            return (sb.ToString(), false);
         }
     }
 

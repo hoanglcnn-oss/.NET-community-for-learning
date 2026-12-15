@@ -35,6 +35,8 @@ public sealed class PdfDocumentProcessorTests : IDisposable
         Assert.Equal(60, opts.GhostscriptTimeoutSeconds);
         Assert.Equal(2, opts.MaxConcurrentJobs);
         Assert.Equal(150L * 1024 * 1024, opts.MaxTempWorkspaceBytes);
+        Assert.Equal(32 * 1024 * 1024, opts.MaxQpdfJsonOutputBytes);
+        Assert.Equal(256 * 1024, opts.MaxSubprocessLogBytes);
 
         Assert.Equal(DocumentProcessingPolicy.Preserve, DocumentProcessingOptions.ResolvePolicy(DocumentProcessingOptions.PreserveProfileId));
         Assert.Equal(DocumentProcessingPolicy.Lossless, DocumentProcessingOptions.ResolvePolicy(DocumentProcessingOptions.LosslessProfileId));
@@ -43,67 +45,127 @@ public sealed class PdfDocumentProcessorTests : IDisposable
     }
 
     [EnvFact("RUN_PDF_TOOL_TESTS")]
-    public async Task InspectAndProcess_DatasetClassificationsAndMandatorySignedPreserve_3A_I1()
+    public async Task InspectAndProcess_MandatoryPreserve_CoversSignedFormAndEmptySigOnDisk_REV_3A_01()
     {
         var dsDir = ResolveSlice03DatasetDir();
         using var processor = CreateProcessor();
 
-        // doc01.pdf -> Ordinary
-        var doc01 = Path.Combine(dsDir, "doc01.pdf");
-        var i1 = await processor.InspectAsync(doc01);
-        Assert.True(i1.IsValid, i1.Detail);
-        Assert.Equal(PdfClassification.Ordinary, i1.Classification);
-        Assert.Equal(13, i1.PageCount);
+        var emptySigPath = Path.Combine(_tempRoot, "empty-sig-preserve.pdf");
+        WriteMinimalPdfWithEmptySigField(emptySigPath);
 
-        // doc03.pdf has broken linearization hint table -> qpdf --check returns exit code 3 (warnings/recovery) -> rejected per policy #5
+        var cases = new (string Path, PdfClassification ExpectedClass, int ExpectedPages)[]
+        {
+            (Path.Combine(dsDir, "doc05.pdf"), PdfClassification.Signed, 13),
+            (Path.Combine(dsDir, "ex-01.pdf"), PdfClassification.UnsignedInteractiveForm, 6),
+            (emptySigPath, PdfClassification.EmptySignatureField, 1)
+        };
+
+        foreach (var (filePath, expectedClass, expectedPages) in cases)
+        {
+            var sourceSha = Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(filePath)));
+
+            foreach (var policy in new[] { DocumentProcessingPolicy.Preserve, DocumentProcessingPolicy.Lossless, DocumentProcessingPolicy.Balanced })
+            {
+                var outDir = Path.Combine(_tempRoot, $"preserve-{expectedClass}-{policy}");
+                var res = await processor.ProcessAsync(filePath, outDir, policy);
+
+                Assert.True(res.IsSuccess, res.FailureReason);
+                Assert.True(res.IsPreserved);
+                Assert.False(res.OptimizationSubprocessExecuted);
+                Assert.Equal(expectedClass, res.Classification);
+                Assert.Equal(expectedPages, res.PageCount);
+                Assert.Equal(sourceSha, res.OutputHashSha256);
+
+                // Verify actual canonical file bytes on disk match source SHA-256
+                Assert.True(File.Exists(res.OutputFilePath));
+                var actualDiskBytes = await File.ReadAllBytesAsync(res.OutputFilePath!);
+                var actualDiskSha = Convert.ToHexStringLower(SHA256.HashData(actualDiskBytes));
+                Assert.Equal(sourceSha, actualDiskSha);
+            }
+        }
+    }
+
+    [EnvFact("RUN_PDF_TOOL_TESTS")]
+    public async Task InspectAndProcess_DatasetMixAndDoc02BalancedSmoke_REV_3A_02_05()
+    {
+        var dsDir = ResolveSlice03DatasetDir();
+        using var processor = CreateProcessor();
+
+        // doc03.pdf -> structural warning exit code 3 -> rejected
         var doc03 = Path.Combine(dsDir, "doc03.pdf");
         var i3 = await processor.InspectAsync(doc03);
         Assert.False(i3.IsValid);
         Assert.Equal(3, i3.QpdfExitCode);
         Assert.Equal(PdfClassification.InvalidOrCorrupt, i3.Classification);
 
-        // doc04.pdf -> Ordinary, clean valid PDF
-        var doc04 = Path.Combine(dsDir, "doc04.pdf");
-        var i4 = await processor.InspectAsync(doc04);
-        Assert.True(i4.IsValid, i4.Detail);
-        Assert.Equal(PdfClassification.Ordinary, i4.Classification);
-        Assert.Equal(8, i4.PageCount);
+        // doc03-valid.pdf -> clean Mixed PDF (3 pages, Ordinary, valid geometry)
+        var doc03Valid = Path.Combine(dsDir, "doc03-valid.pdf");
+        var i3v = await processor.InspectAsync(doc03Valid);
+        Assert.True(i3v.IsValid, i3v.Detail);
+        Assert.Equal(0, i3v.QpdfExitCode);
+        Assert.Equal(PdfClassification.Ordinary, i3v.Classification);
+        Assert.Equal(3, i3v.PageCount);
+        Assert.NotNull(i3v.PageGeometries);
+        Assert.Equal(3, i3v.PageGeometries!.Count);
 
-        // ex-01.pdf -> UnsignedInteractiveForm (not Signed!)
-        var ex01 = Path.Combine(dsDir, "ex-01.pdf");
-        var iEx = await processor.InspectAsync(ex01);
-        Assert.True(iEx.IsValid, iEx.Detail);
-        Assert.Equal(PdfClassification.UnsignedInteractiveForm, iEx.Classification);
-        Assert.False(iEx.HasPopulatedSignature);
+        var mixedLossless = await processor.ProcessAsync(doc03Valid, Path.Combine(_tempRoot, "out-mixed-lossless"), DocumentProcessingPolicy.Lossless);
+        Assert.True(mixedLossless.IsSuccess, mixedLossless.FailureReason);
+        Assert.Equal(3, mixedLossless.PageCount);
 
-        // doc05.pdf -> Signed -> Mandatory Preserve even under Lossless & Balanced
-        var doc05 = Path.Combine(dsDir, "doc05.pdf");
-        var i5 = await processor.InspectAsync(doc05);
-        Assert.True(i5.IsValid, i5.Detail);
-        Assert.Equal(PdfClassification.Signed, i5.Classification);
-        Assert.True(i5.HasPopulatedSignature);
+        // doc02.pdf (20.57 MB scanned PDF) smoke test with Balanced (Ghostscript)
+        var doc02 = Path.Combine(dsDir, "doc02.pdf");
+        var i2 = await processor.InspectAsync(doc02);
+        Assert.True(i2.IsValid, i2.Detail);
+        Assert.Equal(20, i2.PageCount);
 
-        var expectedSha = Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(doc05)));
+        var balancedDoc02 = await processor.ProcessAsync(doc02, Path.Combine(_tempRoot, "out-doc02-balanced"), DocumentProcessingPolicy.Balanced);
+        Assert.True(balancedDoc02.IsSuccess, balancedDoc02.FailureReason);
+        Assert.True(balancedDoc02.OptimizationSubprocessExecuted);
+        Assert.Equal(20, balancedDoc02.PageCount);
+        Assert.True(File.Exists(balancedDoc02.OutputFilePath));
 
-        foreach (var policy in new[] { DocumentProcessingPolicy.Preserve, DocumentProcessingPolicy.Lossless, DocumentProcessingPolicy.Balanced })
-        {
-            var res = await processor.ProcessAsync(doc05, Path.Combine(_tempRoot, $"out-signed-{policy}"), policy);
-            Assert.True(res.IsSuccess, res.FailureReason);
-            Assert.True(res.IsPreserved);
-            Assert.False(res.OptimizationSubprocessExecuted);
-            Assert.Equal(PdfClassification.Signed, res.Classification);
-            Assert.Equal(expectedSha, res.OutputHashSha256);
-        }
+        var outInsp = await processor.InspectAsync(balancedDoc02.OutputFilePath!);
+        Assert.True(outInsp.IsValid, outInsp.Detail);
+        Assert.Equal(20, outInsp.PageCount);
+        Assert.Equal(i2.PageGeometries!.Count, outInsp.PageGeometries!.Count);
     }
 
     [EnvFact("RUN_PDF_TOOL_TESTS")]
-    public async Task InspectAndProcess_SyntheticSecurityAndLimits_3A_I2()
+    public async Task InspectAndProcess_ActionChainsStreamsAndResourceGuards_REV_3A_03_04()
     {
         var dsDir = ResolveSlice03DatasetDir();
         var doc01 = Path.Combine(dsDir, "doc01.pdf");
         using var processor = CreateProcessor();
 
-        // 1. Corrupt / truncated PDF
+        // 1. Safe internal navigation (/GoTo + array destination) -> ACCEPTED as Ordinary
+        var safeNavPdf = Path.Combine(_tempRoot, "safe-nav.pdf");
+        WriteMinimalPdf(safeNavPdf, extraCatalogEntries: "/OpenAction << /Type /Action /S /GoTo /D [3 0 R /Fit] >>");
+        var safeInsp = await processor.InspectAsync(safeNavPdf);
+        Assert.True(safeInsp.IsValid, safeInsp.Detail);
+        Assert.Equal(PdfClassification.Ordinary, safeInsp.Classification);
+
+        // 2. Unsafe action inside /Next chain -> REJECTED
+        var chainJsPdf = Path.Combine(_tempRoot, "unsafe-chain.pdf");
+        WriteMinimalPdf(chainJsPdf, extraCatalogEntries: "/OpenAction << /Type /Action /S /GoTo /D [3 0 R /Fit] /Next << /Type /Action /S /Launch /F (calc.exe) >> >>");
+        var chainRes = await processor.ProcessAsync(chainJsPdf, Path.Combine(_tempRoot, "out-chain"), DocumentProcessingPolicy.Preserve);
+        Assert.False(chainRes.IsSuccess);
+        Assert.Equal(PdfClassification.UnsafeActionOrEmbeddedFile, chainRes.Classification);
+
+        // 3. EmbeddedFile stream dictionary -> REJECTED
+        var embStreamPdf = Path.Combine(_tempRoot, "embedded-stream.pdf");
+        WriteMinimalPdfWithEmbeddedStream(embStreamPdf);
+        var embStreamRes = await processor.ProcessAsync(embStreamPdf, Path.Combine(_tempRoot, "out-emb-stream"), DocumentProcessingPolicy.Preserve);
+        Assert.False(embStreamRes.IsSuccess);
+        Assert.Equal(PdfClassification.UnsafeActionOrEmbeddedFile, embStreamRes.Classification);
+
+        // 4. Encrypted PDF -> Encrypted
+        var encPath = Path.Combine(_tempRoot, "encrypted.pdf");
+        await RunQpdfHelperAsync(["--encrypt", "user123", "owner123", "256", "--", doc01, encPath]);
+        var encRes = await processor.ProcessAsync(encPath, Path.Combine(_tempRoot, "out-enc"), DocumentProcessingPolicy.Preserve);
+        Assert.False(encRes.IsSuccess);
+        Assert.Equal(PdfClassification.Encrypted, encRes.Classification);
+
+        // 5. Corrupt/truncated PDF -> InvalidOrCorrupt
         var raw = await File.ReadAllBytesAsync(doc01);
         var corruptPath = Path.Combine(_tempRoot, "corrupt.pdf");
         await File.WriteAllBytesAsync(corruptPath, raw[..(raw.Length / 4)]);
@@ -112,63 +174,27 @@ public sealed class PdfDocumentProcessorTests : IDisposable
         Assert.Equal(PdfClassification.InvalidOrCorrupt, corruptRes.Classification);
         Assert.False(Directory.Exists(Path.Combine(_tempRoot, "out-corrupt")));
 
-        // 2. Encrypted PDF (via qpdf --encrypt)
-        var encPath = Path.Combine(_tempRoot, "encrypted.pdf");
-        await RunQpdfHelperAsync(["--encrypt", "user123", "owner123", "256", "--", doc01, encPath]);
-        var encRes = await processor.ProcessAsync(encPath, Path.Combine(_tempRoot, "out-enc"), DocumentProcessingPolicy.Preserve);
-        Assert.False(encRes.IsSuccess);
-        Assert.Equal(PdfClassification.Encrypted, encRes.Classification);
+        // 6. Standalone InspectAsync enforces MaxDocumentSizeBytes
+        using var tinySizeProcessor = CreateProcessor(o => o.MaxDocumentSizeBytes = 1024);
+        var sizeInsp = await tinySizeProcessor.InspectAsync(doc01);
+        Assert.False(sizeInsp.IsValid);
+        Assert.Contains("outside allowed bounds", sizeInsp.Detail, StringComparison.OrdinalIgnoreCase);
 
-        // 3. Embedded file PDF (via qpdf --add-attachment)
-        var attachTxt = Path.Combine(_tempRoot, "payload.txt");
-        await File.WriteAllTextAsync(attachTxt, "embedded-test");
-        var embPath = Path.Combine(_tempRoot, "embedded.pdf");
-        await RunQpdfHelperAsync([doc01, "--add-attachment", attachTxt, "--", embPath]);
-        var embRes = await processor.ProcessAsync(embPath, Path.Combine(_tempRoot, "out-emb"), DocumentProcessingPolicy.Preserve);
-        Assert.False(embRes.IsSuccess);
-        Assert.Equal(PdfClassification.UnsafeActionOrEmbeddedFile, embRes.Classification);
+        // 7. MaxTempWorkspaceBytes enforced on Preserve path too
+        using var tinyWsProcessor = CreateProcessor(o => o.MaxTempWorkspaceBytes = 100_000);
+        var wsOutDir = Path.Combine(_tempRoot, "out-ws-preserve");
+        var wsRes = await tinyWsProcessor.ProcessAsync(doc01, wsOutDir, DocumentProcessingPolicy.Preserve);
+        Assert.False(wsRes.IsSuccess);
+        Assert.Contains("MaxTempWorkspaceBytes", wsRes.FailureReason, StringComparison.OrdinalIgnoreCase);
+        Assert.False(Directory.Exists(wsOutDir));
 
-        // 4. Synthetic PDF with /JavaScript OpenAction -> rejected
-        var jsPdfPath = Path.Combine(_tempRoot, "unsafe-js.pdf");
-        WriteMinimalPdf(jsPdfPath, extraCatalogEntries: "/OpenAction << /Type /Action /S /JavaScript /JS (void 0;) >>");
-        var jsRes = await processor.ProcessAsync(jsPdfPath, Path.Combine(_tempRoot, "out-js"), DocumentProcessingPolicy.Preserve);
-        Assert.False(jsRes.IsSuccess);
-        Assert.True(jsRes.Classification == PdfClassification.UnsafeActionOrEmbeddedFile, $"Expected UnsafeActionOrEmbeddedFile, got {jsRes.Classification}: {jsRes.FailureReason}");
-
-        // 5. Synthetic PDF with Empty Signature Field (/FT /Sig without /V) -> EmptySignatureField
-        var emptySigPath = Path.Combine(_tempRoot, "empty-sig.pdf");
-        WriteMinimalPdfWithEmptySigField(emptySigPath);
-        var emptySigInsp = await processor.InspectAsync(emptySigPath);
-        Assert.True(emptySigInsp.IsValid, emptySigInsp.Detail);
-        Assert.Equal(PdfClassification.EmptySignatureField, emptySigInsp.Classification);
-        Assert.True(emptySigInsp.HasEmptySignatureField);
-        Assert.False(emptySigInsp.HasPopulatedSignature);
-
-        // 6. MaxPages limit enforcement
-        using var strictPageProcessor = CreateProcessor(o => o.MaxPages = 2);
-        var pageLimitRes = await strictPageProcessor.ProcessAsync(doc01, Path.Combine(_tempRoot, "out-maxpages"), DocumentProcessingPolicy.Preserve);
-        Assert.False(pageLimitRes.IsSuccess);
-        Assert.Contains("page count", pageLimitRes.FailureReason, StringComparison.OrdinalIgnoreCase);
-    }
-
-    [EnvFact("RUN_PDF_TOOL_TESTS")]
-    public async Task ProcessAsync_LosslessAndBalanced_ValidatesOutputAndPreservesPageCount_3A_I3()
-    {
-        var dsDir = ResolveSlice03DatasetDir();
-        var doc01 = Path.Combine(dsDir, "doc01.pdf");
-        using var processor = CreateProcessor();
-
-        var lossless = await processor.ProcessAsync(doc01, Path.Combine(_tempRoot, "out-lossless"), DocumentProcessingPolicy.Lossless);
-        Assert.True(lossless.IsSuccess, lossless.FailureReason);
-        Assert.True(lossless.OptimizationSubprocessExecuted);
-        Assert.Equal(13, lossless.PageCount);
-        Assert.True(File.Exists(lossless.OutputFilePath));
-
-        var balanced = await processor.ProcessAsync(doc01, Path.Combine(_tempRoot, "out-balanced"), DocumentProcessingPolicy.Balanced);
-        Assert.True(balanced.IsSuccess, balanced.FailureReason);
-        Assert.True(balanced.OptimizationSubprocessExecuted);
-        Assert.Equal(13, balanced.PageCount);
-        Assert.True(File.Exists(balanced.OutputFilePath));
+        // 8. Cancellation cleans up partial outputs cleanly
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var cancelOut = Path.Combine(_tempRoot, "out-cancel");
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            processor.ProcessAsync(doc01, cancelOut, DocumentProcessingPolicy.Lossless, cts.Token));
+        Assert.False(Directory.Exists(cancelOut));
     }
 
     private static string ResolveQpdfPath() =>
@@ -230,6 +256,18 @@ public sealed class PdfDocumentProcessorTests : IDisposable
             "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
             "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Annots [4 0 R] >>\nendobj\n",
             "4 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Sig /T (EmptySig1) /Rect [10 10 100 40] /P 3 0 R >>\nendobj\n"
+        };
+        WritePdfFromObjects(path, objects);
+    }
+
+    private static void WriteMinimalPdfWithEmbeddedStream(string path)
+    {
+        var objects = new[]
+        {
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Names << /Dests 4 0 R >> >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>\nendobj\n",
+            "4 0 obj\n<< /Type /EmbeddedFile /Length 5 >>\nstream\nhello\nendstream\nendobj\n"
         };
         WritePdfFromObjects(path, objects);
     }

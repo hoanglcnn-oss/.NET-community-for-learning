@@ -29,6 +29,9 @@ public sealed class DocumentProcessingOptions
     public int GhostscriptTimeoutSeconds { get; set; } = 60;
     public int MaxConcurrentJobs { get; set; } = 2;
     public long MaxTempWorkspaceBytes { get; set; } = 150L * 1024 * 1024;
+    public int MaxQpdfJsonOutputBytes { get; set; } = 32 * 1024 * 1024;
+    public int MaxSubprocessLogBytes { get; set; } = 256 * 1024;
+    public int WorkspacePollIntervalMs { get; set; } = 50;
 
     public static DocumentProcessingPolicy ResolvePolicy(string? profileId)
     {

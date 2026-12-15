@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
+using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Storage;
 using Microsoft.EntityFrameworkCore;
 
@@ -20,7 +21,10 @@ public sealed record DeliveryVariantDto(
     string ObjectKey,
     long SizeBytes,
     string ContentType,
-    string? ETag);
+    string? ETag,
+    ImageRoleFlags? ImageRoles = null,
+    int? Width = null,
+    int? Height = null);
 
 public sealed record AttachmentMetaDto(
     Guid AttachmentId,
@@ -157,9 +161,33 @@ public sealed class ImageDeliveryService(
             return new DeliveryResult<ResourceObject>(DeliveryStatus.Forbidden);
         }
 
-        var obj = attachment.Resource.Objects.FirstOrDefault(o =>
-            string.Equals(o.Role, role.Trim(), StringComparison.OrdinalIgnoreCase) &&
-            o.Status == ResourceObjectStatus.Verified);
+        var normalizedRole = role.Trim();
+        if (!ImageRoleFlagsExtensions.TryParseLogicalRole(normalizedRole, out var requestedFlag))
+        {
+            return new DeliveryResult<ResourceObject>(DeliveryStatus.NotFound);
+        }
+
+        var verifiedObjects = attachment.Resource.Objects
+            .Where(o => o.Status == ResourceObjectStatus.Verified)
+            .ToList();
+
+        ResourceObject? obj;
+        if (verifiedObjects.Any(o => o.ImageRoles.HasValue))
+        {
+            // Explicit role-coverage resolution (strictly no fallback to Full if missing)
+            obj = verifiedObjects.FirstOrDefault(o =>
+                o.ImageRoles.HasValue && (o.ImageRoles.Value & requestedFlag) != 0);
+        }
+        else if (string.Equals(attachment.Resource.ProfileId, ImageProcessingOptions.FixedProfileId, StringComparison.Ordinal))
+        {
+            // Legacy Fixed compatibility fallback by physical Role
+            obj = verifiedObjects.FirstOrDefault(o =>
+                string.Equals(o.Role, normalizedRole, StringComparison.OrdinalIgnoreCase));
+        }
+        else
+        {
+            obj = null;
+        }
 
         if (obj is null)
         {
@@ -174,7 +202,7 @@ public sealed class ImageDeliveryService(
         var variants = attachment.Resource.Objects
             .Where(o => o.Status == ResourceObjectStatus.Verified)
             .OrderBy(o => o.Role)
-            .Select(o => new DeliveryVariantDto(o.Role, o.ObjectKey, o.SizeBytes, o.ContentType, o.OutputHash))
+            .Select(o => new DeliveryVariantDto(o.Role, o.ObjectKey, o.SizeBytes, o.ContentType, o.OutputHash, o.ImageRoles, o.Width, o.Height))
             .ToList();
 
         return new AttachmentMetaDto(

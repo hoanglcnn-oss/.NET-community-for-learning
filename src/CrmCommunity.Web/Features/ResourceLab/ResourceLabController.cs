@@ -27,6 +27,7 @@ public sealed class ResourceLabController(
         [FromForm] IFormFile? file,
         [FromForm] string ownerScope = "LAB00001",
         [FromForm] string contextId = "post-poc",
+        [FromForm] string? profileId = null,
         CancellationToken ct = default)
     {
         if (!accessPolicy.CanAccessUnit(User, ownerScope))
@@ -46,7 +47,8 @@ public sealed class ResourceLabController(
             OwnerModule: "mxh",
             OwnerScope: ownerScope.Trim(),
             ContextId: string.IsNullOrWhiteSpace(contextId) ? "post-poc" : contextId.Trim(),
-            ContextUnit: ownerScope.Trim()), ct);
+            ContextUnit: ownerScope.Trim(),
+            ProfileIdOverride: string.IsNullOrWhiteSpace(profileId) ? null : profileId.Trim()), ct);
 
         var statusCode = result.Outcome switch
         {

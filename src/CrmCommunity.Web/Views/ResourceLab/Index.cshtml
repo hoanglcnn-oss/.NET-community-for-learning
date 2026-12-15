@@ -1,3 +1,4 @@
+@using CrmCommunity.Web.Data.ResourceLab.Entities
 @using CrmCommunity.Web.Services.Delivery
 @model IReadOnlyList<AttachmentMetaDto>
 @{
@@ -68,14 +69,47 @@
             <div class="row g-3">
                 @foreach (var item in Model)
                 {
+                    var thumbObj = item.Variants.FirstOrDefault(v =>
+                        v.ImageRoles.HasValue
+                            ? (v.ImageRoles.Value & ImageRoleFlags.Thumbnail) != 0
+                            : string.Equals(v.Role, "thumbnail", StringComparison.OrdinalIgnoreCase));
+                    var feedObj = item.Variants.FirstOrDefault(v =>
+                        v.ImageRoles.HasValue
+                            ? (v.ImageRoles.Value & ImageRoleFlags.Feed) != 0
+                            : string.Equals(v.Role, "feed", StringComparison.OrdinalIgnoreCase));
+
+                    var thumbUrl = $"/resourcelab/attachments/{item.AttachmentId}/variants/thumbnail";
                     var feedUrl = $"/resourcelab/attachments/{item.AttachmentId}/variants/feed";
                     var fullUrl = $"/resourcelab/attachments/{item.AttachmentId}/variants/full";
-                    <div class="col-md-6 col-lg-4">
+
+                    string? srcsetAttr = null;
+                    string? sizesAttr = null;
+                    if (thumbObj?.Width > 0 && feedObj?.Width > 0 &&
+                        !string.Equals(thumbObj.ObjectKey, feedObj.ObjectKey, StringComparison.Ordinal) &&
+                        thumbObj.Width.Value != feedObj.Width.Value)
+                    {
+                        srcsetAttr = $"{thumbUrl} {thumbObj.Width.Value}w, {feedUrl} {feedObj.Width.Value}w";
+                        sizesAttr = "(max-width: 767px) calc(100vw - 32px), (max-width: 991px) calc(50vw - 32px), 416px";
+                    }
+
+                    <div class="col-md-6 col-lg-4" data-attachment-id="@item.AttachmentId">
                         <div class="card h-100">
-                            <img src="@feedUrl"
-                                 loading="lazy"
-                                 class="card-img-top"
-                                 alt="@item.FileName" />
+                            @if (srcsetAttr is not null)
+                            {
+                                <img src="@feedUrl"
+                                     srcset="@srcsetAttr"
+                                     sizes="@sizesAttr"
+                                     loading="lazy"
+                                     class="card-img-top"
+                                     alt="@item.FileName" />
+                            }
+                            else
+                            {
+                                <img src="@feedUrl"
+                                     loading="lazy"
+                                     class="card-img-top"
+                                     alt="@item.FileName" />
+                            }
                             <div class="card-body">
                                 <h6 class="card-title text-truncate" title="@item.FileName">@item.FileName</h6>
                                 <div class="small text-muted mb-2">

@@ -11,6 +11,9 @@ public sealed class ResourceObject
     public bool IsRequired { get; set; } = true;
     public ResourceObjectStatus Status { get; set; } = ResourceObjectStatus.Expected;
     public string? OutputHash { get; set; }
+    public ImageRoleFlags? ImageRoles { get; set; }
+    public int? Width { get; set; }
+    public int? Height { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
 
     public Resource Resource { get; set; } = null!;

@@ -187,6 +187,12 @@ namespace CrmCommunity.Web.Data.ResourceLab.Migrations
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<int?>("Height")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("ImageRoles")
+                        .HasColumnType("int");
+
                     b.Property<bool>("IsRequired")
                         .HasColumnType("bit");
 
@@ -215,6 +221,9 @@ namespace CrmCommunity.Web.Data.ResourceLab.Migrations
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("nvarchar(32)");
+
+                    b.Property<int?>("Width")
+                        .HasColumnType("int");
 
                     b.HasKey("Id");
 

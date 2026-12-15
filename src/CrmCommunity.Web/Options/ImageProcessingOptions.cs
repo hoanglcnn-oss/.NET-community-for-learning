@@ -7,12 +7,21 @@ public sealed record ImageVariantSpec(
     int Quality,
     bool IsRequired = true);
 
+public enum ImageProcessingStrategy
+{
+    Fixed = 0,
+    Adaptive = 1
+}
+
 public sealed class ImageProcessingOptions
 {
     public const string SectionName = "ImageProcessing";
+    public const string FixedProfileId = "image-webp-v1";
+    public const string AdaptiveProfileId = "image-adaptive-v1";
+    public const string DefaultProfileVersion = "1";
 
-    public string ProfileId { get; set; } = "image-webp-v1";
-    public string ProfileVersion { get; set; } = "1";
+    public string ProfileId { get; set; } = FixedProfileId;
+    public string ProfileVersion { get; set; } = DefaultProfileVersion;
     public long MaxPixels { get; set; } = 40_000_000L;
     public int MaxDimension { get; set; } = 12_000;
 
@@ -31,4 +40,21 @@ public sealed class ImageProcessingOptions
         new("feed", "feed.webp", FeedMaxWidth, FeedQuality, IsRequired: true),
         new("full", "full.webp", FullMaxWidth, FullQuality, IsRequired: true)
     ];
+
+    public static ImageProcessingStrategy ResolveStrategy(string? profileId)
+    {
+        if (string.Equals(profileId, FixedProfileId, StringComparison.Ordinal))
+        {
+            return ImageProcessingStrategy.Fixed;
+        }
+
+        if (string.Equals(profileId, AdaptiveProfileId, StringComparison.Ordinal))
+        {
+            return ImageProcessingStrategy.Adaptive;
+        }
+
+        throw new ArgumentException(
+            $"Unsupported image processing profile '{profileId}'. Allowed values: '{FixedProfileId}', '{AdaptiveProfileId}'.",
+            nameof(profileId));
+    }
 }

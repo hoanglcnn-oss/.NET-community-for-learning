@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
 using Microsoft.Extensions.Options;
 using SkiaSharp;
@@ -15,6 +16,13 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
     public Task<ImageProcessingResult> ProcessAsync(
         string sourceFilePath,
         string outputDirectory,
+        CancellationToken cancellationToken = default) =>
+        ProcessAsync(sourceFilePath, outputDirectory, ImageProcessingStrategy.Fixed, cancellationToken);
+
+    public Task<ImageProcessingResult> ProcessAsync(
+        string sourceFilePath,
+        string outputDirectory,
+        ImageProcessingStrategy strategy,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -73,27 +81,72 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
             return Task.FromResult(ImageProcessingResult.Failure($"Corrupt or truncated image payload ({decodeResult})."));
         }
 
+        var preserveCheck = strategy == ImageProcessingStrategy.Adaptive && origin == SKEncodedOrigin.TopLeft
+            ? ConservativePreserveInspector.Inspect(sourceFilePath, codec)
+            : new PreserveInspectionResult(
+                false,
+                strategy == ImageProcessingStrategy.Fixed ? "Fixed profile always encodes WebP." : $"Orientation transform required ({origin}).",
+                null,
+                null);
+
+        var plan = BuildPlan(strategy, orientedWidth, orientedHeight, origin, preserveCheck);
+
         SKBitmap? ownedOrientedBitmap = null;
         var orientedBitmap = rawBitmap;
-        if (origin != SKEncodedOrigin.TopLeft)
-        {
-            ownedOrientedBitmap = ApplyOrientation(rawBitmap, origin, decodeAlphaType);
-            orientedBitmap = ownedOrientedBitmap;
-        }
-
-        Directory.CreateDirectory(outputDirectory);
         var createdFiles = new List<string>();
         var variants = new List<ImageVariantOutput>();
+        var encoderInvocations = 0;
+        var discardedCandidates = 0;
+        var preservedCount = 0;
 
         try
         {
-            foreach (var spec in _options.GetVariants())
+            if (origin != SKEncodedOrigin.TopLeft)
+            {
+                ownedOrientedBitmap = ApplyOrientation(rawBitmap, origin, decodeAlphaType);
+                orientedBitmap = ownedOrientedBitmap;
+            }
+
+            Directory.CreateDirectory(outputDirectory);
+
+            var sourceFileLength = new FileInfo(sourceFilePath).Length;
+
+            foreach (var slot in plan.Slots)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var variant = EncodeVariant(orientedBitmap, spec, outputDirectory, decodeAlphaType);
-                createdFiles.Add(variant.LocalFilePath);
-                variants.Add(variant);
+
+                if (strategy == ImageProcessingStrategy.Fixed)
+                {
+                    var spec = new ImageVariantSpec(
+                        slot.CanonicalRole,
+                        $"{slot.CanonicalRole}.webp",
+                        slot.TargetWidth,
+                        slot.TargetQuality,
+                        slot.IsRequired);
+                    var variant = EncodeVariant(orientedBitmap, spec, outputDirectory, decodeAlphaType, slot.CoveredRoles);
+                    encoderInvocations++;
+                    createdFiles.Add(variant.LocalFilePath);
+                    variants.Add(variant);
+                }
+                else
+                {
+                    var (variant, encodedOnce, discarded, preserved) = ProcessAdaptiveSlot(
+                        orientedBitmap,
+                        slot,
+                        sourceFilePath,
+                        sourceFileLength,
+                        preserveCheck,
+                        outputDirectory,
+                        decodeAlphaType);
+                    if (encodedOnce) encoderInvocations++;
+                    if (discarded) discardedCandidates++;
+                    if (preserved) preservedCount++;
+                    createdFiles.Add(variant.LocalFilePath);
+                    variants.Add(variant);
+                }
             }
+
+            ValidateActualOutputsMatchPlan(plan, variants);
 
             return Task.FromResult(new ImageProcessingResult(
                 IsSuccess: true,
@@ -102,7 +155,11 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
                 SourceHeight: orientedBitmap.Height,
                 HasAlpha: hasAlpha,
                 EncodedOrigin: origin.ToString(),
-                Variants: variants));
+                Variants: variants,
+                EncoderInvocations: encoderInvocations,
+                DiscardedEncodeCandidates: discardedCandidates,
+                PreservedOutputCount: preservedCount,
+                Plan: plan));
         }
         catch
         {
@@ -129,11 +186,214 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
         }
     }
 
+    private ImageProcessingPlan BuildPlan(
+        ImageProcessingStrategy strategy,
+        int orientedWidth,
+        int orientedHeight,
+        SKEncodedOrigin origin,
+        PreserveInspectionResult preserveCheck)
+    {
+        var specs = _options.GetVariants();
+        var targets = specs.Select(spec =>
+        {
+            var w = orientedWidth;
+            var h = orientedHeight;
+            if (orientedWidth > spec.MaxWidth)
+            {
+                w = spec.MaxWidth;
+                h = Math.Max(1, (int)Math.Round(orientedHeight * ((double)spec.MaxWidth / orientedWidth)));
+            }
+
+            ImageRoleFlagsExtensions.TryParseLogicalRole(spec.Role, out var roleFlag);
+            return new { spec.Role, RoleFlag = roleFlag, spec.Quality, spec.IsRequired, Width = w, Height = h };
+        }).ToList();
+
+        if (strategy == ImageProcessingStrategy.Fixed)
+        {
+            var fixedSlots = targets.Select(t => new PlannedImageSlot(
+                CanonicalRole: t.Role,
+                CoveredRoles: t.RoleFlag,
+                TargetWidth: t.Width,
+                TargetHeight: t.Height,
+                TargetQuality: t.Quality,
+                IsCanonicalSize: t.Width == orientedWidth && t.Height == orientedHeight,
+                IsRequired: t.IsRequired,
+                Reason: "Fixed profile slot.")).ToList();
+
+            return new ImageProcessingPlan(
+                Strategy: ImageProcessingStrategy.Fixed,
+                OrientedWidth: orientedWidth,
+                OrientedHeight: orientedHeight,
+                RequiresOrientationTransform: origin != SKEncodedOrigin.TopLeft,
+                CanonicalPreserveEligible: false,
+                CanonicalPreserveReason: preserveCheck.Reason,
+                AllowedOutputFormats: [WebpContentType],
+                Slots: fixedSlots);
+        }
+
+        var groups = targets
+            .GroupBy(t => (t.Width, t.Height))
+            .OrderBy(g => g.Key.Width)
+            .ToList();
+
+        var adaptiveSlots = new List<PlannedImageSlot>(groups.Count);
+        foreach (var g in groups)
+        {
+            var covered = ImageRoleFlags.None;
+            foreach (var item in g)
+            {
+                covered |= item.RoleFlag;
+            }
+
+            var highest = g.OrderByDescending(x => x.Quality).First();
+            var isCanonical = g.Key.Width == orientedWidth && g.Key.Height == orientedHeight;
+            var reason = g.Count() > 1
+                ? $"Collapsed {g.Count()} logical roles ({covered}) sharing {g.Key.Width}x{g.Key.Height} at Q{highest.Quality}."
+                : $"Dedicated slot for {highest.Role} ({g.Key.Width}x{g.Key.Height}, Q{highest.Quality}).";
+
+            adaptiveSlots.Add(new PlannedImageSlot(
+                CanonicalRole: highest.Role,
+                CoveredRoles: covered,
+                TargetWidth: g.Key.Width,
+                TargetHeight: g.Key.Height,
+                TargetQuality: highest.Quality,
+                IsCanonicalSize: isCanonical,
+                IsRequired: g.Any(x => x.IsRequired),
+                Reason: reason));
+        }
+
+        var allowedFormats = preserveCheck.IsEligible && preserveCheck.VerifiedMimeType is not null
+            ? new[] { WebpContentType, preserveCheck.VerifiedMimeType }.Distinct(StringComparer.Ordinal).ToArray()
+            : new[] { WebpContentType };
+
+        return new ImageProcessingPlan(
+            Strategy: ImageProcessingStrategy.Adaptive,
+            OrientedWidth: orientedWidth,
+            OrientedHeight: orientedHeight,
+            RequiresOrientationTransform: origin != SKEncodedOrigin.TopLeft,
+            CanonicalPreserveEligible: preserveCheck.IsEligible,
+            CanonicalPreserveReason: preserveCheck.Reason,
+            AllowedOutputFormats: allowedFormats,
+            Slots: adaptiveSlots);
+    }
+
+    private static (ImageVariantOutput Output, bool EncodedOnce, bool Discarded, bool Preserved) ProcessAdaptiveSlot(
+        SKBitmap orientedBitmap,
+        PlannedImageSlot slot,
+        string sourceFilePath,
+        long sourceFileLength,
+        PreserveInspectionResult preserveCheck,
+        string outputDirectory,
+        SKAlphaType alphaType)
+    {
+        SKBitmap? resizedBitmap = null;
+        var bitmapToEncode = orientedBitmap;
+
+        if (orientedBitmap.Width != slot.TargetWidth || orientedBitmap.Height != slot.TargetHeight)
+        {
+            var targetInfo = new SKImageInfo(slot.TargetWidth, slot.TargetHeight, SKColorType.Rgba8888, alphaType);
+            resizedBitmap = orientedBitmap.Resize(targetInfo, DownscaleSampling)
+                ?? throw new InvalidOperationException($"Failed to resize image to {slot.TargetWidth}x{slot.TargetHeight} for role '{slot.CanonicalRole}'.");
+            bitmapToEncode = resizedBitmap;
+        }
+
+        try
+        {
+            using var image = SKImage.FromBitmap(bitmapToEncode);
+            using var encoded = image.Encode(SKEncodedImageFormat.Webp, slot.TargetQuality)
+                ?? throw new InvalidOperationException($"Failed to encode WebP variant for role '{slot.CanonicalRole}'.");
+
+            var encodedBytes = encoded.ToArray();
+
+            if (slot.IsCanonicalSize && preserveCheck.IsEligible && encodedBytes.LongLength >= sourceFileLength)
+            {
+                var ext = preserveCheck.VerifiedExtension ?? Path.GetExtension(sourceFilePath).ToLowerInvariant();
+                var mime = preserveCheck.VerifiedMimeType ?? WebpContentType;
+                var objectPath = $"{slot.CanonicalRole}{ext}";
+                var outputPath = Path.Combine(outputDirectory, objectPath);
+                File.Copy(sourceFilePath, outputPath, overwrite: true);
+
+                var sourceBytes = File.ReadAllBytes(outputPath);
+                var sourceHash = Convert.ToHexStringLower(SHA256.HashData(sourceBytes));
+
+                var preservedVariant = new ImageVariantOutput(
+                    Role: slot.CanonicalRole,
+                    ObjectPath: objectPath,
+                    LocalFilePath: outputPath,
+                    Width: slot.TargetWidth,
+                    Height: slot.TargetHeight,
+                    SizeBytes: sourceBytes.LongLength,
+                    ContentType: mime,
+                    OutputHashSha256: sourceHash,
+                    IsRequired: slot.IsRequired,
+                    CoveredRoles: slot.CoveredRoles,
+                    SelectionKind: "SourcePreserved",
+                    DecisionReason: $"Preserved validated source ({sourceBytes.LongLength} B) <= WebP Q{slot.TargetQuality} ({encodedBytes.LongLength} B).");
+
+                return (preservedVariant, true, true, true);
+            }
+
+            var webpObjectPath = $"{slot.CanonicalRole}.webp";
+            var webpOutputPath = Path.Combine(outputDirectory, webpObjectPath);
+            File.WriteAllBytes(webpOutputPath, encodedBytes);
+            var webpHash = Convert.ToHexStringLower(SHA256.HashData(encodedBytes));
+
+            var selectionKind = slot.IsCanonicalSize ? "TransformedCanonical" : "ResizedVariant";
+            var decisionReason = slot.IsCanonicalSize
+                ? $"Encoded WebP Q{slot.TargetQuality} ({encodedBytes.LongLength} B); {(preserveCheck.IsEligible ? $"smaller than source ({sourceFileLength} B)" : preserveCheck.Reason)}."
+                : $"Resized WebP Q{slot.TargetQuality} ({slot.TargetWidth}x{slot.TargetHeight}, {encodedBytes.LongLength} B).";
+
+            var webpVariant = new ImageVariantOutput(
+                Role: slot.CanonicalRole,
+                ObjectPath: webpObjectPath,
+                LocalFilePath: webpOutputPath,
+                Width: slot.TargetWidth,
+                Height: slot.TargetHeight,
+                SizeBytes: encodedBytes.LongLength,
+                ContentType: WebpContentType,
+                OutputHashSha256: webpHash,
+                IsRequired: slot.IsRequired,
+                CoveredRoles: slot.CoveredRoles,
+                SelectionKind: selectionKind,
+                DecisionReason: decisionReason);
+
+            return (webpVariant, true, false, false);
+        }
+        finally
+        {
+            resizedBitmap?.Dispose();
+        }
+    }
+
+    private static void ValidateActualOutputsMatchPlan(ImageProcessingPlan plan, IReadOnlyList<ImageVariantOutput> variants)
+    {
+        if (variants.Count != plan.Slots.Count)
+        {
+            throw new InvalidOperationException($"Actual output count ({variants.Count}) does not match planned slot count ({plan.Slots.Count}).");
+        }
+
+        var covered = ImageRoleFlags.None;
+        foreach (var v in variants)
+        {
+            if (!ImageRoleFlagsExtensions.IsValidNonEmpty(v.CoveredRoles) || (covered & v.CoveredRoles) != 0)
+            {
+                throw new InvalidOperationException($"Invalid or overlapping role coverage '{v.CoveredRoles}' on output '{v.ObjectPath}'.");
+            }
+            covered |= v.CoveredRoles;
+        }
+
+        if (covered != ImageRoleFlagsExtensions.All)
+        {
+            throw new InvalidOperationException($"Incomplete logical role coverage '{covered}' (expected '{ImageRoleFlagsExtensions.All}').");
+        }
+    }
+
     private static ImageVariantOutput EncodeVariant(
         SKBitmap source,
         ImageVariantSpec spec,
         string outputDirectory,
-        SKAlphaType alphaType)
+        SKAlphaType alphaType,
+        ImageRoleFlags coveredRoles)
     {
         var targetWidth = source.Width;
         var targetHeight = source.Height;
@@ -176,7 +436,10 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
                 SizeBytes: bytes.LongLength,
                 ContentType: WebpContentType,
                 OutputHashSha256: hashHex,
-                IsRequired: spec.IsRequired);
+                IsRequired: spec.IsRequired,
+                CoveredRoles: coveredRoles,
+                SelectionKind: targetWidth == source.Width ? "TransformedCanonical" : "ResizedVariant",
+                DecisionReason: "Fixed profile WebP output.");
         }
         finally
         {

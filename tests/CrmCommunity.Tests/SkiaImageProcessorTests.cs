@@ -1,4 +1,6 @@
 using System.Security.Cryptography;
+using System.Text;
+using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Processing;
 using SkiaSharp;
@@ -265,6 +267,140 @@ public sealed class SkiaImageProcessorTests : IDisposable
         var originalCorner = outBitmap.GetPixel(20, 20);
         Assert.True(mirroredMarker.Blue > 180 && mirroredMarker.Red < 80, $"Expected blue marker at top-right, got {mirroredMarker}");
         Assert.True(originalCorner.Red > 180 && originalCorner.Blue < 80, $"Expected red background at top-left, got {originalCorner}");
+    }
+
+    [Fact]
+    public async Task ProcessAsync_Adaptive_ProducesExactRoleCoverageFor1And2And3Slots_2G_B()
+    {
+        var processor = CreateProcessor();
+
+        // 3 physical outputs (> 2560px)
+        var largeJpg = Path.Combine(_tempRoot, "adapt-large.jpg");
+        CreateSampleImage(largeJpg, 3000, 2000, SKEncodedImageFormat.Jpeg, withAlpha: false);
+        var res3 = await processor.ProcessAsync(largeJpg, Path.Combine(_tempRoot, "out-adapt-3"), ImageProcessingStrategy.Adaptive);
+        Assert.True(res3.IsSuccess, res3.FailureReason);
+        Assert.Equal(3, res3.Variants.Count);
+        Assert.Equal(ImageRoleFlags.Thumbnail, res3.Variants[0].CoveredRoles);
+        Assert.Equal(ImageRoleFlags.Feed, res3.Variants[1].CoveredRoles);
+        Assert.Equal(ImageRoleFlags.Full, res3.Variants[2].CoveredRoles);
+
+        // 2 physical outputs (320 < W <= 960 -> thumbnail + feed|full)
+        var midPng = Path.Combine(_tempRoot, "adapt-mid.png");
+        CreateSampleImage(midPng, 800, 600, SKEncodedImageFormat.Png, withAlpha: true);
+        var res2 = await processor.ProcessAsync(midPng, Path.Combine(_tempRoot, "out-adapt-2"), ImageProcessingStrategy.Adaptive);
+        Assert.True(res2.IsSuccess, res2.FailureReason);
+        Assert.Equal(2, res2.Variants.Count);
+        Assert.Contains(res2.Variants, v => v.CoveredRoles == ImageRoleFlags.Thumbnail && v.Width == 320);
+        Assert.Contains(res2.Variants, v => v.CoveredRoles == (ImageRoleFlags.Feed | ImageRoleFlags.Full) && v.Width == 800);
+
+        // 1 physical output (W <= 320 -> thumbnail|feed|full)
+        var tinyPng = Path.Combine(_tempRoot, "adapt-tiny.png");
+        CreateSampleImage(tinyPng, 72, 72, SKEncodedImageFormat.Png, withAlpha: true);
+        var res1 = await processor.ProcessAsync(tinyPng, Path.Combine(_tempRoot, "out-adapt-1"), ImageProcessingStrategy.Adaptive);
+        Assert.True(res1.IsSuccess, res1.FailureReason);
+        var single = Assert.Single(res1.Variants);
+        Assert.Equal(ImageRoleFlagsExtensions.All, single.CoveredRoles);
+    }
+
+    [Fact]
+    public async Task ProcessAsync_Adaptive_PreservesCleanSmallPngAndWebp_RejectsMetadataBadCrcAndTrailing_2G_B()
+    {
+        var processor = CreateProcessor();
+
+        // Tiny clean PNG: Skia-encoded PNG is larger than minimal 1x1/72x72 or WebP Q90? Force a clean PNG that WebP Q90 inflates (noise/tiny alpha)
+        var cleanTinyPng = Path.Combine(_tempRoot, "clean-tiny.png");
+        CreateSampleImage(cleanTinyPng, 32, 32, SKEncodedImageFormat.Png, withAlpha: true);
+        var cleanRes = await processor.ProcessAsync(cleanTinyPng, Path.Combine(_tempRoot, "out-clean-tiny"), ImageProcessingStrategy.Adaptive);
+        Assert.True(cleanRes.IsSuccess, cleanRes.FailureReason);
+        Assert.True(cleanRes.Plan!.CanonicalPreserveEligible);
+
+        // Inject tEXt chunk into PNG -> ConservativePreserveInspector must reject preservation and fall back to WebP transform
+        var pngWithText = Path.Combine(_tempRoot, "meta-text.png");
+        InjectPngTextChunkBeforeIend(cleanTinyPng, pngWithText, "Comment", "secret-meta");
+        var metaRes = await processor.ProcessAsync(pngWithText, Path.Combine(_tempRoot, "out-meta-png"), ImageProcessingStrategy.Adaptive);
+        Assert.True(metaRes.IsSuccess, metaRes.FailureReason);
+        Assert.False(metaRes.Plan!.CanonicalPreserveEligible);
+        Assert.Equal("image/webp", Assert.Single(metaRes.Variants).ContentType);
+
+        // Append trailing bytes after IEND -> preserve rejected
+        var pngTrailing = Path.Combine(_tempRoot, "trailing.png");
+        var origBytes = await File.ReadAllBytesAsync(cleanTinyPng);
+        await File.WriteAllBytesAsync(pngTrailing, [.. origBytes, 0x01, 0x02, 0x03]);
+        var trailRes = await processor.ProcessAsync(pngTrailing, Path.Combine(_tempRoot, "out-trail-png"), ImageProcessingStrategy.Adaptive);
+        Assert.True(trailRes.IsSuccess, trailRes.FailureReason);
+        Assert.False(trailRes.Plan!.CanonicalPreserveEligible);
+        Assert.Equal("image/webp", Assert.Single(trailRes.Variants).ContentType);
+
+        // Corrupt PNG chunk CRC -> ConservativePreserveInspector rejects preservation and SKCodec rejects corrupt CRC
+        var pngBadCrc = Path.Combine(_tempRoot, "badcrc.png");
+        var badCrcBytes = (byte[])origBytes.Clone();
+        badCrcBytes[^2] ^= 0xFF; // flip byte inside 4-byte IEND CRC-32
+        await File.WriteAllBytesAsync(pngBadCrc, badCrcBytes);
+        using (var badCrcCodec = SKCodec.Create(pngBadCrc))
+        {
+            Assert.NotNull(badCrcCodec);
+            var badCrcCheck = ConservativePreserveInspector.Inspect(pngBadCrc, badCrcCodec!);
+            Assert.False(badCrcCheck.IsEligible);
+            Assert.Contains("CRC-32", badCrcCheck.Reason, StringComparison.Ordinal);
+        }
+
+        // Clean WebP vs WebP with trailing payload
+        var cleanWebp = Path.Combine(_tempRoot, "clean.webp");
+        CreateSampleImage(cleanWebp, 200, 150, SKEncodedImageFormat.Webp, withAlpha: false);
+        var webpRes = await processor.ProcessAsync(cleanWebp, Path.Combine(_tempRoot, "out-clean-webp"), ImageProcessingStrategy.Adaptive);
+        Assert.True(webpRes.IsSuccess, webpRes.FailureReason);
+        Assert.True(webpRes.Plan!.CanonicalPreserveEligible);
+
+        var trailingWebp = Path.Combine(_tempRoot, "trailing.webp");
+        var webpBytes = await File.ReadAllBytesAsync(cleanWebp);
+        await File.WriteAllBytesAsync(trailingWebp, [.. webpBytes, 0xAA, 0xBB]);
+        var webpTrailRes = await processor.ProcessAsync(trailingWebp, Path.Combine(_tempRoot, "out-trail-webp"), ImageProcessingStrategy.Adaptive);
+        Assert.True(webpTrailRes.IsSuccess, webpTrailRes.FailureReason);
+        Assert.False(webpTrailRes.Plan!.CanonicalPreserveEligible);
+    }
+
+    [Fact]
+    public async Task ProcessAsync_CancelledToken_ThrowsOperationCanceledWithoutOutputs_2G_B()
+    {
+        var sourcePath = Path.Combine(_tempRoot, "cancel.jpg");
+        var outDir = Path.Combine(_tempRoot, "out-cancel");
+        CreateSampleImage(sourcePath, 400, 300, SKEncodedImageFormat.Jpeg, withAlpha: false);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        var processor = CreateProcessor();
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            processor.ProcessAsync(sourcePath, outDir, ImageProcessingStrategy.Adaptive, cts.Token));
+        Assert.False(Directory.Exists(outDir));
+    }
+
+    private static void InjectPngTextChunkBeforeIend(string sourcePng, string destPng, string keyword, string text)
+    {
+        var bytes = File.ReadAllBytes(sourcePng);
+        // Find last 12 bytes (IEND chunk)
+        var iendOffset = bytes.Length - 12;
+        var payload = Encoding.ASCII.GetBytes($"{keyword}\0{text}");
+        var typeBytes = "tEXt"u8.ToArray();
+
+        using var ms = new MemoryStream();
+        ms.Write(bytes, 0, iendOffset);
+
+        Span<byte> lenBuf = stackalloc byte[4];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(lenBuf, (uint)payload.Length);
+        ms.Write(lenBuf);
+        ms.Write(typeBytes);
+        ms.Write(payload);
+
+        var crcInput = new byte[4 + payload.Length];
+        typeBytes.CopyTo(crcInput, 0);
+        payload.CopyTo(crcInput, 4);
+        var crc = System.IO.Hashing.Crc32.HashToUInt32(crcInput);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(lenBuf, crc);
+        ms.Write(lenBuf);
+
+        ms.Write(bytes, iendOffset, 12);
+        File.WriteAllBytes(destPng, ms.ToArray());
     }
 
     private static SkiaImageProcessor CreateProcessor(ImageProcessingOptions? options = null) =>

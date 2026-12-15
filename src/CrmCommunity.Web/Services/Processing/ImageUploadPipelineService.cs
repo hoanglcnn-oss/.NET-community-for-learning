@@ -1,3 +1,4 @@
+using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Registry;
 using CrmCommunity.Web.Services.Security;
@@ -35,7 +36,8 @@ public sealed record PublishedImageVariant(
     int Height,
     long SizeBytes,
     string ContentType,
-    string OutputHashSha256);
+    string OutputHashSha256,
+    ImageRoleFlags CoveredRoles = ImageRoleFlags.None);
 
 public sealed record ImageUploadResult(
     ImageUploadOutcome Outcome,
@@ -117,6 +119,23 @@ public sealed class ImageUploadPipelineService
                 ? _imageOptions.ProfileVersion
                 : request.ProfileVersionOverride;
 
+            ImageProcessingStrategy strategy;
+            try
+            {
+                strategy = ImageProcessingOptions.ResolveStrategy(profileId);
+            }
+            catch (ArgumentException ex)
+            {
+                return new ImageUploadResult(
+                    ImageUploadOutcome.RejectedInvalidImage,
+                    ResourceId: null,
+                    AttachmentId: null,
+                    ingest.SourceSha256,
+                    ingest.SizeBytes,
+                    Variants: [],
+                    Detail: ex.Message);
+            }
+
             var reserve = await _registry.ReserveOrReuseAsync(new ReserveResourceRequest(
                 OwnerModule: request.OwnerModule,
                 OwnerScope: request.OwnerScope,
@@ -167,7 +186,9 @@ public sealed class ImageUploadPipelineService
             {
                 var outputDir = _workspace.GetProcessingOutputDirectory(jobId);
 
-                var processed = await _imageProcessor.ProcessAsync(ingest.SourcePath!, outputDir, ct);
+                var processed = strategy == ImageProcessingStrategy.Fixed
+                    ? await _imageProcessor.ProcessAsync(ingest.SourcePath!, outputDir, ct)
+                    : await _imageProcessor.ProcessAsync(ingest.SourcePath!, outputDir, strategy, ct);
                 if (!processed.IsSuccess)
                 {
                     await _registry.MarkFailedIfStillPendingAsync(reserve.ResourceId, CancellationToken.None);
@@ -181,22 +202,35 @@ public sealed class ImageUploadPipelineService
                         Detail: processed.FailureReason ?? "Image structural validation failed.");
                 }
 
-                var keyedVariants = processed.Variants.Select(v => new
+                var keyedVariants = processed.Variants.Select(v =>
                 {
-                    Variant = v,
-                    ObjectKey = _keyBuilder.BuildKey(
-                        request.OwnerModule,
-                        request.OwnerScope,
-                        ResourceObjectType.Images,
-                        jobId,
-                        v.ObjectPath)
+                    var covered = v.CoveredRoles;
+                    if (covered == ImageRoleFlags.None && ImageRoleFlagsExtensions.TryParseLogicalRole(v.Role, out var parsedFlag))
+                    {
+                        covered = parsedFlag;
+                    }
+
+                    return new
+                    {
+                        Variant = v,
+                        CoveredRoles = covered,
+                        ObjectKey = _keyBuilder.BuildKey(
+                            request.OwnerModule,
+                            request.OwnerScope,
+                            ResourceObjectType.Images,
+                            jobId,
+                            v.ObjectPath)
+                    };
                 }).ToList();
 
                 var expectedObjects = keyedVariants.Select(x => new ExpectedResourceObject(
                     ObjectKey: x.ObjectKey,
                     Role: x.Variant.Role,
                     ContentType: x.Variant.ContentType,
-                    IsRequired: x.Variant.IsRequired));
+                    IsRequired: x.Variant.IsRequired,
+                    ImageRoles: x.CoveredRoles,
+                    Width: x.Variant.Width,
+                    Height: x.Variant.Height));
 
                 // Persist expected inventory before any S3 PUT for partial-write recovery.
                 await _registry.RecordExpectedObjectsAsync(reserve.ResourceId, expectedObjects, ct);
@@ -234,7 +268,8 @@ public sealed class ImageUploadPipelineService
                         v.Height,
                         v.SizeBytes,
                         v.ContentType,
-                        v.OutputHashSha256));
+                        v.OutputHashSha256,
+                        item.CoveredRoles));
                 }
 
                 var expectedRequiredCount = keyedVariants.Count(x => x.Variant.IsRequired);

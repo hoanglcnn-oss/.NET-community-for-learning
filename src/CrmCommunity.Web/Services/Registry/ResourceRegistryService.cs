@@ -1,5 +1,6 @@
 using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
+using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Storage;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -36,7 +37,10 @@ public sealed record ExpectedResourceObject(
     string ObjectKey,
     string Role,
     string ContentType,
-    bool IsRequired = true);
+    bool IsRequired = true,
+    ImageRoleFlags? ImageRoles = null,
+    int? Width = null,
+    int? Height = null);
 
 public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvider timeProvider)
 {
@@ -114,6 +118,9 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
                 Role = item.Role,
                 ContentType = item.ContentType,
                 IsRequired = item.IsRequired,
+                ImageRoles = item.ImageRoles,
+                Width = item.Width,
+                Height = item.Height,
                 Status = ResourceObjectStatus.Expected,
                 CreatedAtUtc = now
             });
@@ -177,16 +184,57 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
                 $"Cannot mark Resource '{resourceId}' Ready from status '{resource.Status}'.");
         }
 
-        var requiredStatuses = await db.ResourceObjects
+        var requiredObjects = await db.ResourceObjects
             .Where(o => o.ResourceId == resourceId && o.IsRequired)
-            .Select(o => o.Status)
+            .Select(o => new { o.ObjectKey, o.Status, o.ImageRoles, o.Width, o.Height })
             .ToListAsync(ct);
 
-        if (requiredStatuses.Count != expectedRequiredCount ||
-            requiredStatuses.Any(s => s != ResourceObjectStatus.Verified))
+        if (requiredObjects.Count != expectedRequiredCount ||
+            requiredObjects.Any(s => s.Status != ResourceObjectStatus.Verified))
         {
             throw new InvalidOperationException(
-                $"Cannot mark Resource '{resourceId}' Ready: expected {expectedRequiredCount} Verified required object(s), found {requiredStatuses.Count} required ({requiredStatuses.Count(s => s == ResourceObjectStatus.Verified)} Verified).");
+                $"Cannot mark Resource '{resourceId}' Ready: expected {expectedRequiredCount} Verified required object(s), found {requiredObjects.Count} required ({requiredObjects.Count(s => s.Status == ResourceObjectStatus.Verified)} Verified).");
+        }
+
+        if (resource.ResourceType == ResourceObjectType.Images)
+        {
+            var requiresExplicitCoverage =
+                string.Equals(resource.ProfileId, ImageProcessingOptions.AdaptiveProfileId, StringComparison.Ordinal) ||
+                requiredObjects.Any(o => o.ImageRoles.HasValue);
+
+            if (requiresExplicitCoverage)
+            {
+                var covered = ImageRoleFlags.None;
+                foreach (var obj in requiredObjects)
+                {
+                    if (!ImageRoleFlagsExtensions.IsValidNonEmpty(obj.ImageRoles))
+                    {
+                        throw new InvalidOperationException(
+                            $"Cannot mark Resource '{resourceId}' Ready: object '{obj.ObjectKey}' has invalid ImageRoles '{obj.ImageRoles}'.");
+                    }
+
+                    if (!obj.Width.HasValue || obj.Width.Value <= 0 || !obj.Height.HasValue || obj.Height.Value <= 0)
+                    {
+                        throw new InvalidOperationException(
+                            $"Cannot mark Resource '{resourceId}' Ready: object '{obj.ObjectKey}' must have positive Width/Height.");
+                    }
+
+                    var flags = obj.ImageRoles!.Value;
+                    if ((covered & flags) != 0)
+                    {
+                        throw new InvalidOperationException(
+                            $"Cannot mark Resource '{resourceId}' Ready: duplicate/overlapping ImageRoles '{flags}' on '{obj.ObjectKey}'.");
+                    }
+
+                    covered |= flags;
+                }
+
+                if (covered != ImageRoleFlagsExtensions.All)
+                {
+                    throw new InvalidOperationException(
+                        $"Cannot mark Resource '{resourceId}' Ready: incomplete ImageRoles coverage '{covered}' (expected '{ImageRoleFlagsExtensions.All}').");
+                }
+            }
         }
 
         var now = timeProvider.GetUtcNow();

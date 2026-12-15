@@ -37,6 +37,7 @@ builder.Services.Configure<ObjectStorageOptions>(builder.Configuration.GetSectio
 builder.Services.Configure<WorkspaceOptions>(builder.Configuration.GetSection(WorkspaceOptions.SectionName));
 builder.Services.Configure<MalwareScannerOptions>(builder.Configuration.GetSection(MalwareScannerOptions.SectionName));
 builder.Services.Configure<ImageProcessingOptions>(builder.Configuration.GetSection(ImageProcessingOptions.SectionName));
+builder.Services.Configure<DocumentProcessingOptions>(builder.Configuration.GetSection(DocumentProcessingOptions.SectionName));
 builder.Services.AddSingleton<ObjectStorageBoundaryGuard>();
 builder.Services.AddSingleton<ObjectKeyBuilder>();
 builder.Services.AddSingleton<IObjectStorageAdapter, S3ObjectStorageAdapter>();
@@ -45,6 +46,7 @@ builder.Services.AddSingleton<FileSignatureInspector>();
 builder.Services.AddSingleton<IMalwareScanner, ClamAvMalwareScanner>();
 builder.Services.AddSingleton<UploadIngestService>();
 builder.Services.AddSingleton<IImageProcessor, SkiaImageProcessor>();
+builder.Services.AddSingleton<IDocumentProcessor, PdfDocumentProcessor>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddProblemDetails();

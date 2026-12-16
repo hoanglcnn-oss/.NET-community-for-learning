@@ -249,17 +249,17 @@ public sealed class ResourceLabController(
         var totalLength = doc.Meta.CanonicalSizeBytes;
         var isAttachment = string.Equals(disposition, "attachment", StringComparison.OrdinalIgnoreCase);
 
-        Response.Headers.XContentTypeOptions = "nosniff";
-        Response.Headers.AcceptRanges = "bytes";
-        Response.Headers.ContentDisposition = BuildSafeContentDisposition(doc.Meta.FileName, isAttachment);
-        Response.Headers.CacheControl = "private, max-age=300";
-        if (!string.IsNullOrWhiteSpace(doc.Meta.ETag))
-        {
-            Response.Headers.ETag = doc.Meta.ETag;
-        }
-
         if (isHead)
         {
+            Response.Headers.XContentTypeOptions = "nosniff";
+            Response.Headers.AcceptRanges = "bytes";
+            Response.Headers.ContentDisposition = BuildSafeContentDisposition(doc.Meta.FileName, isAttachment);
+            Response.Headers.CacheControl = "private, max-age=300";
+            if (!string.IsNullOrWhiteSpace(doc.Meta.ETag))
+            {
+                Response.Headers.ETag = doc.Meta.ETag;
+            }
+
             Response.ContentType = "application/pdf";
             Response.ContentLength = totalLength;
             return new EmptyResult();
@@ -272,6 +272,8 @@ public sealed class ResourceLabController(
 
         if (parsedRange.Kind == ByteRangeResolution.Unsatisfiable)
         {
+            Response.Headers.XContentTypeOptions = "nosniff";
+            Response.Headers.AcceptRanges = "bytes";
             Response.Headers.ContentRange = $"bytes */{totalLength}";
             return StatusCode(StatusCodes.Status416RangeNotSatisfiable);
         }
@@ -300,23 +302,36 @@ public sealed class ResourceLabController(
             return NotFound();
         }
 
-        HttpContext.Response.RegisterForDisposeAsync(opened);
-        if (!string.IsNullOrWhiteSpace(opened.ETag))
+        var expectedLength = parsedRange.ContentLength;
+        if (opened.ContentLength != expectedLength)
         {
-            Response.Headers.ETag = opened.ETag;
+            logger.LogWarning(
+                "Storage response length mismatch for attachment {AttachmentId} ({ObjectKey}): expected {ExpectedLength}, got {ActualLength}.",
+                attachmentId,
+                doc.ObjectKey,
+                expectedLength,
+                opened.ContentLength);
+            await opened.DisposeAsync();
+            return StatusCode(StatusCodes.Status502BadGateway, new { error = "Storage response length mismatch." });
+        }
+
+        HttpContext.Response.RegisterForDisposeAsync(opened);
+        Response.Headers.XContentTypeOptions = "nosniff";
+        Response.Headers.AcceptRanges = "bytes";
+        Response.Headers.ContentDisposition = BuildSafeContentDisposition(doc.Meta.FileName, isAttachment);
+        Response.Headers.CacheControl = "private, max-age=300";
+        if (!string.IsNullOrWhiteSpace(doc.Meta.ETag))
+        {
+            Response.Headers.ETag = doc.Meta.ETag;
         }
 
         if (parsedRange.Kind == ByteRangeResolution.Partial)
         {
             Response.StatusCode = StatusCodes.Status206PartialContent;
             Response.Headers.ContentRange = $"bytes {parsedRange.Start}-{parsedRange.End}/{totalLength}";
-            Response.ContentLength = parsedRange.ContentLength;
-        }
-        else
-        {
-            Response.ContentLength = opened.ContentLength > 0 ? opened.ContentLength : totalLength;
         }
 
+        Response.ContentLength = expectedLength;
         return File(opened.Content, "application/pdf", enableRangeProcessing: false);
     }
 

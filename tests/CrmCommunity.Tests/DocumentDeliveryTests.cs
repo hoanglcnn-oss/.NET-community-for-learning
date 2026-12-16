@@ -162,6 +162,9 @@ public sealed class DocumentDeliveryTests
             var metaBody = await metaResp.Content.ReadAsStringAsync();
             Assert.Contains("\"contentType\":\"application/pdf\"", metaBody);
             Assert.Contains($"\"canonicalSizeBytes\":{pdfBytes.Length}", metaBody);
+            using var metaJson = JsonDocument.Parse(metaBody);
+            var expectedETag = metaJson.RootElement.GetProperty("eTag").GetString();
+            Assert.False(string.IsNullOrWhiteSpace(expectedETag));
 
             // 2. HEAD ignores Range and does NOT call OpenReadAsync
             using (var headReq = new HttpRequestMessage(HttpMethod.Head, $"/resourcelab/documents/{docAttachmentId}/content"))
@@ -173,6 +176,7 @@ public sealed class DocumentDeliveryTests
                 Assert.Equal(pdfBytes.Length, headResp.Content.Headers.ContentLength);
                 Assert.Contains("bytes", headResp.Headers.AcceptRanges);
                 Assert.Equal("nosniff", headResp.Headers.GetValues("X-Content-Type-Options").Single());
+                Assert.Equal(expectedETag, headResp.Headers.ETag?.ToString());
             }
             await mockStorage.DidNotReceiveWithAnyArgs().OpenReadAsync(default!, default, default);
 
@@ -185,6 +189,8 @@ public sealed class DocumentDeliveryTests
                 Assert.Equal("nosniff", getResp.Headers.GetValues("X-Content-Type-Options").Single());
                 Assert.True(getResp.Headers.CacheControl?.Private);
                 Assert.Equal(TimeSpan.FromSeconds(300), getResp.Headers.CacheControl?.MaxAge);
+                Assert.Equal(expectedETag, getResp.Headers.ETag?.ToString());
+                Assert.NotEqual("\"etag-doc-3c\"", getResp.Headers.ETag?.ToString());
                 Assert.Equal(pdfBytes, await getResp.Content.ReadAsByteArrayAsync());
             }
             Assert.Single(spyStreams);
@@ -257,6 +263,9 @@ public sealed class DocumentDeliveryTests
             using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(TestAuthHandler.SchemeName, "member@demo.local");
 
+            using var metaJson = JsonDocument.Parse(await (await client.GetAsync($"/resourcelab/documents/{docAttachmentId}/meta")).Content.ReadAsStringAsync());
+            var expectedETag = metaJson.RootElement.GetProperty("eTag").GetString();
+
             // 1. Bounded range bytes=0-1023 -> 206
             using (var req = new HttpRequestMessage(HttpMethod.Get, $"/resourcelab/documents/{docAttachmentId}/content"))
             {
@@ -265,6 +274,8 @@ public sealed class DocumentDeliveryTests
                 Assert.Equal(HttpStatusCode.PartialContent, resp.StatusCode);
                 Assert.Equal(1024, resp.Content.Headers.ContentLength);
                 Assert.Equal("bytes 0-1023/4096", resp.Content.Headers.ContentRange?.ToString());
+                Assert.Equal(expectedETag, resp.Headers.ETag?.ToString());
+                Assert.NotEqual("\"etag-range\"", resp.Headers.ETag?.ToString());
                 Assert.Equal(pdfBytes[..1024], await resp.Content.ReadAsByteArrayAsync());
             }
 
@@ -309,6 +320,68 @@ public sealed class DocumentDeliveryTests
                 Assert.Equal("bytes */4096", resp.Content.Headers.ContentRange?.ToString());
             }
             await mockStorage.DidNotReceiveWithAnyArgs().OpenReadAsync(default!, default, default);
+        }
+        finally
+        {
+            await CleanupAttachmentsAsync(docAttachmentId);
+        }
+    }
+
+    [EnvFact("RUN_SQL_TESTS")]
+    public async Task DocumentDelivery_StorageLengthMismatch_DisposesStreamReturns502WithoutSuccessHeaders_REV_3C_02()
+    {
+        var conn = GetSqlConnectionString();
+        await using var seedDb = CreateDbContext();
+        await seedDb.Database.MigrateAsync();
+
+        var registry = new ResourceRegistryService(seedDb, TimeProvider.System);
+        var docAttachmentId = await SeedReadyDocumentAsync(registry, "LAB00001", "mismatch.pdf", 4096);
+
+        var spyStreams = new List<SpyDisposableStream>();
+        var mockStorage = Substitute.For<IObjectStorageAdapter>();
+        mockStorage.OpenReadAsync(Arg.Any<string>(), Arg.Any<ObjectByteRange?>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                var range = callInfo.ArgAt<ObjectByteRange?>(1);
+                var wrongBytes = range is null ? new byte[1234] : new byte[512];
+                var stream = new SpyDisposableStream(wrongBytes);
+                spyStreams.Add(stream);
+                return Task.FromResult<ObjectReadResult?>(
+                    new ObjectReadResult(stream, wrongBytes.Length, "application/pdf", "\"etag-wrong\"", range is null ? 200 : 206));
+            });
+
+        await using var factory = CreateFactory(conn, mockStorage);
+        try
+        {
+            using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(TestAuthHandler.SchemeName, "member@demo.local");
+
+            // 1. Full GET mismatch
+            using (var fullResp = await client.GetAsync($"/resourcelab/documents/{docAttachmentId}/content"))
+            {
+                Assert.Equal(HttpStatusCode.BadGateway, fullResp.StatusCode);
+                Assert.Null(fullResp.Headers.ETag);
+                Assert.Null(fullResp.Headers.CacheControl);
+                Assert.Empty(fullResp.Headers.AcceptRanges);
+                Assert.Null(fullResp.Content.Headers.ContentDisposition);
+                Assert.Null(fullResp.Content.Headers.ContentRange);
+            }
+
+            // 2. Partial GET mismatch
+            using (var rangeReq = new HttpRequestMessage(HttpMethod.Get, $"/resourcelab/documents/{docAttachmentId}/content"))
+            {
+                rangeReq.Headers.Range = new RangeHeaderValue(0, 1023);
+                using var rangeResp = await client.SendAsync(rangeReq);
+                Assert.Equal(HttpStatusCode.BadGateway, rangeResp.StatusCode);
+                Assert.Null(rangeResp.Headers.ETag);
+                Assert.Null(rangeResp.Headers.CacheControl);
+                Assert.Empty(rangeResp.Headers.AcceptRanges);
+                Assert.Null(rangeResp.Content.Headers.ContentDisposition);
+                Assert.Null(rangeResp.Content.Headers.ContentRange);
+            }
+
+            Assert.Equal(2, spyStreams.Count);
+            Assert.All(spyStreams, s => Assert.True(s.WasDisposed));
         }
         finally
         {

@@ -1,4 +1,5 @@
 using CrmCommunity.Web.Data.Entities;
+using CrmCommunity.Web.Data.ResourceLab;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
@@ -12,10 +13,12 @@ public static class DevDataSeeder
     {
         using var scope = services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var resourceLabDb = scope.ServiceProvider.GetRequiredService<ResourceLabDbContext>();
         var userManager = scope.ServiceProvider.GetRequiredService<UserManager<CommunityUser>>();
         var timeProvider = scope.ServiceProvider.GetRequiredService<TimeProvider>();
 
         await db.Database.MigrateAsync(ct);
+        await resourceLabDb.Database.MigrateAsync(ct);
 
         if (await db.Users.AnyAsync(ct))
         {

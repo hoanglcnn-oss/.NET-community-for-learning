@@ -57,14 +57,9 @@ var connectionString = builder.Configuration.GetConnectionString("DefaultConnect
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlServer(connectionString));
 
-var resourceLabConnection = builder.Configuration.GetConnectionString("ResourceLabConnection");
-if (string.IsNullOrWhiteSpace(resourceLabConnection))
-{
-    resourceLabConnection = connectionString;
-}
-
 builder.Services.AddDbContext<ResourceLabDbContext>(options =>
-    options.UseSqlServer(resourceLabConnection));
+    options.UseSqlServer(connectionString, sql =>
+        sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema)));
 builder.Services.AddScoped<ResourceRegistryService>();
 builder.Services.AddScoped<ImageUploadPipelineService>();
 builder.Services.AddScoped<DocumentUploadPipelineService>();

@@ -1,8 +1,8 @@
 # ResourceLab PoC Progress
 
-- **Current Slice:** `03 – Document` (**3A–3D Technical Implementation COMPLETED — Pending Slice 03 Decision Gate**)
-- **Current Step:** `Step 3D Benchmark, Integrity & Decision Evidence (baseline 3cc72cc)`
-- **Next Step:** `Human Visual Review (compare.html) + Slice 03 Decision Gate (chốt default profile & đóng Slice 03)`
+- **Current Slice:** `03 – Document` (**CLOSED — Accepted for PoC**)
+- **Current Step:** `Slice 03 Closure (Default Profile = Lossless doc-pdf-lossless-v1)`
+- **Next Step:** `Chờ điều phối Slice 04 (Video) hoặc Demo Preparation`
 - **Baseline:** `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md`
 
 ## Completed
@@ -25,10 +25,10 @@
 
 ## Accepted for PoC (Local Decisions)
 - `BasePrefix = poc_lab/` được chốt làm prefix cô lập cho PoC trên bucket `dofa`; thời hạn demo để mở (chưa đặt lịch).
-- `DG-01A..F`, `DG-02`, `DG-03` đã tích hợp hoàn chỉnh; **Default PoC Profile = `Adaptive` (`image-adaptive-v1`, v1)**, giữ nguyên `Fixed` (`image-webp-v1`) để tương thích, đối chiếu và rollback.
+- `DG-01A..F`, `DG-02`, `DG-03` đã tích hợp hoàn chỉnh; **Default PoC Profile (Slice 02) = `Adaptive` (`image-adaptive-v1`, v1)**, giữ nguyên `Fixed` (`image-webp-v1`) để tương thích, đối chiếu và rollback.
+- **Slice 03 – Document (CLOSED — Accepted for PoC):** **Default PoC Profile = `Lossless` (`doc-pdf-lossless-v1`)**, Alternative = `Preserve` (`doc-pdf-preserve-v1`), Opt-in Experimental = `Balanced` (`doc-pdf-balanced-v1`, visually acceptable trên visual spot-check nhưng ghi nhận text extraction diffs và Ghostscript AGPLv3/Commercial licensing). Human Visual Review: `PASS` (subjective visual spot-check trên các trang đại diện trong `compare.html`).
 
 ## Pending / Deferred (Post-Technical Closure)
 - **Contextual Human Review:** `DEFERRED TO DEMO` (đánh giá theo ngữ cảnh Thumbnail / Feed / Full View trên 3 case đại diện `IMG-01`, `IMG-05`, `IMG-06`).
 - **Business Quality Acceptance:** `PENDING` | **Production Readiness:** `NOT ASSESSED`.
-- **Slice 03 Decision Gate:** `PENDING` (chờ Human Visual Review trên `benchmark-output/3d/visual/compare.html` và chốt Default PoC Profile — đề xuất giữ `Lossless` `doc-pdf-lossless-v1`, cân nhắc Ghostscript AGPL/commercial license nếu dùng `Balanced`).
 - **Future Optimization (không phải blocker):** Benefit-driven Variant Generation, Direct Preserve zero-encoding (Slice 02); tái sử dụng `PdfStructuralInspection` giữa pre-reserve inspect và `ProcessAsync` (Slice 03).

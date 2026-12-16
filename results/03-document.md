@@ -3,7 +3,7 @@
 - **Date:** 2026-12-16
 - **Baseline Commit:** `3cc72cc` (Step 3C Review Gate Closure, pushed to `origin/master`)
 - **Tooling:** `tools/ResourceLab.DocumentBenchmark` + `tools/ResourceLab.DocumentBenchmark/scripts/document_integrity.py`
-- **Status:** **PENDING SLICE 03 DECISION GATE** (Human Visual Review: `PENDING`)
+- **Status:** **ACCEPTED FOR POC — SLICE 03 CLOSED** (Human Visual Review: `PASS — Visual Spot-Check on Representative Pages`)
 
 ---
 
@@ -135,7 +135,7 @@
 | `ex-01.pdf` | Lossless & Balanced | **Yes** | Yes | `1.0` (2,048 ch) | 0→0 | 0→0 | 17→17 | p1: `99.99 / 1.0` |
 
 - **Lưu ý `doc04.pdf` (Balanced):** Ghostscript re-downsample ảnh nhúng xuống 150 DPI làm PSNR giảm xuống `22.31–26.39 dB` (SSIM bổ trợ `0.9595–0.9761`) và làm `text_chars` thay đổi nhẹ (`16,564 -> 16,561`, `0.9998`).
-- **Human Visual Review:** **`PENDING HUMAN REVIEW`** — Before-after 150 DPI PNGs (gồm 4 trang đại diện `doc02.pdf`) và trang so sánh đã xuất tại `benchmark-output/3d/visual/compare.html`.
+- **Human Visual Review:** **`PASS` (Visual Spot-Check on Representative Pages)** — Project owner đã kiểm tra before-after 150 DPI PNGs trong `benchmark-output/3d/visual/compare.html` (gồm các trang đại diện của `doc02.pdf` và `doc04.pdf`) và không nhận thấy hiện tượng mờ chữ hoặc khác biệt hình ảnh đáng kể giữa `Balanced` và source. *(Lưu ý: Đây là đánh giá chủ quan — subjective visual assessment — ở điều kiện render 150 DPI hiện tại, không phải chứng minh pixel equivalence hay integrity tuyệt đối.)*
 
 ---
 
@@ -150,9 +150,8 @@
 | License | Không phụ thuộc optimizer | `qpdf` (**Apache-2.0**) | **Ghostscript (AGPLv3 / Artifex Commercial License)** |
 
 - **Ghostscript Licensing Note:** Nếu tích hợp `Balanced` vào dịch vụ SaaS/mạng nội bộ phân phối rộng hoặc production, cần đánh giá nghĩa vụ copyleft của **AGPLv3** hoặc mua **Artifex Commercial License**; `qpdf` (Apache-2.0) không có ràng buộc này.
-- **Proposed Default Profile cho PoC:** Giữ **`Lossless` (`doc-pdf-lossless-v1`)** làm default cho PoC (an toàn tuyệt đối về nội dung/text/links/licensing, có lợi ích rõ trên Ordinary PDF, tự động `MandatoryPreserve` cho Signed/Form), giữ `Balanced` ở trạng thái opt-in experimental chờ Human Visual Review trên `doc02.pdf` & `doc04.pdf` + đánh giá license.
-
-### Decision Gate (Chờ Project Owner duyệt)
-1. Xác nhận **Human Visual Review** trên `benchmark-output/3d/visual/compare.html` (đặc biệt `doc02.pdf` và `doc04.pdf`).
-2. Chốt **Default PoC Profile** cho Slice 03 (`Lossless` đề xuất, `Preserve`, hoặc `Balanced`).
-3. Phê duyệt đóng **Slice 03 – Document**.
+- **Confirmed Closure Decisions (Accepted for PoC):**
+  - **Default PoC Profile:** Giữ **`Lossless` (`doc-pdf-lossless-v1`)** — giữ nguyên text, links, outlines và render trong phạm vi dataset đã kiểm chứng, có lợi ích rõ trên Ordinary PDF, tự động `MandatoryPreserve` cho Signed/Form, và sử dụng `qpdf` (Apache-2.0).
+  - **Alternative Profile:** Giữ **`Preserve` (`doc-pdf-preserve-v1`)** làm profile thay thế khi cần giữ nguyên bytes nguồn.
+  - **Opt-in Experimental Profile:** Giữ **`Balanced` (`doc-pdf-balanced-v1`)** ở trạng thái opt-in experimental — cho kết quả storage saving tích cực và visually acceptable trong visual spot-check trên dataset hiện tại, nhưng vẫn ghi nhận sự khác biệt nhỏ khi trích xuất text (`doc04.pdf`: `16,564 -> 16,561` ký tự) và ràng buộc license Ghostscript (**AGPLv3 / Artifex Commercial License**).
+  - **Slice 03 Final Status:** **CLOSED — `ACCEPTED FOR POC`** (Production Readiness: `NOT ASSESSED`).

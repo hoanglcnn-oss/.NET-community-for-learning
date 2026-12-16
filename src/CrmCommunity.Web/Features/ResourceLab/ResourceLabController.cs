@@ -1,9 +1,12 @@
+using System.Text;
 using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Delivery;
 using CrmCommunity.Web.Services.Processing;
+using CrmCommunity.Web.Services.Storage;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
+using Microsoft.Net.Http.Headers;
 
 namespace CrmCommunity.Web.Features.ResourceLab;
 
@@ -12,14 +15,17 @@ public sealed class ResourceLabController(
     ImageUploadPipelineService uploadPipeline,
     DocumentUploadPipelineService documentUploadPipeline,
     ImageDeliveryService deliveryService,
+    DocumentDeliveryService documentDeliveryService,
     IResourceAccessPolicy accessPolicy,
-    IOptions<ObjectStorageOptions> storageOptions) : Controller
+    IOptions<ObjectStorageOptions> storageOptions,
+    ILogger<ResourceLabController> logger) : Controller
 {
     [HttpGet("/ResourceLab")]
     public async Task<IActionResult> Index(CancellationToken ct)
     {
         ViewData["AllowedUnits"] = accessPolicy.GetAllowedUnits(User);
         var attachments = await deliveryService.ListAccessibleAttachmentsAsync(User, ct);
+        ViewData["Documents"] = await documentDeliveryService.ListAccessibleDocumentsAsync(User, ct);
         return View(attachments);
     }
 
@@ -186,5 +192,163 @@ public sealed class ResourceLabController(
             : opened.Value.ContentType;
 
         return File(opened.Value.Content, contentType);
+    }
+
+    [HttpGet("/resourcelab/documents/{attachmentId:guid}/meta")]
+    public async Task<IActionResult> GetDocumentMetadata(Guid attachmentId, CancellationToken ct)
+    {
+        var result = await documentDeliveryService.GetDocumentMetadataAsync(attachmentId, User, ct);
+        return result.Status switch
+        {
+            DeliveryStatus.Ok => Ok(result.Value),
+            DeliveryStatus.Forbidden => StatusCode(StatusCodes.Status403Forbidden),
+            _ => NotFound()
+        };
+    }
+
+    [HttpGet("/resourcelab/documents/{attachmentId:guid}/content")]
+    [HttpHead("/resourcelab/documents/{attachmentId:guid}/content")]
+    public async Task<IActionResult> GetDocumentContent(
+        Guid attachmentId,
+        [FromQuery] string? disposition = null,
+        [FromQuery] string? mode = null,
+        CancellationToken ct = default)
+    {
+        var isHead = HttpMethods.IsHead(Request.Method);
+
+        if (!isHead && string.Equals(mode, "presigned", StringComparison.OrdinalIgnoreCase))
+        {
+            var ttlSeconds = storageOptions.Value.DefaultPresignedExpirySeconds;
+            var presigned = await documentDeliveryService.GetPresignedReadUrlAsync(
+                attachmentId,
+                User,
+                TimeSpan.FromSeconds(ttlSeconds),
+                ct);
+
+            Response.Headers.CacheControl = "no-store";
+            return presigned.Status switch
+            {
+                DeliveryStatus.Ok => Ok(new { url = presigned.Value, expiresInSeconds = ttlSeconds }),
+                DeliveryStatus.Forbidden => StatusCode(StatusCodes.Status403Forbidden),
+                _ => NotFound()
+            };
+        }
+
+        var resolved = await documentDeliveryService.ResolveAuthorizedDocumentAsync(attachmentId, User, ct);
+        if (resolved.Status == DeliveryStatus.Forbidden)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (resolved.Status != DeliveryStatus.Ok || resolved.Value is null)
+        {
+            return NotFound();
+        }
+
+        var doc = resolved.Value;
+        var totalLength = doc.Meta.CanonicalSizeBytes;
+        var isAttachment = string.Equals(disposition, "attachment", StringComparison.OrdinalIgnoreCase);
+
+        Response.Headers.XContentTypeOptions = "nosniff";
+        Response.Headers.AcceptRanges = "bytes";
+        Response.Headers.ContentDisposition = BuildSafeContentDisposition(doc.Meta.FileName, isAttachment);
+        Response.Headers.CacheControl = "private, max-age=300";
+        if (!string.IsNullOrWhiteSpace(doc.Meta.ETag))
+        {
+            Response.Headers.ETag = doc.Meta.ETag;
+        }
+
+        if (isHead)
+        {
+            Response.ContentType = "application/pdf";
+            Response.ContentLength = totalLength;
+            return new EmptyResult();
+        }
+
+        var parsedRange = HttpByteRangeParser.Parse(
+            Request.Headers.Range.ToString(),
+            Request.Headers.IfRange.ToString(),
+            totalLength);
+
+        if (parsedRange.Kind == ByteRangeResolution.Unsatisfiable)
+        {
+            Response.Headers.ContentRange = $"bytes */{totalLength}";
+            return StatusCode(StatusCodes.Status416RangeNotSatisfiable);
+        }
+
+        var s3Range = parsedRange.Kind == ByteRangeResolution.Partial
+            ? new ObjectByteRange(parsedRange.Start, parsedRange.End)
+            : null;
+
+        ObjectReadResult? opened;
+        try
+        {
+            opened = await documentDeliveryService.OpenContentAsync(doc, s3Range, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to read document content for attachment {AttachmentId} ({ObjectKey}).", attachmentId, doc.ObjectKey);
+            return StatusCode(StatusCodes.Status502BadGateway, new { error = "Failed to read document content from storage." });
+        }
+
+        if (opened is null)
+        {
+            return NotFound();
+        }
+
+        HttpContext.Response.RegisterForDisposeAsync(opened);
+        if (!string.IsNullOrWhiteSpace(opened.ETag))
+        {
+            Response.Headers.ETag = opened.ETag;
+        }
+
+        if (parsedRange.Kind == ByteRangeResolution.Partial)
+        {
+            Response.StatusCode = StatusCodes.Status206PartialContent;
+            Response.Headers.ContentRange = $"bytes {parsedRange.Start}-{parsedRange.End}/{totalLength}";
+            Response.ContentLength = parsedRange.ContentLength;
+        }
+        else
+        {
+            Response.ContentLength = opened.ContentLength > 0 ? opened.ContentLength : totalLength;
+        }
+
+        return File(opened.Content, "application/pdf", enableRangeProcessing: false);
+    }
+
+    private static string BuildSafeContentDisposition(string? rawFileName, bool isAttachment)
+    {
+        var baseName = Path.GetFileName(rawFileName ?? string.Empty);
+        var cleaned = new StringBuilder(baseName.Length);
+        foreach (var ch in baseName)
+        {
+            if (!char.IsControl(ch) && ch is not ('/' or '\\' or '"' or ';'))
+            {
+                cleaned.Append(ch);
+            }
+        }
+
+        var safeName = cleaned.ToString().Trim();
+        if (string.IsNullOrWhiteSpace(safeName))
+        {
+            safeName = "document.pdf";
+        }
+
+        var asciiBuilder = new StringBuilder(safeName.Length);
+        foreach (var ch in safeName)
+        {
+            asciiBuilder.Append(ch is >= ' ' and <= '~' ? ch : '_');
+        }
+
+        var header = new ContentDispositionHeaderValue(isAttachment ? "attachment" : "inline")
+        {
+            FileName = asciiBuilder.ToString(),
+            FileNameStar = safeName
+        };
+        return header.ToString();
     }
 }

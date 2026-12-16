@@ -4,11 +4,12 @@
 @{
     ViewData["Title"] = "ResourceLab PoC";
     var allowedUnits = ViewData["AllowedUnits"] as IReadOnlyList<string> ?? [];
+    var documents = ViewData["Documents"] as IReadOnlyList<DocumentMetaDto> ?? [];
 }
 
 <div class="d-flex justify-content-between align-items-center mb-3">
     <div>
-        <h2 class="mb-1">ResourceLab PoC — Slice 02 (Image)</h2>
+        <h2 class="mb-1">ResourceLab PoC — Slice 02 &amp; 03</h2>
         <div class="text-muted small">
             Allowed units for <strong>@User.Identity?.Name</strong>:
             @(allowedUnits.Count > 0 ? string.Join(", ", allowedUnits) : "none")
@@ -25,6 +26,11 @@
     <li class="nav-item" role="presentation">
         <button class="nav-link" id="delivery-tab" data-bs-toggle="tab" data-bs-target="#delivery-pane" type="button" role="tab">
             Delivery (@Model.Count)
+        </button>
+    </li>
+    <li class="nav-item" role="presentation">
+        <button class="nav-link" id="documents-tab" data-bs-toggle="tab" data-bs-target="#documents-pane" type="button" role="tab">
+            Documents (@documents.Count)
         </button>
     </li>
 </ul>
@@ -131,6 +137,81 @@
             </div>
         }
     </div>
+
+    <div class="tab-pane fade" id="documents-pane" role="tabpanel">
+        <div class="card mb-3">
+            <div class="card-body">
+                <h6 class="card-title mb-3">Upload PDF Document (Max 50 MiB payload / 51 MiB HTTP)</h6>
+                <form id="documentUploadForm" class="row g-3">
+                    <div class="col-md-2">
+                        <label class="form-label" for="docOwnerScope">OwnerScope / Unit</label>
+                        <select class="form-select" id="docOwnerScope" name="ownerScope">
+                            <option value="LAB00001">LAB00001 (Owner/Member only)</option>
+                            <option value="LAB00002">LAB00002 (Shared Lab)</option>
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label" for="docContextId">ContextId</label>
+                        <input class="form-control" id="docContextId" name="contextId" value="doc-poc-01" />
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label" for="docProfileId">Processing Profile</label>
+                        <select class="form-select" id="docProfileId" name="profileId">
+                            <option value="doc-pdf-lossless-v1" selected>Lossless (Default - qpdf)</option>
+                            <option value="doc-pdf-preserve-v1">Preserve</option>
+                            <option value="doc-pdf-balanced-v1">Balanced (Experimental - Ghostscript)</option>
+                        </select>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label" for="docFileInput">PDF File</label>
+                        <input class="form-control" type="file" id="docFileInput" name="file" accept="application/pdf,.pdf" required />
+                    </div>
+                    <div class="col-md-2 d-flex align-items-end">
+                        <button class="btn btn-primary w-100" type="submit">Upload PDF</button>
+                    </div>
+                </form>
+                <pre id="docUploadResult" class="mt-3 p-3 bg-light border rounded small mb-0 d-none"></pre>
+            </div>
+        </div>
+
+        @if (documents.Count == 0)
+        {
+            <div class="alert alert-secondary">Chưa có tài liệu PDF Ready nào trong phạm vi quyền của tài khoản hiện tại.</div>
+        }
+        else
+        {
+            <div class="row g-3">
+                @foreach (var doc in documents)
+                {
+                    var previewUrl = $"/resourcelab/documents/{doc.AttachmentId}/content";
+                    var downloadUrl = $"/resourcelab/documents/{doc.AttachmentId}/content?disposition=attachment";
+                    var metaUrl = $"/resourcelab/documents/{doc.AttachmentId}/meta";
+                    <div class="col-md-6 col-lg-4" data-doc-attachment-id="@doc.AttachmentId">
+                        <div class="card h-100">
+                            <div class="card-body">
+                                <h6 class="card-title text-truncate" title="@doc.FileName">@doc.FileName</h6>
+                                <div class="small text-muted mb-2">
+                                    Unit: <code>@doc.ContextUnit</code> | Profile: <code>@doc.ProfileId</code><br />
+                                    Canonical: <code>@doc.CanonicalSizeBytes B</code> (Source: <code>@doc.SourceSizeBytes B</code>)
+                                </div>
+                                <div class="d-flex gap-2 flex-wrap">
+                                    <a class="btn btn-sm btn-outline-primary" href="@previewUrl" target="_blank" rel="noopener">Preview</a>
+                                    <a class="btn btn-sm btn-outline-success" href="@downloadUrl">Download</a>
+                                    <a class="btn btn-sm btn-outline-dark" href="@metaUrl" target="_blank" rel="noopener">Meta</a>
+                                    <button type="button"
+                                            class="btn btn-sm btn-outline-secondary"
+                                            onclick="testDocPresigned('@doc.AttachmentId')">
+                                        Test Presigned (PoC)
+                                    </button>
+                                </div>
+                                <div class="small text-muted mt-2" id="doc-presign-@doc.AttachmentId"></div>
+                            </div>
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+    </div>
 </div>
 
 @section Scripts {
@@ -157,6 +238,34 @@
         const data = await metaResp.json();
         const objResp = await fetch(data.url);
         // VNPT S3 returns 403 or 500 for expired/invalid presigned URLs (1A-W4 quirk)
+        if (objResp.status === 403 || objResp.status === 500) {
+            statusEl.textContent = `Presigned rejected/expired (HTTP ${objResp.status})`;
+            return;
+        }
+        statusEl.textContent = `Presigned OK (HTTP ${objResp.status}, TTL ${data.expiresInSeconds}s)`;
+    }
+
+    document.getElementById('documentUploadForm')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const out = document.getElementById('docUploadResult');
+        out.classList.remove('d-none');
+        out.textContent = 'Uploading PDF...';
+        const formData = new FormData(e.target);
+        const resp = await fetch('/resourcelab/documents/upload', { method: 'POST', body: formData });
+        const text = await resp.text();
+        out.textContent = `HTTP ${resp.status}\n` + text;
+    });
+
+    async function testDocPresigned(attachmentId) {
+        const statusEl = document.getElementById(`doc-presign-${attachmentId}`);
+        statusEl.textContent = 'Requesting presigned URL...';
+        const metaResp = await fetch(`/resourcelab/documents/${attachmentId}/content?mode=presigned`);
+        if (!metaResp.ok) {
+            statusEl.textContent = `Presign rejected: HTTP ${metaResp.status}`;
+            return;
+        }
+        const data = await metaResp.json();
+        const objResp = await fetch(data.url);
         if (objResp.status === 403 || objResp.status === 500) {
             statusEl.textContent = `Presigned rejected/expired (HTTP ${objResp.status})`;
             return;

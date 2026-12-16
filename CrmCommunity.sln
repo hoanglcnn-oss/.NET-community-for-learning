@@ -17,6 +17,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ResourceLab.StorageSmoke", 
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ResourceLab.ImageBenchmark", "tools\ResourceLab.ImageBenchmark\ResourceLab.ImageBenchmark.csproj", "{676BE21E-3564-429F-874F-AE20EF6371D8}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ResourceLab.DocumentBenchmark", "tools\ResourceLab.DocumentBenchmark\ResourceLab.DocumentBenchmark.csproj", "{122F9D7B-4508-49B1-BD4F-BEBB9BA424B5}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -75,6 +77,18 @@ Global
 		{676BE21E-3564-429F-874F-AE20EF6371D8}.Release|x64.Build.0 = Release|Any CPU
 		{676BE21E-3564-429F-874F-AE20EF6371D8}.Release|x86.ActiveCfg = Release|Any CPU
 		{676BE21E-3564-429F-874F-AE20EF6371D8}.Release|x86.Build.0 = Release|Any CPU
+		{122F9D7B-4508-49B1-BD4F-BEBB9BA424B5}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{122F9D7B-4508-49B1-BD4F-BEBB9BA424B5}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{122F9D7B-4508-49B1-BD4F-BEBB9BA424B5}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{122F9D7B-4508-49B1-BD4F-BEBB9BA424B5}.Debug|x64.Build.0 = Debug|Any CPU
+		{122F9D7B-4508-49B1-BD4F-BEBB9BA424B5}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{122F9D7B-4508-49B1-BD4F-BEBB9BA424B5}.Debug|x86.Build.0 = Debug|Any CPU
+		{122F9D7B-4508-49B1-BD4F-BEBB9BA424B5}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{122F9D7B-4508-49B1-BD4F-BEBB9BA424B5}.Release|Any CPU.Build.0 = Release|Any CPU
+		{122F9D7B-4508-49B1-BD4F-BEBB9BA424B5}.Release|x64.ActiveCfg = Release|Any CPU
+		{122F9D7B-4508-49B1-BD4F-BEBB9BA424B5}.Release|x64.Build.0 = Release|Any CPU
+		{122F9D7B-4508-49B1-BD4F-BEBB9BA424B5}.Release|x86.ActiveCfg = Release|Any CPU
+		{122F9D7B-4508-49B1-BD4F-BEBB9BA424B5}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -84,5 +98,6 @@ Global
 		{E3107A72-2E71-491E-BE3C-DF1ECF75523F} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{4A602974-0210-48C9-9779-33AD809E28D4} = {07C2787E-EAC7-C090-1BA3-A61EC2A24D84}
 		{676BE21E-3564-429F-874F-AE20EF6371D8} = {07C2787E-EAC7-C090-1BA3-A61EC2A24D84}
+		{122F9D7B-4508-49B1-BD4F-BEBB9BA424B5} = {07C2787E-EAC7-C090-1BA3-A61EC2A24D84}
 	EndGlobalSection
 EndGlobal

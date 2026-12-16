@@ -1,8 +1,8 @@
 # ResourceLab PoC Progress
 
-- **Current Slice:** `02 – Image` (**Technical Implementation COMPLETED — Accepted for PoC**)
-- **Current Step:** `Slice 02 Technical Closure (Default Profile = Adaptive image-adaptive-v1)`
-- **Next Step:** `Chờ điều phối Demo Preparation (Contextual Human Review) hoặc Slice 03`
+- **Current Slice:** `03 – Document` (**3A–3D Technical Implementation COMPLETED — Pending Slice 03 Decision Gate**)
+- **Current Step:** `Step 3D Benchmark, Integrity & Decision Evidence (baseline 3cc72cc)`
+- **Next Step:** `Human Visual Review (compare.html) + Slice 03 Decision Gate (chốt default profile & đóng Slice 03)`
 - **Baseline:** `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md`
 
 ## Completed
@@ -18,6 +18,10 @@
 - `2E Benchmark & Quality Evidence`: Hoàn thành benchmark định lượng `2E-B1`, `2E-B2` trên dataset `test-assets/slice02/` và VNPT S3/SQL/ClamAV thật (`results/02-image.md`, commit `82c0ebd`).
 - `2F Evidence-Driven Revision`: Hoàn thành `2F-A` TopLeft fast-path (`b3048ac`), `2F-B` adaptive local experiment (`581ca38`), `2F-C` Feed/Full delivery separation (`9dafdf6`, verified Playwright `390×844` & `1440×900` @ `DPR=1,2`), và `2F-D` comparative + objective quality (`results/02-image-revision.md`, `6d305dc`).
 - `2G Adaptive Pipeline Integration & Final Validation`: Hoàn thành `2G-A` migration `AddResourceObjectImageRoleCoverageAndDimensions` + `ImageProcessingStrategy` (`c89fadd`), `2G-B` `ConservativePreserveInspector` + Adaptive `SkiaImageProcessor` (`806bff1`), `2G-C` `ResourceRegistryService` role-coverage `MarkReadyAsync` + `ImageUploadPipelineService` (`493954c`), `2G-D` role-coverage delivery + intrinsic `srcset` (`081b3fd`), và `2G-E` full regression (`87/87 Passed`) + unified comparative + Playwright Full + cleanup (`results/02-image-integration.md`).
+- `3A PDF Structural Validation & Processor`: Hoàn thành `DocumentProcessingOptions` (`Lossless` default `50 MiB`, `500` pages, `30s/60s` timeout, `2` concurrent, `150 MiB` workspace), `IDocumentProcessor`, `PdfDocumentProcessor` (qpdf 12.4.3 + Ghostscript 10.08.1, Mandatory Preserve cho Signed/Form/EmptySig, geometry check, structural security traversal, bounded output + early-kill) (`d38f64b`, `f6bfa01`).
+- `3B Document Upload Pipeline & 51 MiB Endpoint`: Hoàn thành `DocumentUploadPipelineService`, `POST /resourcelab/documents/upload` (51 MiB HTTP limit), `REV-3B-01..05` (`MaxPages` trước dedup, cross-scope isolation, partial failure, cancellation, unsafe action/embedded file), verified real SQL/ClamAV/VNPT S3 + Kestrel (`7b275eb`, `18dbfa2`).
+- `3C Document Delivery & HTTP Range`: Hoàn thành `HttpByteRangeParser`, `DocumentDeliveryService`, `/resourcelab/documents/{id}/meta` và `GET`/`HEAD /content` (`206`/`416`/`If-Range` fallback, `nosniff`, sanitized `Content-Disposition`, canonical SHA-256 ETag, storage length guard, tab Documents trên `/ResourceLab`), verified real VNPT S3 `3C-I4` (`fd59a03`, `3cc72cc`).
+- `3D Document Benchmark & Integrity Evidence`: Dựng `tools/ResourceLab.DocumentBenchmark` + `document_integrity.py`, chạy Phase A (6 files × 3 policies × 3 runs + 5 rejection fixtures), Phase B (real SQL/ClamAV/VNPT S3 + dedup + Range smoke + exact cleanup) và integrity/render comparison (`results/03-document.md`).
 
 ## Accepted for PoC (Local Decisions)
 - `BasePrefix = poc_lab/` được chốt làm prefix cô lập cho PoC trên bucket `dofa`; thời hạn demo để mở (chưa đặt lịch).
@@ -26,4 +30,5 @@
 ## Pending / Deferred (Post-Technical Closure)
 - **Contextual Human Review:** `DEFERRED TO DEMO` (đánh giá theo ngữ cảnh Thumbnail / Feed / Full View trên 3 case đại diện `IMG-01`, `IMG-05`, `IMG-06`).
 - **Business Quality Acceptance:** `PENDING` | **Production Readiness:** `NOT ASSESSED`.
-- **Future Optimization (không phải blocker):** Benefit-driven Variant Generation, Direct Preserve zero-encoding.
+- **Slice 03 Decision Gate:** `PENDING` (chờ Human Visual Review trên `benchmark-output/3d/visual/compare.html` và chốt Default PoC Profile — đề xuất giữ `Lossless` `doc-pdf-lossless-v1`, cân nhắc Ghostscript AGPL/commercial license nếu dùng `Balanced`).
+- **Future Optimization (không phải blocker):** Benefit-driven Variant Generation, Direct Preserve zero-encoding (Slice 02); tái sử dụng `PdfStructuralInspection` giữa pre-reserve inspect và `ProcessAsync` (Slice 03).

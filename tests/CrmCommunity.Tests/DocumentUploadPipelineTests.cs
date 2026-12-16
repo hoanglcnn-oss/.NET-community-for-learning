@@ -704,12 +704,311 @@ public sealed class DocumentUploadPipelineTests : IDisposable
         }
     }
 
+    [EnvFact("RUN_SQL_TESTS", "RUN_PDF_TOOL_TESTS")]
+    public async Task UploadAsync_MaxPagesEnforcedBeforeDedup_RejectsReadyReuseWhenLimitLowered_REV_3B_01()
+    {
+        await using var db = CreateDbContext();
+        await db.Database.MigrateAsync();
+
+        var storedObjects = new Dictionary<string, (byte[] Bytes, string ContentType)>(StringComparer.Ordinal);
+        var putCount = 0;
+        var storage = CreateMockStorage(storedObjects, _ =>
+        {
+            Interlocked.Increment(ref putCount);
+            return Task.CompletedTask;
+        });
+
+        using var realProcessor = new PdfDocumentProcessor(
+            Microsoft.Extensions.Options.Options.Create(CreateDefaultDocOptions()));
+        var doc01Bytes = await File.ReadAllBytesAsync(Path.Combine(ResolveSlice03DatasetDir(), "doc01.pdf"));
+        var scope = "DOC-REV-01-" + Guid.NewGuid().ToString("N")[..8];
+        var freshScope = scope + "-FRESH";
+
+        try
+        {
+            var defaultPipeline = CreatePipeline(db, storage, realProcessor);
+            await using (var ms = new MemoryStream(doc01Bytes))
+            {
+                var r1 = await defaultPipeline.UploadAsync(new DocumentUploadRequest(
+                    ms, "doc01.pdf", "mxh", scope, "ctx-1", scope));
+                Assert.Equal(DocumentUploadOutcome.PublishedNew, r1.Outcome);
+                Assert.NotNull(r1.ResourceId);
+                Assert.NotNull(r1.AttachmentId);
+            }
+            Assert.Equal(1, Volatile.Read(ref putCount));
+
+            // Lower MaxPages below doc01.pdf page count (13) and re-upload identical bytes in same scope/profile
+            var tightOptions = CreateDefaultDocOptions();
+            tightOptions.MaxPages = 5;
+            using var tightProcessor = new PdfDocumentProcessor(Microsoft.Extensions.Options.Options.Create(tightOptions));
+            var tightPipeline = CreatePipeline(db, storage, tightProcessor, docOptionsOverride: tightOptions);
+
+            await using (var ms2 = new MemoryStream(doc01Bytes))
+            {
+                var r2 = await tightPipeline.UploadAsync(new DocumentUploadRequest(
+                    ms2, "doc01-reuse.pdf", "mxh", scope, "ctx-2", scope));
+                Assert.Equal(DocumentUploadOutcome.RejectedInvalidDocument, r2.Outcome);
+                Assert.Null(r2.ResourceId);
+                Assert.Null(r2.AttachmentId);
+            }
+
+            await using (var ms3 = new MemoryStream(doc01Bytes))
+            {
+                var r3 = await tightPipeline.UploadAsync(new DocumentUploadRequest(
+                    ms3, "doc01-fresh.pdf", "mxh", freshScope, "ctx-3", freshScope));
+                Assert.Equal(DocumentUploadOutcome.RejectedInvalidDocument, r3.Outcome);
+                Assert.Null(r3.ResourceId);
+                Assert.Null(r3.AttachmentId);
+            }
+
+            Assert.Equal(1, Volatile.Read(ref putCount));
+
+            await using var verifyDb = CreateDbContext();
+            Assert.Equal(1, await verifyDb.Attachments.CountAsync(a => a.ContextUnit == scope));
+            Assert.Equal(0, await verifyDb.Resources.CountAsync(r => r.OwnerScope == freshScope));
+            Assert.Equal(0, await verifyDb.Attachments.CountAsync(a => a.ContextUnit == freshScope));
+            AssertWorkspaceClean();
+        }
+        finally
+        {
+            await CleanupSqlScopeAsync(scope);
+            await CleanupSqlScopeAsync(freshScope);
+        }
+    }
+
+    [EnvFact("RUN_SQL_TESTS", "RUN_PDF_TOOL_TESTS")]
+    public async Task UploadAsync_CrossScopeIsolation_SameBytesAndProfile_CreatesSeparateResourceAndKey_REV_3B_02()
+    {
+        await using var db = CreateDbContext();
+        await db.Database.MigrateAsync();
+
+        var storedObjects = new Dictionary<string, (byte[] Bytes, string ContentType)>(StringComparer.Ordinal);
+        var putCount = 0;
+        var storage = CreateMockStorage(storedObjects, _ =>
+        {
+            Interlocked.Increment(ref putCount);
+            return Task.CompletedTask;
+        });
+
+        using var realProcessor = new PdfDocumentProcessor(
+            Microsoft.Extensions.Options.Options.Create(CreateDefaultDocOptions()));
+        var spyProcessor = new CountingDocumentProcessor(realProcessor);
+
+        var scopeA = "DOC-REV-02A-" + Guid.NewGuid().ToString("N")[..6];
+        var scopeB = "DOC-REV-02B-" + Guid.NewGuid().ToString("N")[..6];
+        var doc01Bytes = await File.ReadAllBytesAsync(Path.Combine(ResolveSlice03DatasetDir(), "doc01.pdf"));
+
+        try
+        {
+            var pipeline = CreatePipeline(db, storage, spyProcessor);
+
+            await using var msA = new MemoryStream(doc01Bytes);
+            var rA = await pipeline.UploadAsync(new DocumentUploadRequest(
+                msA, "doc01.pdf", "mxh", scopeA, "ctx-a", scopeA,
+                ProfileIdOverride: DocumentProcessingOptions.LosslessProfileId));
+
+            await using var msB = new MemoryStream(doc01Bytes);
+            var rB = await pipeline.UploadAsync(new DocumentUploadRequest(
+                msB, "doc01.pdf", "mxh", scopeB, "ctx-b", scopeB,
+                ProfileIdOverride: DocumentProcessingOptions.LosslessProfileId));
+
+            Assert.Equal(DocumentUploadOutcome.PublishedNew, rA.Outcome);
+            Assert.Equal(DocumentUploadOutcome.PublishedNew, rB.Outcome);
+            Assert.NotNull(rA.ResourceId);
+            Assert.NotNull(rB.ResourceId);
+            Assert.NotEqual(rA.ResourceId, rB.ResourceId);
+            Assert.StartsWith($"poc_lab/mxh/{scopeA}/documents/{rA.ResourceId:N}/final.pdf", rA.CanonicalObject!.ObjectKey, StringComparison.Ordinal);
+            Assert.StartsWith($"poc_lab/mxh/{scopeB}/documents/{rB.ResourceId:N}/final.pdf", rB.CanonicalObject!.ObjectKey, StringComparison.Ordinal);
+            Assert.Equal(2, spyProcessor.ProcessCount);
+            Assert.Equal(2, Volatile.Read(ref putCount));
+            AssertWorkspaceClean();
+        }
+        finally
+        {
+            await CleanupSqlScopeAsync(scopeA);
+            await CleanupSqlScopeAsync(scopeB);
+        }
+    }
+
+    [EnvFact("RUN_SQL_TESTS", "RUN_PDF_TOOL_TESTS")]
+    public async Task UploadAsync_PutSucceedsHeadFails_MarksFailedRetainsInventoryCleansWorkspace_REV_3B_03()
+    {
+        await using var db = CreateDbContext();
+        await db.Database.MigrateAsync();
+
+        var storedObjects = new Dictionary<string, (byte[] Bytes, string ContentType)>(StringComparer.Ordinal);
+        var storage = Substitute.For<IObjectStorageAdapter>();
+        storage.PutObjectAsync(Arg.Any<string>(), Arg.Any<Stream>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(async callInfo =>
+            {
+                var key = callInfo.ArgAt<string>(0);
+                var stream = callInfo.ArgAt<Stream>(1);
+                var contentType = callInfo.ArgAt<string>(2);
+                using var ms = new MemoryStream();
+                await stream.CopyToAsync(ms);
+                storedObjects[key] = (ms.ToArray(), contentType);
+                return new ObjectPutResult(key, "\"etag-mock\"");
+            });
+        storage.HeadObjectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<ObjectHeadResult?>(null));
+
+        using var realProcessor = new PdfDocumentProcessor(
+            Microsoft.Extensions.Options.Options.Create(CreateDefaultDocOptions()));
+        var scope = "DOC-REV-03-" + Guid.NewGuid().ToString("N")[..8];
+        var doc01Bytes = await File.ReadAllBytesAsync(Path.Combine(ResolveSlice03DatasetDir(), "doc01.pdf"));
+
+        try
+        {
+            var pipeline = CreatePipeline(db, storage, realProcessor);
+            await using var ms = new MemoryStream(doc01Bytes);
+            var result = await pipeline.UploadAsync(new DocumentUploadRequest(
+                ms, "doc01.pdf", "mxh", scope, "ctx-head-fail", scope));
+
+            Assert.Equal(DocumentUploadOutcome.FailedStorageOrPublish, result.Outcome);
+            Assert.NotNull(result.ResourceId);
+            Assert.Null(result.AttachmentId);
+
+            await using var verifyDb = CreateDbContext();
+            var res = await verifyDb.Resources.SingleAsync(r => r.Id == result.ResourceId);
+            Assert.Equal(ResourceStatus.Failed, res.Status);
+            Assert.Equal(0, await verifyDb.Attachments.CountAsync(a => a.ResourceId == result.ResourceId));
+
+            var dbObj = await verifyDb.ResourceObjects.SingleAsync(o => o.ResourceId == result.ResourceId);
+            Assert.Equal(ResourceObjectStatus.Stored, dbObj.Status);
+            Assert.True(storedObjects.TryGetValue(dbObj.ObjectKey, out var storedItem));
+            Assert.Equal(dbObj.SizeBytes, storedItem.Bytes.LongLength);
+
+            AssertWorkspaceClean();
+        }
+        finally
+        {
+            await CleanupSqlScopeAsync(scope);
+        }
+    }
+
+    [EnvFact("RUN_SQL_TESTS", "RUN_PDF_TOOL_TESTS")]
+    public async Task UploadAsync_CancellationAfterReserve_MarksFailedNoAttachmentRetainsInventoryCleansWorkspace_REV_3B_04()
+    {
+        await using var db = CreateDbContext();
+        await db.Database.MigrateAsync();
+
+        using var cts = new CancellationTokenSource();
+        var storedObjects = new Dictionary<string, (byte[] Bytes, string ContentType)>(StringComparer.Ordinal);
+        var storage = Substitute.For<IObjectStorageAdapter>();
+        storage.PutObjectAsync(Arg.Any<string>(), Arg.Any<Stream>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(async callInfo =>
+            {
+                var key = callInfo.ArgAt<string>(0);
+                var stream = callInfo.ArgAt<Stream>(1);
+                var contentType = callInfo.ArgAt<string>(2);
+                var ct = callInfo.ArgAt<CancellationToken>(3);
+
+                using var ms = new MemoryStream();
+                await stream.CopyToAsync(ms, CancellationToken.None);
+                storedObjects[key] = (ms.ToArray(), contentType);
+
+                cts.Cancel();
+                ct.ThrowIfCancellationRequested();
+                return new ObjectPutResult(key, "\"etag-mock\"");
+            });
+
+        using var realProcessor = new PdfDocumentProcessor(
+            Microsoft.Extensions.Options.Options.Create(CreateDefaultDocOptions()));
+        var scope = "DOC-REV-04-" + Guid.NewGuid().ToString("N")[..8];
+        var doc01Bytes = await File.ReadAllBytesAsync(Path.Combine(ResolveSlice03DatasetDir(), "doc01.pdf"));
+
+        try
+        {
+            var pipeline = CreatePipeline(db, storage, realProcessor);
+            await using var ms = new MemoryStream(doc01Bytes);
+            var result = await pipeline.UploadAsync(new DocumentUploadRequest(
+                ms, "doc01.pdf", "mxh", scope, "ctx-cancel", scope), cts.Token);
+
+            Assert.Equal(DocumentUploadOutcome.FailedStorageOrPublish, result.Outcome);
+            Assert.NotNull(result.ResourceId);
+            Assert.Null(result.AttachmentId);
+
+            await using var verifyDb = CreateDbContext();
+            var res = await verifyDb.Resources.SingleAsync(r => r.Id == result.ResourceId);
+            Assert.Equal(ResourceStatus.Failed, res.Status);
+            Assert.Equal(0, await verifyDb.Attachments.CountAsync(a => a.ResourceId == result.ResourceId));
+
+            var dbObj = await verifyDb.ResourceObjects.SingleAsync(o => o.ResourceId == result.ResourceId);
+            Assert.Equal(ResourceObjectStatus.Expected, dbObj.Status);
+            Assert.True(storedObjects.ContainsKey(dbObj.ObjectKey));
+
+            AssertWorkspaceClean();
+        }
+        finally
+        {
+            await CleanupSqlScopeAsync(scope);
+        }
+    }
+
+    [EnvFact("RUN_SQL_TESTS", "RUN_PDF_TOOL_TESTS")]
+    public async Task UploadAsync_UnsafeActionAndEmbeddedFile_RejectedBeforeReservationZeroPut_REV_3B_05()
+    {
+        await using var db = CreateDbContext();
+        await db.Database.MigrateAsync();
+
+        var storedObjects = new Dictionary<string, (byte[] Bytes, string ContentType)>(StringComparer.Ordinal);
+        var putCount = 0;
+        var storage = CreateMockStorage(storedObjects, _ =>
+        {
+            Interlocked.Increment(ref putCount);
+            return Task.CompletedTask;
+        });
+
+        using var realProcessor = new PdfDocumentProcessor(
+            Microsoft.Extensions.Options.Options.Create(CreateDefaultDocOptions()));
+        var scope = "DOC-REV-05-" + Guid.NewGuid().ToString("N")[..8];
+
+        var unsafeActionPath = Path.Combine(_workspaceRoot, "unsafe-action.pdf");
+        var embeddedFilePath = Path.Combine(_workspaceRoot, "embedded-file.pdf");
+        PdfDocumentProcessorTests.WriteMinimalPdf(
+            unsafeActionPath,
+            extraCatalogEntries: "/OpenAction << /Type /Action /S /GoTo /D [3 0 R /Fit] /Next << /Type /Action /S /Launch /F (calc.exe) >> >>");
+        PdfDocumentProcessorTests.WriteMinimalPdfWithEmbeddedStream(embeddedFilePath);
+
+        try
+        {
+            var pipeline = CreatePipeline(db, storage, realProcessor);
+
+            foreach (var (path, fileName) in new[]
+            {
+                (unsafeActionPath, "unsafe-action.pdf"),
+                (embeddedFilePath, "embedded-file.pdf")
+            })
+            {
+                var bytes = await File.ReadAllBytesAsync(path);
+                await using var ms = new MemoryStream(bytes);
+                var result = await pipeline.UploadAsync(new DocumentUploadRequest(
+                    ms, fileName, "mxh", scope, "ctx-sec", scope));
+
+                Assert.Equal(DocumentUploadOutcome.RejectedInvalidDocument, result.Outcome);
+                Assert.Null(result.ResourceId);
+                Assert.Null(result.AttachmentId);
+            }
+
+            await using var verifyDb = CreateDbContext();
+            Assert.Equal(0, await verifyDb.Resources.CountAsync(r => r.OwnerScope == scope));
+            Assert.Equal(0, await verifyDb.Attachments.CountAsync(a => a.ContextUnit == scope));
+            Assert.Equal(0, Volatile.Read(ref putCount));
+            AssertWorkspaceClean();
+        }
+        finally
+        {
+            await CleanupSqlScopeAsync(scope);
+        }
+    }
+
     private DocumentUploadPipelineService CreatePipeline(
         ResourceLabDbContext db,
         IObjectStorageAdapter storage,
         IDocumentProcessor processor,
         IMalwareScanner? malwareScanner = null,
-        ObjectStorageBoundaryGuard? guard = null)
+        ObjectStorageBoundaryGuard? guard = null,
+        DocumentProcessingOptions? docOptionsOverride = null)
     {
         var workspace = new LocalWorkspaceManager(_workspaceRoot);
         var signatureInspector = new FileSignatureInspector();
@@ -723,7 +1022,7 @@ public sealed class DocumentUploadPipelineTests : IDisposable
         var workspaceOpts = Microsoft.Extensions.Options.Options.Create(new WorkspaceOptions { RootPath = _workspaceRoot });
         var ingestService = new UploadIngestService(workspace, signatureInspector, malwareScanner, workspaceOpts);
         var registry = new ResourceRegistryService(db, TimeProvider.System);
-        var docOpts = Microsoft.Extensions.Options.Options.Create(CreateDefaultDocOptions());
+        var docOpts = Microsoft.Extensions.Options.Options.Create(docOptionsOverride ?? CreateDefaultDocOptions());
 
         guard ??= new ObjectStorageBoundaryGuard(Microsoft.Extensions.Options.Options.Create(new ObjectStorageOptions
         {

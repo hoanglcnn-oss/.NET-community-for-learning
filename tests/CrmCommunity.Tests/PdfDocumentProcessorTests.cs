@@ -237,7 +237,7 @@ public sealed class PdfDocumentProcessorTests : IDisposable
         if (p.ExitCode != 0) throw new InvalidOperationException($"qpdf helper failed: {await p.StandardError.ReadToEndAsync()}");
     }
 
-    private static void WriteMinimalPdf(string path, string extraCatalogEntries = "")
+    internal static void WriteMinimalPdf(string path, string extraCatalogEntries = "")
     {
         var objects = new[]
         {
@@ -260,7 +260,7 @@ public sealed class PdfDocumentProcessorTests : IDisposable
         WritePdfFromObjects(path, objects);
     }
 
-    private static void WriteMinimalPdfWithEmbeddedStream(string path)
+    internal static void WriteMinimalPdfWithEmbeddedStream(string path)
     {
         var objects = new[]
         {

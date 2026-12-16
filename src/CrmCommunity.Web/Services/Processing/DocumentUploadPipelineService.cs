@@ -168,6 +168,19 @@ public sealed class DocumentUploadPipelineService
                     Detail: inspection.Detail ?? "PDF structural or security validation failed.");
             }
 
+            if (inspection.PageCount <= 0 || inspection.PageCount > _documentOptions.MaxPages)
+            {
+                return new DocumentUploadResult(
+                    DocumentUploadOutcome.RejectedInvalidDocument,
+                    ResourceId: null,
+                    AttachmentId: null,
+                    SourceSha256: ingest.SourceSha256,
+                    SourceSizeBytes: ingest.SizeBytes,
+                    CanonicalObject: null,
+                    Inspection: inspection,
+                    Detail: $"PDF page count ({inspection.PageCount}) is outside allowed bounds (1..{_documentOptions.MaxPages}).");
+            }
+
             var reserve = await _registry.ReserveOrReuseAsync(new ReserveResourceRequest(
                 OwnerModule: request.OwnerModule,
                 OwnerScope: request.OwnerScope,

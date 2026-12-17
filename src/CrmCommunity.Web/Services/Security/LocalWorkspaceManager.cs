@@ -58,6 +58,68 @@ public sealed partial class LocalWorkspaceManager
         return dir;
     }
 
+    public string StageUploadForProcessing(string uploadId, string jobId)
+    {
+        ValidateId(uploadId, nameof(uploadId));
+        ValidateId(jobId, nameof(jobId));
+
+        var uploadDir = ResolveScopedDirectory("uploads", uploadId);
+        var uploadSourcePath = Path.Combine(uploadDir, "source.bin");
+        if (!File.Exists(uploadSourcePath))
+        {
+            throw new FileNotFoundException($"Upload source file '{uploadSourcePath}' does not exist.", uploadSourcePath);
+        }
+
+        var jobDir = ResolveScopedDirectory("processing", jobId);
+        Directory.CreateDirectory(jobDir);
+        var stagedPath = Path.Combine(jobDir, "source.bin");
+
+        File.Move(uploadSourcePath, stagedPath, overwrite: false);
+
+        if (Directory.Exists(uploadDir))
+        {
+            Directory.Delete(uploadDir, recursive: true);
+        }
+
+        return $"processing/{jobId}/source.bin";
+    }
+
+    public string GetProcessingAttemptOutputDirectory(string jobId, int attemptNumber)
+    {
+        ValidateId(jobId, nameof(jobId));
+        if (attemptNumber < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(attemptNumber), "attemptNumber must be at least 1.");
+        }
+
+        var dir = Path.Combine(ResolveScopedDirectory("processing", jobId), "attempts", $"attempt-{attemptNumber}", "outputs");
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    public string ResolveWorkspacePath(string relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath))
+        {
+            throw new ArgumentException("Workspace relativePath must be a non-empty relative path.", nameof(relativePath));
+        }
+
+        var normalized = relativePath.Replace('\\', '/').TrimStart('/');
+        if (normalized.Contains("..", StringComparison.Ordinal))
+        {
+            throw new ArgumentException($"Workspace relativePath '{relativePath}' must not contain '..'.", nameof(relativePath));
+        }
+
+        var rootWithSep = EnsureTrailingSeparator(_rootPath);
+        var combined = Path.GetFullPath(Path.Combine(_rootPath, normalized.Replace('/', Path.DirectorySeparatorChar)));
+        if (!combined.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Workspace path '{combined}' resolved outside '{rootWithSep}'.");
+        }
+
+        return combined;
+    }
+
     public string GetQuarantinePayloadPath(string uploadId)
     {
         ValidateId(uploadId, nameof(uploadId));

@@ -1,8 +1,8 @@
 # ResourceLab PoC Progress
 
-- **Current Slice:** `03 – Document` (**CLOSED — Accepted for PoC**)
-- **Current Step:** `Slice 03 Closure (Default Profile = Lossless doc-pdf-lossless-v1)`
-- **Next Step:** `Chờ điều phối Slice 04 (Video) hoặc Demo Preparation`
+- **Current Slice:** `04 – Video` (**IN PROGRESS — Step 4B Ready for Review**)
+- **Current Step:** `4B Video Upload Pipeline, Durable Jobs & Job Status Endpoint`
+- **Next Step:** `4B Review Gate -> Define 4C (Background Worker, Job Claim, S3 Publication & Recovery)`
 - **Baseline:** `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md`
 
 ## Completed
@@ -22,6 +22,8 @@
 - `3B Document Upload Pipeline & 51 MiB Endpoint`: Hoàn thành `DocumentUploadPipelineService`, `POST /resourcelab/documents/upload` (51 MiB HTTP limit), `REV-3B-01..05` (`MaxPages` trước dedup, cross-scope isolation, partial failure, cancellation, unsafe action/embedded file), verified real SQL/ClamAV/VNPT S3 + Kestrel (`7b275eb`, `18dbfa2`).
 - `3C Document Delivery & HTTP Range`: Hoàn thành `HttpByteRangeParser`, `DocumentDeliveryService`, `/resourcelab/documents/{id}/meta` và `GET`/`HEAD /content` (`206`/`416`/`If-Range` fallback, `nosniff`, sanitized `Content-Disposition`, canonical SHA-256 ETag, storage length guard, tab Documents trên `/ResourceLab`), verified real VNPT S3 `3C-I4` (`fd59a03`, `3cc72cc`).
 - `3D Document Benchmark & Integrity Evidence`: Dựng `tools/ResourceLab.DocumentBenchmark` + `document_integrity.py`, chạy Phase A (6 files × 3 policies × 3 runs + 5 rejection fixtures), Phase B (real SQL/ClamAV/VNPT S3 + dedup + Range smoke + exact cleanup) và integrity/render comparison (`results/03-document.md`).
+- `4A Video Inspection & Standalone FFmpeg HLS Processor`: Cài FFmpeg 9.1, chạy FFprobe inventory 6 fixtures `test-assets/slice04/`, dựng `VideoProcessingOptions` (`video-hls-h264-v1`), `FfprobeVideoInspector`, `FfmpegHlsVideoProcessor` (strict no-upscale, FPS normalization, rotation handling, `-xerror -err_detect explode`, bounded kill + cleanup, strict HLS validator), pass 12/12 `VideoProcessorTests` (`085de3b`, `e17d429`).
+- `4B Video Upload Pipeline & Durable Job Creation`: Đồng bộ video limit `100 MiB` (`101 MiB` HTTP), migration additive `AddResourceJobDurableContext` trên `resourcelab.ResourceJobs`, `LocalWorkspaceManager.StageUploadForProcessing`, `ResourceRegistryService.ReserveVideoOrReuseAsync`, `VideoUploadPipelineService`, `VideoJobStatusService` (requester vs same-unit minimal status masking), endpoints `/resourcelab/videos/upload` & `/resourcelab/videos/jobs/{jobId}`, pass 8/8 `VideoUploadPipelineTests` trên SQL/ClamAV/FFprobe/Kestrel thật.
 
 ## Accepted for PoC (Local Decisions)
 - `BasePrefix = poc_lab/` được chốt làm prefix cô lập cho PoC trên bucket `dofa`; thời hạn demo để mở (chưa đặt lịch).

@@ -9,6 +9,11 @@ public sealed class ResourceJob
     public string? WorkspacePath { get; set; }
     public int AttemptCount { get; set; }
     public string? LastError { get; set; }
+    public string? ContextId { get; set; }
+    public string? ContextUnit { get; set; }
+    public string? FileName { get; set; }
+    public Guid? AttachmentId { get; set; }
+    public string? CreatedByUserId { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
     public DateTimeOffset UpdatedAtUtc { get; set; }
 

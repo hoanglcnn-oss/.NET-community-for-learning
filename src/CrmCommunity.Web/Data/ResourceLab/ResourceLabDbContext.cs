@@ -83,6 +83,10 @@ public sealed class ResourceLabDbContext(DbContextOptions<ResourceLabDbContext> 
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
             entity.Property(x => x.WorkspacePath).HasMaxLength(512);
             entity.Property(x => x.LastError).HasMaxLength(2000);
+            entity.Property(x => x.ContextId).HasMaxLength(128);
+            entity.Property(x => x.ContextUnit).HasMaxLength(64);
+            entity.Property(x => x.FileName).HasMaxLength(260);
+            entity.Property(x => x.CreatedByUserId).HasMaxLength(128);
 
             entity.HasIndex(x => new { x.Status, x.CreatedAtUtc });
             entity.HasIndex(x => x.ResourceId);

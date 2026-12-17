@@ -14,8 +14,10 @@ namespace CrmCommunity.Web.Features.ResourceLab;
 public sealed class ResourceLabController(
     ImageUploadPipelineService uploadPipeline,
     DocumentUploadPipelineService documentUploadPipeline,
+    VideoUploadPipelineService videoUploadPipeline,
     ImageDeliveryService deliveryService,
     DocumentDeliveryService documentDeliveryService,
+    VideoJobStatusService videoJobStatusService,
     IResourceAccessPolicy accessPolicy,
     IOptions<ObjectStorageOptions> storageOptions,
     ILogger<ResourceLabController> logger) : Controller
@@ -130,6 +132,72 @@ public sealed class ResourceLabController(
             canonicalObject = result.CanonicalObject,
             inspection = result.Inspection
         });
+    }
+
+    [HttpPost("/resourcelab/videos/upload")]
+    [RequestSizeLimit(105_906_176)]
+    [RequestFormLimits(MultipartBodyLengthLimit = 105_906_176)]
+    public async Task<IActionResult> UploadVideo(
+        [FromForm] IFormFile? file,
+        [FromForm] string ownerScope = "LAB00001",
+        [FromForm] string contextId = "post-poc",
+        [FromForm] string? profileId = null,
+        CancellationToken ct = default)
+    {
+        if (!accessPolicy.CanAccessUnit(User, ownerScope))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (file is null || file.Length == 0)
+        {
+            return BadRequest(new { error = "File is required." });
+        }
+
+        await using var stream = file.OpenReadStream();
+        var result = await videoUploadPipeline.UploadAsync(new VideoUploadRequest(
+            Content: stream,
+            FileName: Path.GetFileName(file.FileName),
+            OwnerModule: "mxh",
+            OwnerScope: ownerScope.Trim(),
+            ContextId: string.IsNullOrWhiteSpace(contextId) ? "post-poc" : contextId.Trim(),
+            ContextUnit: ownerScope.Trim(),
+            CreatedByUserId: VideoJobStatusService.ResolveUserIdentity(User),
+            ProfileIdOverride: string.IsNullOrWhiteSpace(profileId) ? null : profileId.Trim()), ct);
+
+        var statusCode = result.Outcome switch
+        {
+            VideoUploadOutcome.ReusedReady or
+            VideoUploadOutcome.RestoredFromPendingDeletion => StatusCodes.Status200OK,
+            VideoUploadOutcome.QueuedNew or
+            VideoUploadOutcome.AlreadyPending => StatusCodes.Status202Accepted,
+            VideoUploadOutcome.FailedReservation => StatusCodes.Status500InternalServerError,
+            _ => StatusCodes.Status400BadRequest
+        };
+
+        return StatusCode(statusCode, new
+        {
+            outcome = result.Outcome.ToString(),
+            resourceId = result.ResourceId,
+            attachmentId = result.AttachmentId,
+            jobId = result.JobId,
+            sourceSha256 = result.SourceSha256,
+            sourceSizeBytes = result.SourceSizeBytes,
+            detail = result.Detail
+        });
+    }
+
+    [HttpGet("/resourcelab/videos/jobs/{jobId:guid}")]
+    public async Task<IActionResult> GetVideoJobStatus(Guid jobId, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var result = await videoJobStatusService.GetJobStatusAsync(jobId, User, ct);
+        return result.Status switch
+        {
+            DeliveryStatus.Ok => Ok(result.Value),
+            DeliveryStatus.Forbidden => StatusCode(StatusCodes.Status403Forbidden),
+            _ => NotFound()
+        };
     }
 
     [HttpGet("/resourcelab/attachments/{attachmentId:guid}/meta")]

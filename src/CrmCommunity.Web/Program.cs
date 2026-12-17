@@ -39,6 +39,7 @@ builder.Services.Configure<WorkspaceOptions>(builder.Configuration.GetSection(Wo
 builder.Services.Configure<MalwareScannerOptions>(builder.Configuration.GetSection(MalwareScannerOptions.SectionName));
 builder.Services.Configure<ImageProcessingOptions>(builder.Configuration.GetSection(ImageProcessingOptions.SectionName));
 builder.Services.Configure<DocumentProcessingOptions>(builder.Configuration.GetSection(DocumentProcessingOptions.SectionName));
+builder.Services.Configure<VideoProcessingOptions>(builder.Configuration.GetSection(VideoProcessingOptions.SectionName));
 builder.Services.AddSingleton<ObjectStorageBoundaryGuard>();
 builder.Services.AddSingleton<ObjectKeyBuilder>();
 builder.Services.AddSingleton<IObjectStorageAdapter, S3ObjectStorageAdapter>();
@@ -48,6 +49,8 @@ builder.Services.AddSingleton<IMalwareScanner, ClamAvMalwareScanner>();
 builder.Services.AddSingleton<UploadIngestService>();
 builder.Services.AddSingleton<IImageProcessor, SkiaImageProcessor>();
 builder.Services.AddSingleton<IDocumentProcessor, PdfDocumentProcessor>();
+builder.Services.AddSingleton<IVideoInspector, FfprobeVideoInspector>();
+builder.Services.AddSingleton<IVideoProcessor, FfmpegHlsVideoProcessor>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddProblemDetails();
@@ -64,9 +67,11 @@ builder.Services.AddDbContext<ResourceLabDbContext>(options =>
 builder.Services.AddScoped<ResourceRegistryService>();
 builder.Services.AddScoped<ImageUploadPipelineService>();
 builder.Services.AddScoped<DocumentUploadPipelineService>();
+builder.Services.AddScoped<VideoUploadPipelineService>();
 builder.Services.AddSingleton<IResourceAccessPolicy, PoCResourceAccessPolicy>();
 builder.Services.AddScoped<ImageDeliveryService>();
 builder.Services.AddScoped<DocumentDeliveryService>();
+builder.Services.AddScoped<VideoJobStatusService>();
 
 builder.Services.AddIdentity<CommunityUser, IdentityRole<Guid>>(options =>
     {

@@ -45,7 +45,7 @@ public sealed class ObjectStorageOptions
         if (string.IsNullOrWhiteSpace(AccessKey) || string.IsNullOrWhiteSpace(SecretKey))
         {
             throw new InvalidOperationException(
-                "ObjectStorage:AccessKey and ObjectStorage:SecretKey are required. Configure them in appsettings.Development.json or environment variables.");
+                "ObjectStorage:AccessKey and ObjectStorage:SecretKey are required. Configure them in appsettings.Local.json or environment variables.");
         }
     }
 }

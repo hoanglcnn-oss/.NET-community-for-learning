@@ -17,6 +17,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: true);
 
 var storageOptions = builder.Configuration
     .GetSection(StorageOptions.SectionName)
@@ -125,7 +126,7 @@ app.MapControllerRoute(
     pattern: "{controller=Home}/{action=Index}/{id?}")
     .WithStaticAssets();
 
-if (app.Environment.IsDevelopment() && app.Configuration.GetValue("Database:AutoMigrateAndSeed", false))
+if (app.Configuration.GetValue("Database:AutoMigrateAndSeed", false))
 {
     await DevDataSeeder.SeedAsync(app.Services);
 }

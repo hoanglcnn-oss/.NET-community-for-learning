@@ -48,6 +48,17 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
                     sw.ElapsedMilliseconds);
             }
 
+            if (inspection.VideoStreamIndex < 0)
+            {
+                return VideoProcessingResult.Failure(
+                    _options.ProfileId,
+                    _options.ProfileVersion,
+                    VideoInspectionFailureReason.NoVideoStream.ToString(),
+                    "Inspection result does not specify a valid VideoStreamIndex.",
+                    inspection,
+                    sw.ElapsedMilliseconds);
+            }
+
             Directory.CreateDirectory(outputDirectory);
             var targetFps = ComputeTargetFps(inspection, _options.MaxOutputFps);
             var plans = BuildRenditionPlan(inspection, _options, targetFps);
@@ -57,84 +68,103 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
                 Directory.CreateDirectory(Path.Combine(outputDirectory, plan.Name));
             }
 
-            var transcodeArgs = BuildFfmpegHlsArguments(sourceFilePath, inspection, plans, _options);
-            var transcodeRun = await RunFfmpegWithGuardsAsync(
-                _options.FfmpegExecutablePath,
-                transcodeArgs,
-                outputDirectory,
-                TimeSpan.FromSeconds(Math.Max(1, _options.FfmpegTimeoutSeconds)),
-                _options.MaxTempWorkspaceBytes,
-                _options.WorkspacePollIntervalMs,
-                _options.MaxSubprocessLogBytes,
-                ct);
-
-            if (transcodeRun.WorkspaceExceeded)
+            try
             {
-                return VideoProcessingResult.Failure(
-                    _options.ProfileId,
-                    _options.ProfileVersion,
-                    "WorkspaceLimitExceeded",
-                    $"Output workspace exceeded MaxTempWorkspaceBytes ({_options.MaxTempWorkspaceBytes} bytes).",
-                    inspection,
-                    sw.ElapsedMilliseconds);
-            }
+                var transcodeArgs = BuildFfmpegHlsArguments(sourceFilePath, inspection, plans, _options);
+                var transcodeRun = await RunFfmpegWithGuardsAsync(
+                    _options.FfmpegExecutablePath,
+                    transcodeArgs,
+                    outputDirectory,
+                    TimeSpan.FromSeconds(Math.Max(1, _options.FfmpegTimeoutSeconds)),
+                    _options.MaxTempWorkspaceBytes,
+                    _options.WorkspacePollIntervalMs,
+                    _options.MaxSubprocessLogBytes,
+                    ct);
 
-            if (transcodeRun.TimedOut)
+                if (transcodeRun.WorkspaceExceeded)
+                {
+                    CleanupOwnedOutputs(outputDirectory, plans);
+                    return VideoProcessingResult.Failure(
+                        _options.ProfileId,
+                        _options.ProfileVersion,
+                        "WorkspaceLimitExceeded",
+                        $"Output workspace exceeded MaxTempWorkspaceBytes ({_options.MaxTempWorkspaceBytes} bytes).",
+                        inspection,
+                        sw.ElapsedMilliseconds);
+                }
+
+                if (transcodeRun.TimedOut)
+                {
+                    CleanupOwnedOutputs(outputDirectory, plans);
+                    return VideoProcessingResult.Failure(
+                        _options.ProfileId,
+                        _options.ProfileVersion,
+                        "TranscodeTimeout",
+                        $"ffmpeg timed out after {_options.FfmpegTimeoutSeconds}s.",
+                        inspection,
+                        sw.ElapsedMilliseconds);
+                }
+
+                if (transcodeRun.ExitCode != 0)
+                {
+                    CleanupOwnedOutputs(outputDirectory, plans);
+                    return VideoProcessingResult.Failure(
+                        _options.ProfileId,
+                        _options.ProfileVersion,
+                        "TranscodeFailed",
+                        $"ffmpeg exited with code {transcodeRun.ExitCode}: {transcodeRun.Stderr}",
+                        inspection,
+                        sw.ElapsedMilliseconds);
+                }
+
+                var posterArgs = BuildPosterArguments(sourceFilePath, inspection, _options);
+                var posterRun = await RunFfmpegWithGuardsAsync(
+                    _options.FfmpegExecutablePath,
+                    posterArgs,
+                    outputDirectory,
+                    TimeSpan.FromSeconds(Math.Max(5, _options.FfprobeTimeoutSeconds)),
+                    _options.MaxTempWorkspaceBytes,
+                    _options.WorkspacePollIntervalMs,
+                    _options.MaxSubprocessLogBytes,
+                    ct);
+
+                if (posterRun.WorkspaceExceeded)
+                {
+                    CleanupOwnedOutputs(outputDirectory, plans);
+                    return VideoProcessingResult.Failure(
+                        _options.ProfileId,
+                        _options.ProfileVersion,
+                        "WorkspaceLimitExceeded",
+                        $"Output workspace exceeded MaxTempWorkspaceBytes ({_options.MaxTempWorkspaceBytes} bytes) during poster generation.",
+                        inspection,
+                        sw.ElapsedMilliseconds);
+                }
+
+                if (posterRun.TimedOut || posterRun.ExitCode != 0)
+                {
+                    CleanupOwnedOutputs(outputDirectory, plans);
+                    return VideoProcessingResult.Failure(
+                        _options.ProfileId,
+                        _options.ProfileVersion,
+                        "PosterFailed",
+                        $"Poster generation failed (exit={posterRun.ExitCode}, timedOut={posterRun.TimedOut}): {posterRun.Stderr}",
+                        inspection,
+                        sw.ElapsedMilliseconds);
+                }
+
+                var validated = ValidateHlsOutputs(outputDirectory, inspection, plans, targetFps, _options, sw.ElapsedMilliseconds);
+                if (!validated.IsSuccess)
+                {
+                    CleanupOwnedOutputs(outputDirectory, plans);
+                }
+
+                return validated;
+            }
+            catch (OperationCanceledException)
             {
-                return VideoProcessingResult.Failure(
-                    _options.ProfileId,
-                    _options.ProfileVersion,
-                    "TranscodeTimeout",
-                    $"ffmpeg timed out after {_options.FfmpegTimeoutSeconds}s.",
-                    inspection,
-                    sw.ElapsedMilliseconds);
+                CleanupOwnedOutputs(outputDirectory, plans);
+                throw;
             }
-
-            if (transcodeRun.ExitCode != 0)
-            {
-                return VideoProcessingResult.Failure(
-                    _options.ProfileId,
-                    _options.ProfileVersion,
-                    "TranscodeFailed",
-                    $"ffmpeg exited with code {transcodeRun.ExitCode}: {transcodeRun.Stderr}",
-                    inspection,
-                    sw.ElapsedMilliseconds);
-            }
-
-            var posterArgs = BuildPosterArguments(sourceFilePath, inspection.DurationSeconds, _options);
-            var posterRun = await RunFfmpegWithGuardsAsync(
-                _options.FfmpegExecutablePath,
-                posterArgs,
-                outputDirectory,
-                TimeSpan.FromSeconds(Math.Max(5, _options.FfprobeTimeoutSeconds)),
-                _options.MaxTempWorkspaceBytes,
-                _options.WorkspacePollIntervalMs,
-                _options.MaxSubprocessLogBytes,
-                ct);
-
-            if (posterRun.WorkspaceExceeded)
-            {
-                return VideoProcessingResult.Failure(
-                    _options.ProfileId,
-                    _options.ProfileVersion,
-                    "WorkspaceLimitExceeded",
-                    $"Output workspace exceeded MaxTempWorkspaceBytes ({_options.MaxTempWorkspaceBytes} bytes) during poster generation.",
-                    inspection,
-                    sw.ElapsedMilliseconds);
-            }
-
-            if (posterRun.TimedOut || posterRun.ExitCode != 0)
-            {
-                return VideoProcessingResult.Failure(
-                    _options.ProfileId,
-                    _options.ProfileVersion,
-                    "PosterFailed",
-                    $"Poster generation failed (exit={posterRun.ExitCode}, timedOut={posterRun.TimedOut}): {posterRun.Stderr}",
-                    inspection,
-                    sw.ElapsedMilliseconds);
-            }
-
-            return ValidateHlsOutputs(outputDirectory, inspection, plans, targetFps, _options, sw.ElapsedMilliseconds);
         }
         finally
         {
@@ -251,7 +281,10 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
     {
         var sb = new StringBuilder();
         sb.Append("-y -hide_banner -loglevel error ");
+        sb.Append("-xerror -err_detect explode ");
         sb.Append($"-i \"{sourceFilePath}\" ");
+
+        var videoInputSpec = $"[0:{inspection.VideoStreamIndex}]";
 
         // Filter complex: split into N rungs, normalize FPS, scale to even dimensions, yuv420p
         sb.Append("-filter_complex \"");
@@ -259,11 +292,11 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
         {
             var p = plans[0];
             var fpsStr = p.TargetFps.ToString("0.###", CultureInfo.InvariantCulture);
-            sb.Append($"[0:v:0]fps={fpsStr},scale={p.Width}:{p.Height}:flags=lanczos,format=yuv420p[vout0]");
+            sb.Append($"{videoInputSpec}fps={fpsStr},scale={p.Width}:{p.Height}:flags=lanczos,format=yuv420p[vout0]");
         }
         else
         {
-            sb.Append($"[0:v:0]split={plans.Count}");
+            sb.Append($"{videoInputSpec}split={plans.Count}");
             for (var i = 0; i < plans.Count; i++)
             {
                 sb.Append($"[vin{i}]");
@@ -299,9 +332,9 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
             sb.Append($"-g:v:{i} {gop} -keyint_min:v:{i} {gop} -sc_threshold:v:{i} 0 ");
             sb.Append($"-force_key_frames:v:{i} \"expr:gte(t,n_forced*{segSec})\" ");
 
-            if (inspection.HasAudio && p.AudioBitrateKbps.HasValue)
+            if (inspection.HasAudio && inspection.AudioStreamIndex.HasValue && p.AudioBitrateKbps.HasValue)
             {
-                sb.Append("-map 0:a:0 ");
+                sb.Append($"-map 0:{inspection.AudioStreamIndex.Value} ");
                 sb.Append($"-c:a:{i} aac -ar 48000 -ac {audioChannels} -b:a:{i} {p.AudioBitrateKbps.Value}k ");
                 varStreamMapParts.Add($"v:{i},a:{i},name:{p.Name}");
             }
@@ -321,12 +354,58 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
 
     internal static string BuildPosterArguments(
         string sourceFilePath,
-        double durationSeconds,
+        VideoInspectionResult inspection,
         VideoProcessingOptions options)
     {
-        var seekSec = Math.Min(1.0, Math.Max(0.0, durationSeconds * 0.1));
+        var seekSec = Math.Min(1.0, Math.Max(0.0, inspection.DurationSeconds * 0.1));
         var seekStr = seekSec.ToString("0.###", CultureInfo.InvariantCulture);
-        return $"-y -hide_banner -loglevel error -ss {seekStr} -i \"{sourceFilePath}\" -frames:v 1 -vf \"scale='min({options.PosterMaxWidth},iw)':-2\" -c:v libwebp -quality {options.PosterQuality} \"poster.webp\"";
+        return $"-y -hide_banner -loglevel error -xerror -err_detect explode -ss {seekStr} -i \"{sourceFilePath}\" -map 0:{inspection.VideoStreamIndex} -frames:v 1 -vf \"scale='min({options.PosterMaxWidth},iw)':-2\" -c:v libwebp -quality {options.PosterQuality} \"poster.webp\"";
+    }
+
+    internal static void CleanupOwnedOutputs(string outputDirectory, IReadOnlyList<VideoRenditionPlan> plans)
+    {
+        if (string.IsNullOrWhiteSpace(outputDirectory) || !Directory.Exists(outputDirectory))
+        {
+            return;
+        }
+
+        TryDeleteFile(Path.Combine(outputDirectory, "poster.webp"));
+        TryDeleteFile(Path.Combine(outputDirectory, "master.m3u8"));
+
+        foreach (var plan in plans)
+        {
+            TryDeleteDirectory(Path.Combine(outputDirectory, plan.Name));
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup of processor-owned artifact
+        }
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                Directory.Delete(path, recursive: true);
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup of processor-owned directory
+        }
     }
 
     internal static VideoProcessingResult ValidateHlsOutputs(
@@ -366,20 +445,47 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
                 options.ProfileId, options.ProfileVersion, "InvalidOutput", "master.m3u8 missing #EXTM3U header.", inspection, elapsedMs);
         }
 
-        var masterEntries = ParseMasterPlaylistEntries(masterLines);
+        if (!TryParseMasterPlaylist(masterLines, out var masterEntries, out var masterError))
+        {
+            return VideoProcessingResult.Failure(
+                options.ProfileId, options.ProfileVersion, "InvalidOutput", masterError!, inspection, elapsedMs);
+        }
+
+        if (masterEntries.Count != plans.Count)
+        {
+            return VideoProcessingResult.Failure(
+                options.ProfileId,
+                options.ProfileVersion,
+                "InvalidOutput",
+                $"master.m3u8 has {masterEntries.Count} rendition(s), expected exactly {plans.Count}.",
+                inspection,
+                elapsedMs);
+        }
+
         var renditionOutputs = new List<VideoHlsRenditionOutput>(plans.Count);
         long totalOutputBytes = posterSize + masterSize;
 
         foreach (var plan in plans)
         {
             var expectedMediaRel = $"{plan.Name}/index.m3u8";
-            if (!masterEntries.TryGetValue(expectedMediaRel, out var bandwidth))
+            if (!masterEntries.TryGetValue(expectedMediaRel, out var streamInfo))
             {
                 return VideoProcessingResult.Failure(
                     options.ProfileId,
                     options.ProfileVersion,
                     "InvalidOutput",
                     $"master.m3u8 does not reference '{expectedMediaRel}'.",
+                    inspection,
+                    elapsedMs);
+            }
+
+            if (streamInfo.Width != plan.Width || streamInfo.Height != plan.Height)
+            {
+                return VideoProcessingResult.Failure(
+                    options.ProfileId,
+                    options.ProfileVersion,
+                    "InvalidOutput",
+                    $"master.m3u8 RESOLUTION for '{expectedMediaRel}' is {streamInfo.Width}x{streamInfo.Height}, expected {plan.Width}x{plan.Height}.",
                     inspection,
                     elapsedMs);
             }
@@ -400,46 +506,27 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
             totalOutputBytes += mediaSize;
 
             var mediaLines = File.ReadAllLines(mediaPath);
-            if (mediaLines.Length == 0 ||
-                !string.Equals(mediaLines[0].Trim(), "#EXTM3U", StringComparison.Ordinal) ||
-                !mediaLines.Any(l => string.Equals(l.Trim(), "#EXT-X-ENDLIST", StringComparison.Ordinal)))
+            if (!TryParseMediaPlaylist(mediaLines, expectedMediaRel, out var parsedSegments, out var mediaError))
             {
                 return VideoProcessingResult.Failure(
                     options.ProfileId,
                     options.ProfileVersion,
                     "InvalidOutput",
-                    $"Media playlist '{expectedMediaRel}' is incomplete (missing #EXTM3U or #EXT-X-ENDLIST).",
-                    inspection,
-                    elapsedMs);
-            }
-
-            var parsedSegments = ParseMediaSegments(mediaLines);
-            if (parsedSegments.Count == 0)
-            {
-                return VideoProcessingResult.Failure(
-                    options.ProfileId,
-                    options.ProfileVersion,
-                    "InvalidOutput",
-                    $"Media playlist '{expectedMediaRel}' contains zero segments.",
+                    mediaError!,
                     inspection,
                     elapsedMs);
             }
 
             var segments = new List<VideoHlsSegment>(parsedSegments.Count);
+            var expectedFilesOnDisk = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "index.m3u8"
+            };
             double totalDuration = 0;
 
             foreach (var (segFile, segDur) in parsedSegments)
             {
-                if (segFile.Contains('/') || segFile.Contains('\\') || segFile.Contains("..", StringComparison.Ordinal))
-                {
-                    return VideoProcessingResult.Failure(
-                        options.ProfileId,
-                        options.ProfileVersion,
-                        "InvalidOutput",
-                        $"Non-relative or unsafe segment reference '{segFile}' in '{expectedMediaRel}'.",
-                        inspection,
-                        elapsedMs);
-                }
+                expectedFilesOnDisk.Add(segFile);
 
                 var fullSegPath = Path.Combine(outputDirectory, plan.Name, segFile);
                 if (!File.Exists(fullSegPath))
@@ -470,6 +557,23 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
                 segments.Add(new VideoHlsSegment($"{plan.Name}/{segFile}", segSize, segDur));
             }
 
+            var rungDir = Path.Combine(outputDirectory, plan.Name);
+            var actualFilesOnDisk = Directory.EnumerateFiles(rungDir, "*", SearchOption.AllDirectories)
+                .Select(f => Path.GetRelativePath(rungDir, f).Replace('\\', '/'))
+                .ToList();
+
+            var orphanFiles = actualFilesOnDisk.Where(f => !expectedFilesOnDisk.Contains(f)).ToList();
+            if (orphanFiles.Count > 0)
+            {
+                return VideoProcessingResult.Failure(
+                    options.ProfileId,
+                    options.ProfileVersion,
+                    "InvalidOutput",
+                    $"Rendition directory '{plan.Name}' contains unexpected unreferenced file(s): {string.Join(", ", orphanFiles)}.",
+                    inspection,
+                    elapsedMs);
+            }
+
             var durationTolerance = Math.Max(2.0, inspection.DurationSeconds * 0.05);
             if (Math.Abs(totalDuration - inspection.DurationSeconds) > durationTolerance)
             {
@@ -486,7 +590,7 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
                 Name: plan.Name,
                 Width: plan.Width,
                 Height: plan.Height,
-                BandwidthBps: bandwidth,
+                BandwidthBps: streamInfo.Bandwidth,
                 TargetFps: plan.TargetFps,
                 PlaylistRelativePath: expectedMediaRel,
                 PlaylistSizeBytes: mediaSize,
@@ -557,10 +661,14 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
             ElapsedMs: elapsedMs);
     }
 
-    private static Dictionary<string, int> ParseMasterPlaylistEntries(string[] lines)
+    private static bool TryParseMasterPlaylist(
+        string[] lines,
+        out Dictionary<string, (int Bandwidth, int Width, int Height)> entries,
+        out string? error)
     {
-        var result = new Dictionary<string, int>(StringComparer.Ordinal);
-        int pendingBandwidth = 0;
+        entries = new Dictionary<string, (int, int, int)>(StringComparer.Ordinal);
+        error = null;
+        (int Bandwidth, int Width, int Height)? pending = null;
 
         foreach (var raw in lines)
         {
@@ -572,22 +680,81 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
 
             if (line.StartsWith("#EXT-X-STREAM-INF:", StringComparison.Ordinal))
             {
-                var match = BandwidthRegex().Match(line);
-                pendingBandwidth = match.Success && int.TryParse(match.Groups[1].Value, out var bw) ? bw : 0;
+                if (pending.HasValue)
+                {
+                    error = "master.m3u8 has consecutive #EXT-X-STREAM-INF entries without a URI.";
+                    return false;
+                }
+
+                var bwMatch = BandwidthRegex().Match(line);
+                if (!bwMatch.Success || !int.TryParse(bwMatch.Groups[1].Value, out var bw) || bw <= 0)
+                {
+                    error = $"master.m3u8 has invalid BANDWIDTH in '{line}'.";
+                    return false;
+                }
+
+                var resMatch = ResolutionRegex().Match(line);
+                if (!resMatch.Success ||
+                    !int.TryParse(resMatch.Groups[1].Value, out var w) || w <= 0 ||
+                    !int.TryParse(resMatch.Groups[2].Value, out var h) || h <= 0)
+                {
+                    error = $"master.m3u8 has invalid RESOLUTION in '{line}'.";
+                    return false;
+                }
+
+                pending = (bw, w, h);
             }
             else if (!line.StartsWith('#'))
             {
-                result[line] = pendingBandwidth;
-                pendingBandwidth = 0;
+                if (!pending.HasValue)
+                {
+                    error = $"master.m3u8 has URI '{line}' without preceding #EXT-X-STREAM-INF.";
+                    return false;
+                }
+
+                if (!IsSafeRelativePlaylistPath(line))
+                {
+                    error = $"master.m3u8 has unsafe or non-relative URI '{line}'.";
+                    return false;
+                }
+
+                if (!entries.TryAdd(line, pending.Value))
+                {
+                    error = $"master.m3u8 has duplicate rendition URI '{line}'.";
+                    return false;
+                }
+
+                pending = null;
             }
         }
 
-        return result;
+        if (pending.HasValue)
+        {
+            error = "master.m3u8 ends with trailing #EXT-X-STREAM-INF without URI.";
+            return false;
+        }
+
+        return true;
     }
 
-    private static List<(string FileName, double Duration)> ParseMediaSegments(string[] lines)
+    private static bool TryParseMediaPlaylist(
+        string[] lines,
+        string playlistName,
+        out List<(string FileName, double Duration)> segments,
+        out string? error)
     {
-        var segments = new List<(string, double)>();
+        segments = [];
+        error = null;
+
+        if (lines.Length == 0 ||
+            !string.Equals(lines[0].Trim(), "#EXTM3U", StringComparison.Ordinal) ||
+            !lines.Any(l => string.Equals(l.Trim(), "#EXT-X-ENDLIST", StringComparison.Ordinal)))
+        {
+            error = $"Media playlist '{playlistName}' is incomplete (missing #EXTM3U or #EXT-X-ENDLIST).";
+            return false;
+        }
+
+        var seenSegments = new HashSet<string>(StringComparer.Ordinal);
         double? pendingDuration = null;
 
         foreach (var raw in lines)
@@ -600,22 +767,89 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
 
             if (line.StartsWith("#EXTINF:", StringComparison.Ordinal))
             {
+                if (pendingDuration.HasValue)
+                {
+                    error = $"Media playlist '{playlistName}' has consecutive #EXTINF tags without segment URI.";
+                    return false;
+                }
+
                 var afterColon = line["#EXTINF:".Length..];
                 var commaIdx = afterColon.IndexOf(',');
                 var numPart = commaIdx >= 0 ? afterColon[..commaIdx] : afterColon;
-                if (double.TryParse(numPart, NumberStyles.Float, CultureInfo.InvariantCulture, out var dur))
+                if (!double.TryParse(numPart, NumberStyles.Float, CultureInfo.InvariantCulture, out var dur) ||
+                    !double.IsFinite(dur) || dur <= 0)
                 {
-                    pendingDuration = dur;
+                    error = $"Media playlist '{playlistName}' has invalid #EXTINF duration '{line}'.";
+                    return false;
                 }
+
+                pendingDuration = dur;
             }
-            else if (!line.StartsWith('#') && pendingDuration.HasValue)
+            else if (!line.StartsWith('#'))
             {
+                if (!pendingDuration.HasValue)
+                {
+                    error = $"Media playlist '{playlistName}' has segment URI '{line}' without preceding #EXTINF.";
+                    return false;
+                }
+
+                if (!IsSafeSingleSegmentName(line))
+                {
+                    error = $"Non-relative or unsafe segment reference '{line}' in '{playlistName}'.";
+                    return false;
+                }
+
+                if (!seenSegments.Add(line))
+                {
+                    error = $"Duplicate segment reference '{line}' in '{playlistName}'.";
+                    return false;
+                }
+
                 segments.Add((line, pendingDuration.Value));
                 pendingDuration = null;
             }
         }
 
-        return segments;
+        if (pendingDuration.HasValue)
+        {
+            error = $"Media playlist '{playlistName}' ends with trailing #EXTINF without segment URI.";
+            return false;
+        }
+
+        if (segments.Count == 0)
+        {
+            error = $"Media playlist '{playlistName}' contains zero segments.";
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsSafeRelativePlaylistPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) ||
+            Path.IsPathRooted(path) ||
+            path.StartsWith('/') ||
+            path.EndsWith('/') ||
+            path.Contains('\\') ||
+            path.Contains("//", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var parts = path.Split('/');
+        return parts.All(p => p.Length > 0 && p != "." && p != "..");
+    }
+
+    private static bool IsSafeSingleSegmentName(string fileName)
+    {
+        return !string.IsNullOrWhiteSpace(fileName) &&
+               !Path.IsPathRooted(fileName) &&
+               !fileName.Contains('/') &&
+               !fileName.Contains('\\') &&
+               fileName != "." &&
+               fileName != ".." &&
+               !fileName.Contains("..", StringComparison.Ordinal);
     }
 
     private static async Task<(int ExitCode, string Stderr, bool TimedOut, bool WorkspaceExceeded)> RunFfmpegWithGuardsAsync(
@@ -681,8 +915,8 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
                 if (GetDirectoryBytes(workingDirectory) > maxWorkspaceBytes)
                 {
                     workspaceExceeded = true;
-                    TryKillProcessTree(process);
                     linkedCts.Cancel();
+                    TryKillProcessTree(process);
                     break;
                 }
             }
@@ -715,6 +949,11 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
         }
 
         await SafeAwaitAsync(monitorTask);
+        if (workspaceExceeded)
+        {
+            return (-1, "Workspace output limit exceeded.", false, true);
+        }
+
         await SafeAwaitAsync(stdoutTask);
         var stderr = await stderrTask;
         return (process.ExitCode, stderr, false, false);
@@ -821,6 +1060,7 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
             if (!process.HasExited)
             {
                 process.Kill(entireProcessTree: true);
+                process.WaitForExit(5000);
             }
         }
         catch
@@ -836,4 +1076,7 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
 
     [GeneratedRegex(@"BANDWIDTH=(\d+)")]
     private static partial Regex BandwidthRegex();
+
+    [GeneratedRegex(@"RESOLUTION=(\d+)x(\d+)")]
+    private static partial Regex ResolutionRegex();
 }

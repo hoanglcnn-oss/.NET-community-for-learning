@@ -102,10 +102,18 @@ public sealed class FfprobeVideoInspector : IVideoInspector
             }
 
             JsonElement? videoStream = null;
+            int videoStreamIndex = -1;
             JsonElement? audioStream = null;
+            int? audioStreamIndex = null;
+            int streamCounter = 0;
 
             foreach (var stream in streamsEl.EnumerateArray())
             {
+                var currentIdx = stream.TryGetProperty("index", out var idxEl) && idxEl.ValueKind == JsonValueKind.Number && idxEl.TryGetInt32(out var parsedIdx)
+                    ? parsedIdx
+                    : streamCounter;
+                streamCounter++;
+
                 var codecType = GetString(stream, "codec_type");
                 if (string.Equals(codecType, "video", StringComparison.OrdinalIgnoreCase) && videoStream is null)
                 {
@@ -115,10 +123,12 @@ public sealed class FfprobeVideoInspector : IVideoInspector
                     }
 
                     videoStream = stream;
+                    videoStreamIndex = currentIdx;
                 }
                 else if (string.Equals(codecType, "audio", StringComparison.OrdinalIgnoreCase) && audioStream is null)
                 {
                     audioStream = stream;
+                    audioStreamIndex = currentIdx;
                 }
             }
 
@@ -213,7 +223,9 @@ public sealed class FfprobeVideoInspector : IVideoInspector
                 IsVariableFrameRate: isVfr,
                 VideoBitrateBps: ParseLongNullable(vs, "bit_rate"),
                 OverallBitrateBps: overallBitrate,
+                VideoStreamIndex: videoStreamIndex,
                 HasAudio: hasAudio,
+                AudioStreamIndex: audioStreamIndex,
                 AudioCodec: audioCodec,
                 AudioChannels: audioChannels,
                 AudioSampleRate: audioSampleRate,
@@ -471,6 +483,7 @@ public sealed class FfprobeVideoInspector : IVideoInspector
             if (!process.HasExited)
             {
                 process.Kill(entireProcessTree: true);
+                process.WaitForExit(5000);
             }
         }
         catch

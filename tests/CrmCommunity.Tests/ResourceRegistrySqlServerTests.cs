@@ -16,7 +16,9 @@ public sealed class ResourceRegistrySqlServerTests
     private static ResourceLabDbContext CreateContext()
     {
         var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(GetConnectionString())
+            .UseSqlServer(
+                GetConnectionString(),
+                sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
             .Options;
         return new ResourceLabDbContext(options);
     }

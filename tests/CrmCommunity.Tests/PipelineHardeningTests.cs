@@ -36,7 +36,9 @@ public sealed class PipelineHardeningTests : IDisposable
         var conn = Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
             ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
         var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(conn)
+            .UseSqlServer(
+                conn,
+                sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
             .Options;
         return new ResourceLabDbContext(options);
     }

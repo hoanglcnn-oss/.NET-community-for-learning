@@ -38,7 +38,9 @@ public sealed class ImageAdaptiveIntegrationTests : IDisposable
     private static ResourceLabDbContext CreateDbContext()
     {
         var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(GetSqlConnectionString())
+            .UseSqlServer(
+                GetSqlConnectionString(),
+                sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
             .Options;
         return new ResourceLabDbContext(options);
     }

@@ -103,7 +103,7 @@ public sealed class ResourceLifecycleService(
         }
 
         var now = timeProvider.GetUtcNow();
-        var attachments = await db.Attachments.Where(a => a.ResourceId == resource.Id).ToListAsync(ct);
+        var attachments = await LoadFreshAttachmentsLockedAsync(resource.Id, ct);
         var (expiredCount, _) = MaterializeExpiredSoftDeleted(resource, attachments, now);
 
         var target = attachments.FirstOrDefault(a => a.Id == attachmentId);
@@ -228,7 +228,7 @@ public sealed class ResourceLifecycleService(
         }
 
         var now = timeProvider.GetUtcNow();
-        var attachments = await db.Attachments.Where(a => a.ResourceId == resource.Id).ToListAsync(ct);
+        var attachments = await LoadFreshAttachmentsLockedAsync(resource.Id, ct);
         var (expiredCount, expiredIds) = MaterializeExpiredSoftDeleted(resource, attachments, now);
 
         var target = attachments.FirstOrDefault(a => a.Id == attachmentId);
@@ -327,7 +327,7 @@ public sealed class ResourceLifecycleService(
         }
 
         var now = timeProvider.GetUtcNow();
-        var attachments = await db.Attachments.Where(a => a.ResourceId == resource.Id).ToListAsync(ct);
+        var attachments = await LoadFreshAttachmentsLockedAsync(resource.Id, ct);
         var (expiredCount, expiredIds) = MaterializeExpiredSoftDeleted(resource, attachments, now);
 
         var target = attachments.FirstOrDefault(a => a.Id == attachmentId);
@@ -477,7 +477,7 @@ public sealed class ResourceLifecycleService(
             }
 
             resourcesScanned++;
-            var attachments = await db.Attachments.Where(a => a.ResourceId == resourceId).ToListAsync(ct);
+            var attachments = await LoadFreshAttachmentsLockedAsync(resourceId, ct);
             var (expiredCount, _) = MaterializeExpiredSoftDeleted(resource, attachments, now);
             var moved = TransitionReadyToPendingDeletionIfNoActive(resource, attachments, now);
 
@@ -513,7 +513,7 @@ public sealed class ResourceLifecycleService(
         }
 
         var now = timeProvider.GetUtcNow();
-        var attachments = await db.Attachments.Where(a => a.ResourceId == resource.Id).ToListAsync(ct);
+        var attachments = await LoadFreshAttachmentsLockedAsync(resource.Id, ct);
         var (expiredCount, _) = MaterializeExpiredSoftDeleted(resource, attachments, now);
         var moved = TransitionReadyToPendingDeletionIfNoActive(resource, attachments, now);
         await CommitIfDirtyAsync(expiredCount > 0 || moved, tx, ct);
@@ -628,6 +628,23 @@ public sealed class ResourceLifecycleService(
             .Where(a => a.Id == attachmentId)
             .Select(a => (Guid?)a.ResourceId)
             .FirstOrDefaultAsync(ct);
+
+    private async Task<List<ResourceAttachment>> LoadFreshAttachmentsLockedAsync(
+        Guid resourceId,
+        CancellationToken ct)
+    {
+        // REV-5A-01: Detach any pre-tracked attachments for this resource so locked reads never serve stale state.
+        foreach (var entry in db.ChangeTracker.Entries<ResourceAttachment>()
+            .Where(e => e.Entity.ResourceId == resourceId)
+            .ToList())
+        {
+            entry.State = EntityState.Detached;
+        }
+
+        return await db.Attachments
+            .Where(a => a.ResourceId == resourceId)
+            .ToListAsync(ct);
+    }
 
     private static (int ReleasedCount, HashSet<Guid> ReleasedIds) MaterializeExpiredSoftDeleted(
         Resource resource,

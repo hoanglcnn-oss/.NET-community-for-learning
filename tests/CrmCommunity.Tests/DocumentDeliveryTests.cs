@@ -35,7 +35,9 @@ public sealed class DocumentDeliveryTests
     private static ResourceLabDbContext CreateDbContext()
     {
         var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(GetSqlConnectionString())
+            .UseSqlServer(
+                GetSqlConnectionString(),
+                sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
             .Options;
         return new ResourceLabDbContext(options);
     }
@@ -569,7 +571,9 @@ public sealed class DocumentDeliveryTests
             builder.ConfigureTestServices(services =>
             {
                 services.RemoveAll<DbContextOptions<ResourceLabDbContext>>();
-                services.AddDbContext<ResourceLabDbContext>(o => o.UseSqlServer(conn));
+                services.AddDbContext<ResourceLabDbContext>(o => o.UseSqlServer(
+                    conn,
+                    sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema)));
                 services.RemoveAll<IObjectStorageAdapter>();
                 services.AddSingleton(storage);
                 services.AddAuthentication(opts =>

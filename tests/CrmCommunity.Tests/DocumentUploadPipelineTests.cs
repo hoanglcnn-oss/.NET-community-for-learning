@@ -59,7 +59,9 @@ public sealed class DocumentUploadPipelineTests : IDisposable
     private static ResourceLabDbContext CreateDbContext()
     {
         var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(GetSqlConnectionString())
+            .UseSqlServer(
+                GetSqlConnectionString(),
+                sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
             .Options;
         return new ResourceLabDbContext(options);
     }
@@ -479,7 +481,9 @@ public sealed class DocumentUploadPipelineTests : IDisposable
                 builder.ConfigureTestServices(services =>
                 {
                     services.RemoveAll<DbContextOptions<ResourceLabDbContext>>();
-                    services.AddDbContext<ResourceLabDbContext>(o => o.UseSqlServer(GetSqlConnectionString()));
+                    services.AddDbContext<ResourceLabDbContext>(o => o.UseSqlServer(
+                        GetSqlConnectionString(),
+                        sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema)));
                     services.RemoveAll<IObjectStorageAdapter>();
                     services.AddSingleton(storage);
                     services.RemoveAll<IMalwareScanner>();

@@ -1,8 +1,8 @@
 # ResourceLab PoC Progress
 
-- **Current Slice:** `05 – Lifecycle & Garbage Collection` (**Define Gate — Pending Owner Approval**)
-- **Current Step:** `Slice 04 CLOSED (Accepted for PoC @ 2076ae1) → Slice 05 Preflight & Define`
-- **Next Step:** `Chốt Slice 05 Define Gate (Open Decisions & Roadmap 5A–5E) trước khi implement`
+- **Current Slice:** `05 – Lifecycle & Garbage Collection` (**Step 5A Review Gate — Pending Owner Approval**)
+- **Current Step:** `5A – Schema, Row-Lock Contract & Reference State Machine (REV-5A-01..03 Hardened)`
+- **Next Step:** `Chốt 5A Review Gate → bắt đầu 5B (Atomic GC Claim, Exact Inventory Delete, Retry/Reconcile & Unavailable)`
 - **Baseline:** `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md`
 
 ## Completed
@@ -28,6 +28,7 @@
 - `4D Authenticated HLS Delivery Proxy & Minimal Player UI`: Vendor local `hls.js@1.5.20` + Apache-2.0 `LICENSE` (`wwwroot/lib/hls/`), `VideoDeliveryService` (auth + exact `Verified` inventory lookup cho mọi request), endpoints `/resourcelab/videos/{id}/meta`, `/poster`, `/hls/{*assetPath}` (`Cache-Control: private, no-store`, `nosniff`, canonical `ETag`, length guard), tab `Videos` trên `/ResourceLab` (xử lý `QueuedNew`/`ReusedReady`/`AlreadyPending` retry/`Failed` + player `hls.js` local + quality selector); pass 4/4 `VideoDeliveryTests` (bao gồm real VNPT S3 + Kestrel `4D-I3`, `5ee5167`, **Accepted for PoC**).
   - **Demo Note (Worker Opt-in):** Để chạy background worker khi demo local trên `/ResourceLab`, bật `"VideoProcessing": { "WorkerEnabled": true }` và `"ObjectStorage": { "WriteEnabled": true }` (kèm `AccessKey`/`SecretKey`) trong `appsettings.Local.json` hoặc biến môi trường (`VideoProcessing__WorkerEnabled=true`).
 - `4E Benchmark, Browser/ABR Evidence & Slice 04 Closure`: Đóng `REV-4D-01..03` (SQL `GroupBy` aggregation, portrait short-side player labels, UI polling timeout + Resume Polling), dựng `tools/ResourceLab.VideoBenchmark` + `browser_abr_verify.py`, chạy Phase A (5 valid fixtures + `vid05.mp4` reject, tách riêng Child FFmpeg vs Host CPU/RAM) và Phase B (Playwright + CDP `1,400 kbps` throttle: `720p -> 360p -> 720p` automatic ABR trong `Auto`, separate audio check, seek, manual switch, exact cleanup 88 S3 objects + 3 SQL resources), ghi `results/04-video.md`. Đóng `REV-4E-01` (khóa an toàn cleanup benchmark không xóa resource reused/pre-existing, cô lập `LAB00002`, ghi manifest ngay sau reserve, regression test) và `REV-4E-02` (ghi nhãn rõ sampled/estimated metrics). **Slice 04 CLOSED — Accepted for PoC tại commit `2076ae1`** (lưu ý: benchmark cleanup là công cụ bảo trì offline, không chạy đồng thời với upload ứng dụng hoặc video worker).
+- `5A Lifecycle Schema, Row-Lock Contract & Reference State Machine (Pending Review Gate)`: Thêm `LifecycleOptions` (`RecoveryPeriod = 7d`, `OrphanGracePeriod = 24h`, `FailedGracePeriod = 1h`, `PhysicalDeleteEnabled = false`), `IsLifecycleAdmin` (`owner@demo.local`), migration additive `AddResourceLifecycleMetadata`, hợp đồng khóa hàng `UPDLOCK, ROWLOCK` trong `ResourceRegistryService` (kèm unique-conflict recovery và detach stale tracked state `REV-5A-01`), và `ResourceLifecycleService` (demand-driven expiry không cần background timer, `SoftDelete`/`Restore`/`Release`/`Hold`/`EvaluateGcEligibilityAsync`). Cô lập `ResourceLifecycleSqlServerTests` trên DB riêng `ResourceLabDb_LifecycleTests` (`REV-5A-02`) và đồng bộ `MigrationsHistoryTable` cho toàn bộ test SQL (`REV-5A-03`). Chưa thực hiện S3 `DELETE`.
 
 ## Accepted for PoC (Local Decisions)
 - `BasePrefix = poc_lab/` được chốt làm prefix cô lập cho PoC trên bucket `dofa`; thời hạn demo để mở (chưa đặt lịch).
@@ -38,4 +39,9 @@
 ## Pending / Deferred (Post-Technical Closure)
 - **Contextual Human Review:** `DEFERRED TO DEMO` (đánh giá theo ngữ cảnh Thumbnail / Feed / Full View trên 3 case đại diện `IMG-01`, `IMG-05`, `IMG-06`).
 - **Business Quality Acceptance:** `PENDING` | **Production Readiness:** `NOT ASSESSED`.
+- **Mandatory 5B Conditions (Slice 05):**
+  1. Recheck eligibility and claim atomically under the same lock (`UPDLOCK, ROWLOCK`).
+  2. Dry-run must be strictly read-only (no `Deleting`/`DeletePending` mutations).
+  3. Preserve consistent lock ordering (`Resources` row lock first) and conditional transitions (`Deleting` never reverts to `Ready` or accepts new references).
+  4. Validate `LifecycleOptions` (and boundary/delete gates) before any physical deletion.
 - **Future Optimization (không phải blocker):** Benefit-driven Variant Generation, Direct Preserve zero-encoding (Slice 02); tái sử dụng `PdfStructuralInspection` giữa pre-reserve inspect và `ProcessAsync` (Slice 03).

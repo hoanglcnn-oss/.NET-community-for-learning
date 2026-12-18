@@ -50,7 +50,9 @@ public sealed class ImageDeliveryAndUiTests
     public async Task DeliveryEndpoints_EnforceAuthorization_ResponsiveUi_CacheAndPresigned_2D_I1_I2_I3()
     {
         var conn = GetSqlConnectionString();
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>().UseSqlServer(conn).Options;
+        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
+            .UseSqlServer(conn, sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
+            .Options;
         await using var seedDb = new ResourceLabDbContext(options);
         await seedDb.Database.MigrateAsync();
 
@@ -99,7 +101,9 @@ public sealed class ImageDeliveryAndUiTests
             builder.ConfigureTestServices(services =>
             {
                 services.RemoveAll<DbContextOptions<ResourceLabDbContext>>();
-                services.AddDbContext<ResourceLabDbContext>(o => o.UseSqlServer(conn));
+                services.AddDbContext<ResourceLabDbContext>(o => o.UseSqlServer(
+                    conn,
+                    sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema)));
                 services.RemoveAll<IObjectStorageAdapter>();
                 services.AddSingleton(mockStorage);
                 services.AddAuthentication(opts =>
@@ -167,7 +171,9 @@ public sealed class ImageDeliveryAndUiTests
     public async Task DeliveryEndpoints_RoleCoverageAndIntrinsicSrcset_ServeAdaptiveAndFixedSafely_2G_D()
     {
         var conn = GetSqlConnectionString();
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>().UseSqlServer(conn).Options;
+        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
+            .UseSqlServer(conn, sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
+            .Options;
         await using var seedDb = new ResourceLabDbContext(options);
         await seedDb.Database.MigrateAsync();
 
@@ -254,7 +260,9 @@ public sealed class ImageDeliveryAndUiTests
                 builder.ConfigureTestServices(services =>
                 {
                     services.RemoveAll<DbContextOptions<ResourceLabDbContext>>();
-                    services.AddDbContext<ResourceLabDbContext>(o => o.UseSqlServer(conn));
+                    services.AddDbContext<ResourceLabDbContext>(o => o.UseSqlServer(
+                    conn,
+                    sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema)));
                     services.RemoveAll<IObjectStorageAdapter>();
                     services.AddSingleton(mockStorage);
                     services.AddAuthentication(opts =>

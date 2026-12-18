@@ -41,7 +41,9 @@ public sealed class ImageDedupConcurrencySecurityTests : IDisposable
     private static ResourceLabDbContext CreateDbContext()
     {
         var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(GetSqlConnectionString())
+            .UseSqlServer(
+                GetSqlConnectionString(),
+                sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
             .Options;
         return new ResourceLabDbContext(options);
     }
@@ -55,6 +57,16 @@ public sealed class ImageDedupConcurrencySecurityTests : IDisposable
         {
             Interlocked.Increment(ref _callCount);
             return inner.ProcessAsync(sourceFilePath, outputDirectory, ct);
+        }
+
+        public Task<ImageProcessingResult> ProcessAsync(
+            string sourceFilePath,
+            string outputDirectory,
+            ImageProcessingStrategy strategy,
+            CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref _callCount);
+            return inner.ProcessAsync(sourceFilePath, outputDirectory, strategy, ct);
         }
     }
 

@@ -70,6 +70,12 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
             throw new InvalidOperationException("LockResourceByIdAsync must be called within an active database transaction.");
         }
 
+        // REV-5A-01: Detach any pre-tracked Resource so EF identity resolution materializes live DB state.
+        foreach (var entry in db.ChangeTracker.Entries<Resource>().Where(e => e.Entity.Id == resourceId).ToList())
+        {
+            entry.State = EntityState.Detached;
+        }
+
         return await db.Resources
             .FromSqlRaw(
                 "SELECT * FROM [resourcelab].[Resources] WITH (UPDLOCK, ROWLOCK) WHERE [Id] = {0}",
@@ -85,6 +91,18 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
         if (db.Database.CurrentTransaction is null)
         {
             throw new InvalidOperationException("LockActiveResourceByIdentityAsync must be called within an active database transaction.");
+        }
+
+        // REV-5A-01: Detach any pre-tracked Resource matching this identity so live locked DB state is observed.
+        foreach (var entry in db.ChangeTracker.Entries<Resource>()
+            .Where(e => e.Entity.OwnerModule == request.OwnerModule &&
+                        e.Entity.OwnerScope == request.OwnerScope &&
+                        e.Entity.SourceHash == normalizedHash &&
+                        e.Entity.ProfileId == request.ProfileId &&
+                        e.Entity.ProfileVersion == request.ProfileVersion)
+            .ToList())
+        {
+            entry.State = EntityState.Detached;
         }
 
         return await db.Resources

@@ -171,20 +171,7 @@ public sealed class S3ObjectStorageAdapter : IObjectStorageAdapter, IDisposable
             throw new ArgumentOutOfRangeException(nameof(maxKeys), "maxKeys must be between 1 and 1000.");
         }
 
-        string effectivePrefix;
-        if (string.IsNullOrEmpty(subPrefix))
-        {
-            effectivePrefix = _guard.EnsureListPrefix(_guard.BasePrefix);
-        }
-        else
-        {
-            if (subPrefix.StartsWith('/'))
-            {
-                throw new ArgumentException("subPrefix must not start with '/'.", nameof(subPrefix));
-            }
-
-            effectivePrefix = _guard.EnsureListPrefix(_guard.BasePrefix + subPrefix);
-        }
+        var effectivePrefix = ResolveEffectiveListPrefix(subPrefix);
 
         var response = await _client.Value.ListObjectsV2Async(new ListObjectsV2Request
         {
@@ -196,14 +183,136 @@ public sealed class S3ObjectStorageAdapter : IObjectStorageAdapter, IDisposable
         var keys = response.S3Objects?.Select(o => o.Key).ToList() ?? [];
         foreach (var k in keys)
         {
-            if (!k.StartsWith(_guard.BasePrefix, StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException(
-                    $"Storage provider returned out-of-bounds key '{k}' outside '{_guard.BasePrefix}'.");
-            }
+            EnsureReturnedKeyInPrefixes(k, effectivePrefix);
         }
 
         return keys;
+    }
+
+    public async Task<StorageObjectPage> ListObjectsPageAsync(
+        string? subPrefix = null,
+        int pageSize = 1000,
+        string? continuationToken = null,
+        CancellationToken ct = default)
+    {
+        if (pageSize < 1 || pageSize > 1000)
+        {
+            throw new ArgumentOutOfRangeException(nameof(pageSize), "pageSize must be between 1 and 1000.");
+        }
+
+        var effectivePrefix = ResolveEffectiveListPrefix(subPrefix);
+
+        var response = await _client.Value.ListObjectsV2Async(new ListObjectsV2Request
+        {
+            BucketName = _options.BucketName,
+            Prefix = effectivePrefix,
+            MaxKeys = pageSize,
+            ContinuationToken = string.IsNullOrWhiteSpace(continuationToken) ? null : continuationToken
+        }, ct);
+
+        var s3Objects = response.S3Objects ?? [];
+        var items = new List<StorageObjectSummary>(s3Objects.Count);
+
+        foreach (var obj in s3Objects)
+        {
+            EnsureReturnedKeyInPrefixes(obj.Key, effectivePrefix);
+
+            var lastModified = obj.LastModified.HasValue
+                ? new DateTimeOffset(DateTime.SpecifyKind(obj.LastModified.Value, DateTimeKind.Utc))
+                : DateTimeOffset.MinValue;
+
+            items.Add(new StorageObjectSummary(
+                obj.Key,
+                obj.Size ?? 0,
+                lastModified,
+                obj.ETag));
+        }
+
+        return new StorageObjectPage(items, response.NextContinuationToken, response.IsTruncated == true);
+    }
+
+    public async Task<StorageObjectListResult> ListAllObjectsAsync(
+        string? subPrefix = null,
+        int pageSize = 1000,
+        int maxObjects = 10_000,
+        CancellationToken ct = default)
+    {
+        if (pageSize < 1 || pageSize > 1000)
+        {
+            throw new ArgumentOutOfRangeException(nameof(pageSize), "pageSize must be between 1 and 1000.");
+        }
+
+        if (maxObjects < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxObjects), "maxObjects must be at least 1.");
+        }
+
+        var effectivePrefix = ResolveEffectiveListPrefix(subPrefix);
+        var accumulated = new List<StorageObjectSummary>();
+        var seenTokens = new HashSet<string>(StringComparer.Ordinal);
+        string? token = null;
+        var pagesFetched = 0;
+
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var page = await ListObjectsPageAsync(subPrefix, pageSize, token, ct);
+            pagesFetched++;
+
+            foreach (var item in page.Objects)
+            {
+                if (accumulated.Count >= maxObjects)
+                {
+                    return new StorageObjectListResult(accumulated, IsTruncated: true, pagesFetched, effectivePrefix);
+                }
+
+                accumulated.Add(item);
+            }
+
+            if (!page.IsTruncated)
+            {
+                return new StorageObjectListResult(accumulated, IsTruncated: false, pagesFetched, effectivePrefix);
+            }
+
+            if (accumulated.Count >= maxObjects)
+            {
+                return new StorageObjectListResult(accumulated, IsTruncated: true, pagesFetched, effectivePrefix);
+            }
+
+            if (string.IsNullOrWhiteSpace(page.NextContinuationToken) || !seenTokens.Add(page.NextContinuationToken))
+            {
+                throw new InvalidOperationException(
+                    "Storage pagination returned a missing or repeated continuation token.");
+            }
+
+            token = page.NextContinuationToken;
+        }
+    }
+
+    private string ResolveEffectiveListPrefix(string? subPrefix)
+    {
+        if (string.IsNullOrEmpty(subPrefix))
+        {
+            return _guard.EnsureListPrefix(_guard.BasePrefix);
+        }
+
+        if (subPrefix.StartsWith('/'))
+        {
+            throw new ArgumentException("subPrefix must not start with '/'.", nameof(subPrefix));
+        }
+
+        return _guard.EnsureListPrefix(_guard.BasePrefix + subPrefix);
+    }
+
+    private void EnsureReturnedKeyInPrefixes(string key, string effectivePrefix)
+    {
+        if (string.IsNullOrWhiteSpace(key) ||
+            !key.StartsWith(_guard.BasePrefix, StringComparison.Ordinal) ||
+            !key.StartsWith(effectivePrefix, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"Storage provider returned out-of-bounds key '{key}' outside BasePrefix '{_guard.BasePrefix}' / '{effectivePrefix}'.");
+        }
     }
 
     public void Dispose()

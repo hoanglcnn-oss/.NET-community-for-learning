@@ -72,6 +72,7 @@ builder.Services.AddScoped<ResourceRegistryService>();
 builder.Services.AddScoped<ResourceLifecycleService>();
 builder.Services.AddScoped<ResourceGarbageCollectionService>();
 builder.Services.AddScoped<ResourceAvailabilityVerificationService>();
+builder.Services.AddScoped<OrphanDiscoveryService>();
 builder.Services.AddScoped<ImageUploadPipelineService>();
 builder.Services.AddScoped<DocumentUploadPipelineService>();
 builder.Services.AddScoped<VideoUploadPipelineService>();

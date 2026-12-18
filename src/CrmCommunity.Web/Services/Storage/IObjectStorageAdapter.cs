@@ -6,6 +6,12 @@ public sealed record ObjectHeadResult(string Key, long ContentLength, string? Co
 
 public sealed record ObjectDeleteResult(string Key, int StatusCode, string? DeleteMarker);
 
+public sealed record StorageObjectSummary(string Key, long SizeBytes, DateTimeOffset LastModifiedUtc, string? ETag);
+
+public sealed record StorageObjectPage(IReadOnlyList<StorageObjectSummary> Objects, string? NextContinuationToken, bool IsTruncated);
+
+public sealed record StorageObjectListResult(IReadOnlyList<StorageObjectSummary> Objects, bool IsTruncated, int PagesFetched, string EffectivePrefix);
+
 public sealed record ObjectByteRange(long From, long To);
 
 public sealed class ObjectReadResult : IDisposable, IAsyncDisposable
@@ -55,4 +61,6 @@ public interface IObjectStorageAdapter
     string GetPresignedReadUrl(string key, TimeSpan? expiresIn = null);
     Task<ObjectDeleteResult> DeleteObjectAsync(string key, CancellationToken ct = default);
     Task<IReadOnlyList<string>> ListKeysAsync(string? subPrefix = null, int maxKeys = 100, CancellationToken ct = default);
+    Task<StorageObjectPage> ListObjectsPageAsync(string? subPrefix = null, int pageSize = 1000, string? continuationToken = null, CancellationToken ct = default);
+    Task<StorageObjectListResult> ListAllObjectsAsync(string? subPrefix = null, int pageSize = 1000, int maxObjects = 10_000, CancellationToken ct = default);
 }

@@ -176,4 +176,128 @@ public class S3ObjectStorageAdapterTests
         Assert.Throws<InvalidOperationException>(() => adapter.GetPresignedReadUrl("mxh/a.txt"));
         Assert.Throws<ArgumentOutOfRangeException>(() => adapter.GetPresignedReadUrl("poc_lab/a.txt", TimeSpan.FromSeconds(2)));
     }
+
+    [Fact]
+    public async Task ListAllObjectsAsync_PaginatesAcrossMultiplePages_AndValidatesMetadata()
+    {
+        var s3 = Substitute.For<IAmazonS3>();
+        var t1 = new DateTime(2026, 12, 17, 10, 0, 0, DateTimeKind.Utc);
+        var t2 = new DateTime(2026, 12, 17, 11, 0, 0, DateTimeKind.Utc);
+
+        s3.ListObjectsV2Async(
+                Arg.Is<ListObjectsV2Request>(r => r.Prefix == "poc_lab/mxh/LAB00001/" && r.ContinuationToken == null),
+                Arg.Any<CancellationToken>())
+            .Returns(new ListObjectsV2Response
+            {
+                IsTruncated = true,
+                NextContinuationToken = "tok-2",
+                S3Objects =
+                [
+                    new S3Object { Key = "poc_lab/mxh/LAB00001/a.webp", Size = 111, LastModified = t1, ETag = "\"e1\"" }
+                ]
+            });
+
+        s3.ListObjectsV2Async(
+                Arg.Is<ListObjectsV2Request>(r => r.Prefix == "poc_lab/mxh/LAB00001/" && r.ContinuationToken == "tok-2"),
+                Arg.Any<CancellationToken>())
+            .Returns(new ListObjectsV2Response
+            {
+                IsTruncated = false,
+                NextContinuationToken = null,
+                S3Objects =
+                [
+                    new S3Object { Key = "poc_lab/mxh/LAB00001/b.webp", Size = 222, LastModified = t2, ETag = "\"e2\"" }
+                ]
+            });
+
+        var adapter = new S3ObjectStorageAdapter(s3, CreateOptions(), new ObjectStorageBoundaryGuard("poc_lab/"));
+        var res = await adapter.ListAllObjectsAsync("mxh/LAB00001/", pageSize: 1, maxObjects: 100);
+
+        Assert.False(res.IsTruncated);
+        Assert.Equal(2, res.PagesFetched);
+        Assert.Equal("poc_lab/mxh/LAB00001/", res.EffectivePrefix);
+        Assert.Equal(2, res.Objects.Count);
+        Assert.Equal(("poc_lab/mxh/LAB00001/a.webp", 111L, "\"e1\""), (res.Objects[0].Key, res.Objects[0].SizeBytes, res.Objects[0].ETag));
+        Assert.Equal(new DateTimeOffset(t1), res.Objects[0].LastModifiedUtc);
+        Assert.Equal(("poc_lab/mxh/LAB00001/b.webp", 222L, "\"e2\""), (res.Objects[1].Key, res.Objects[1].SizeBytes, res.Objects[1].ETag));
+    }
+
+    [Fact]
+    public async Task ListAllObjectsAsync_RepeatedOrMissingContinuationToken_Throws()
+    {
+        var s3 = Substitute.For<IAmazonS3>();
+        s3.ListObjectsV2Async(Arg.Any<ListObjectsV2Request>(), Arg.Any<CancellationToken>())
+            .Returns(new ListObjectsV2Response
+            {
+                IsTruncated = true,
+                NextContinuationToken = "tok-repeat",
+                S3Objects = [new S3Object { Key = "poc_lab/a.webp", Size = 10 }]
+            });
+
+        var adapter = new S3ObjectStorageAdapter(s3, CreateOptions(), new ObjectStorageBoundaryGuard("poc_lab/"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            adapter.ListAllObjectsAsync(pageSize: 1, maxObjects: 100));
+
+        var s3Missing = Substitute.For<IAmazonS3>();
+        s3Missing.ListObjectsV2Async(Arg.Any<ListObjectsV2Request>(), Arg.Any<CancellationToken>())
+            .Returns(new ListObjectsV2Response
+            {
+                IsTruncated = true,
+                NextContinuationToken = null,
+                S3Objects = [new S3Object { Key = "poc_lab/a.webp", Size = 10 }]
+            });
+
+        var adapterMissing = new S3ObjectStorageAdapter(s3Missing, CreateOptions(), new ObjectStorageBoundaryGuard("poc_lab/"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            adapterMissing.ListAllObjectsAsync(pageSize: 1, maxObjects: 100));
+    }
+
+    [Fact]
+    public async Task ListObjectsPageAsync_RejectsKeyOutsideBasePrefix_OrOutsideRequestedSubPrefix()
+    {
+        var s3 = Substitute.For<IAmazonS3>();
+        var adapter = new S3ObjectStorageAdapter(s3, CreateOptions(), new ObjectStorageBoundaryGuard("poc_lab/"));
+
+        s3.ListObjectsV2Async(Arg.Is<ListObjectsV2Request>(r => r.Prefix == "poc_lab/"), Arg.Any<CancellationToken>())
+            .Returns(new ListObjectsV2Response
+            {
+                S3Objects = [new S3Object { Key = "mxh/outside/secret.webp", Size = 10 }]
+            });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => adapter.ListObjectsPageAsync());
+
+        // Inside BasePrefix ('poc_lab/') but outside requested subPrefix ('poc_lab/mxh/LAB00001/').
+        s3.ListObjectsV2Async(Arg.Is<ListObjectsV2Request>(r => r.Prefix == "poc_lab/mxh/LAB00001/"), Arg.Any<CancellationToken>())
+            .Returns(new ListObjectsV2Response
+            {
+                S3Objects = [new S3Object { Key = "poc_lab/mxh/LAB00002/other.webp", Size = 10 }]
+            });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => adapter.ListObjectsPageAsync("mxh/LAB00001/"));
+    }
+
+    [Fact]
+    public async Task ListAllObjectsAsync_TruncatesAtMaxObjects_ReportsIsTruncatedTrue()
+    {
+        var s3 = Substitute.For<IAmazonS3>();
+        s3.ListObjectsV2Async(Arg.Any<ListObjectsV2Request>(), Arg.Any<CancellationToken>())
+            .Returns(new ListObjectsV2Response
+            {
+                IsTruncated = true,
+                NextContinuationToken = "tok-2",
+                S3Objects =
+                [
+                    new S3Object { Key = "poc_lab/1.webp", Size = 10 },
+                    new S3Object { Key = "poc_lab/2.webp", Size = 20 },
+                    new S3Object { Key = "poc_lab/3.webp", Size = 30 }
+                ]
+            });
+
+        var adapter = new S3ObjectStorageAdapter(s3, CreateOptions(), new ObjectStorageBoundaryGuard("poc_lab/"));
+        var res = await adapter.ListAllObjectsAsync(pageSize: 3, maxObjects: 2);
+
+        Assert.True(res.IsTruncated);
+        Assert.Equal(2, res.Objects.Count);
+        Assert.Equal(1, res.PagesFetched);
+    }
 }

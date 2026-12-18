@@ -1,6 +1,7 @@
 # Slice 04 – Video Resource Processing | Benchmark & Verification Report
 
 - **Ngày thực hiện:** 18/12/2026
+- **Trạng thái:** **CLOSED — Accepted for PoC** (chốt trên commit `2076ae1`)
 - **Profile mặc định:** `video-hls-h264-v1` (version `1`) — `libx264` (`-preset veryfast -crf 23 -pix_fmt yuv420p`) + `aac` (`48 kHz`) + HLS VOD (`4s` MPEG-TS segments, `independent_segments`, relative URIs) + `poster.webp` (`libwebp` Q80), strict no-upscale theo cạnh ngắn, giới hạn upload `100 MiB` (`101 MiB` HTTP), `600s` duration, `3840x2160` orientation-independent, `MaxConcurrentJobs = 1`.
 - **Môi trường đo:** Intel Core i5-13500HX (`20` logical processors), Windows 11 (`Microsoft Windows NT 10.0.26200.0`), `Gyan.FFmpeg 9.1-full_build`, SQL Server 2022 Docker (`localhost,14333`), ClamAV 1.5.5 Docker (`127.0.0.1:3310`), VNPT S3 (`https://vnpt-s3.gdata.com.vn`, bucket `dofa`, prefix `poc_lab/`), Chromium Playwright + CDP.
 
@@ -62,7 +63,9 @@ Chạy trên Chromium (Playwright + CDP) kết nối Kestrel thật (`VideoProce
 
 ---
 
-## 4. Closure Readiness
+## 4. Closure Status (`Accepted for PoC @ 2076ae1`)
 
+- **Quyết định:** **Accepted for PoC** dựa trên commit `2076ae1`. Bảo toàn toàn bộ kết quả benchmark hiện hữu và giữ `video-hls-h264-v1` làm profile mặc định cho PoC (không phải production policy).
 - Toàn bộ 5 bước `4A → 4B → 4C → 4D → 4E` hoàn thành, pass đầy đủ pure unit tests và env-gated SQL/ClamAV/FFmpeg/VNPT S3/Playwright tests.
+- **Ràng buộc vận hành cho Benchmark Cleanup:** `PhaseBCleanupService` / `tools/ResourceLab.VideoBenchmark` cleanup là **công cụ bảo trì offline (offline maintenance tool)** và **tuyệt đối không được chạy đồng thời** với luồng upload của ứng dụng hoặc video worker đang hoạt động.
 - **Limitation còn lại (không phải blocker PoC):** `VideoProcessing:WorkerEnabled` mặc định là `false` để tránh tự động claim job trong test/CI; khi demo cần bật `VideoProcessing__WorkerEnabled=true` và `ObjectStorage__WriteEnabled=true`.

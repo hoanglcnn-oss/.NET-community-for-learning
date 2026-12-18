@@ -23,18 +23,22 @@ public sealed class ResourceLifecycleSqlServerTests
         public void Advance(TimeSpan delta) => _utcNow = _utcNow.Add(delta);
     }
 
+    internal static void ValidateDedicatedDatabaseName(string? catalog)
+    {
+        if (!string.Equals(catalog, DedicatedLifecycleDatabase, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Lifecycle SQL tests are strictly restricted to '{DedicatedLifecycleDatabase}', got '{catalog}'.");
+        }
+    }
+
     private static string GetConnectionString()
     {
         var explicitConn = Environment.GetEnvironmentVariable("RESOURCELAB_LIFECYCLE_SQL_CONNECTION");
         if (!string.IsNullOrWhiteSpace(explicitConn))
         {
             var explicitBuilder = new SqlConnectionStringBuilder(explicitConn);
-            if (string.Equals(explicitBuilder.InitialCatalog, "ResourceLabDb", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException(
-                    "Lifecycle SQL tests must NEVER run against the demo database 'ResourceLabDb'.");
-            }
-
+            ValidateDedicatedDatabaseName(explicitBuilder.InitialCatalog);
             return explicitBuilder.ConnectionString;
         }
 
@@ -45,12 +49,7 @@ public sealed class ResourceLifecycleSqlServerTests
             InitialCatalog = DedicatedLifecycleDatabase
         };
 
-        if (string.Equals(builder.InitialCatalog, "ResourceLabDb", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidOperationException(
-                "Lifecycle SQL tests must NEVER run against the demo database 'ResourceLabDb'.");
-        }
-
+        ValidateDedicatedDatabaseName(builder.InitialCatalog);
         return builder.ConnectionString;
     }
 

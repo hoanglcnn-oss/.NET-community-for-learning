@@ -28,18 +28,22 @@ public sealed class ResourceGarbageCollectionSqlServerTests
         public void Advance(TimeSpan delta) => _utcNow = _utcNow.Add(delta);
     }
 
+    internal static void ValidateDedicatedDatabaseName(string? catalog)
+    {
+        if (!string.Equals(catalog, DedicatedLifecycleDatabase, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Lifecycle GC SQL tests are strictly restricted to '{DedicatedLifecycleDatabase}', got '{catalog}'.");
+        }
+    }
+
     private static string GetConnectionString()
     {
         var explicitConn = Environment.GetEnvironmentVariable("RESOURCELAB_LIFECYCLE_SQL_CONNECTION");
         if (!string.IsNullOrWhiteSpace(explicitConn))
         {
             var explicitBuilder = new SqlConnectionStringBuilder(explicitConn);
-            if (string.Equals(explicitBuilder.InitialCatalog, "ResourceLabDb", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException(
-                    "Lifecycle GC SQL tests must NEVER run against the demo database 'ResourceLabDb'.");
-            }
-
+            ValidateDedicatedDatabaseName(explicitBuilder.InitialCatalog);
             return explicitBuilder.ConnectionString;
         }
 
@@ -50,12 +54,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
             InitialCatalog = DedicatedLifecycleDatabase
         };
 
-        if (string.Equals(builder.InitialCatalog, "ResourceLabDb", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidOperationException(
-                "Lifecycle GC SQL tests must NEVER run against the demo database 'ResourceLabDb'.");
-        }
-
+        ValidateDedicatedDatabaseName(builder.InitialCatalog);
         return builder.ConnectionString;
     }
 
@@ -340,7 +339,16 @@ public sealed class ResourceGarbageCollectionSqlServerTests
 
             var failKey2 = true;
             var failExpected = true;
+            var existingKeys = new HashSet<string>(StringComparer.Ordinal) { key1, key2, keyExpected };
             var storage = Substitute.For<IObjectStorageAdapter>();
+            storage.HeadObjectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns(callInfo =>
+                {
+                    var key = callInfo.ArgAt<string>(0);
+                    return existingKeys.Contains(key)
+                        ? Task.FromResult<ObjectHeadResult?>(new ObjectHeadResult(key, 1000, "image/webp", "\"e\""))
+                        : Task.FromResult<ObjectHeadResult?>(null);
+                });
             storage.DeleteObjectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
                 .Returns(callInfo =>
                 {
@@ -355,6 +363,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
                         throw new HttpRequestException("Simulated transient S3 failure on expected key.");
                     }
 
+                    existingKeys.Remove(key);
                     return Task.FromResult(new ObjectDeleteResult(key, 204, null));
                 });
 
@@ -653,6 +662,216 @@ public sealed class ResourceGarbageCollectionSqlServerTests
             Assert.Equal(AvailabilityVerificationOutcome.StatusChangedConcurrently, raceResult.Outcome);
             Assert.Equal(ResourceStatus.Deleting, raceResult.CurrentStatus);
             Assert.Equal(ResourceStatus.Deleting, (await db.Resources.AsNoTracking().SingleAsync(r => r.Id == resRaceId)).Status);
+        }
+        finally
+        {
+            await CleanupScopeAsync(scope);
+        }
+    }
+
+    [Fact]
+    public void DedicatedDatabaseGuard_AllowsOnlyLifecycleTestDatabase()
+    {
+        ResourceLifecycleSqlServerTests.ValidateDedicatedDatabaseName("ResourceLabDb_LifecycleTests");
+        ValidateDedicatedDatabaseName("resourcelabdb_lifecycletests");
+
+        Assert.Throws<InvalidOperationException>(() => ValidateDedicatedDatabaseName("ResourceLabDb"));
+        Assert.Throws<InvalidOperationException>(() => ValidateDedicatedDatabaseName("CrmCommunity"));
+        Assert.Throws<InvalidOperationException>(() => ValidateDedicatedDatabaseName("master"));
+        Assert.Throws<InvalidOperationException>(() => ValidateDedicatedDatabaseName(""));
+        Assert.Throws<InvalidOperationException>(() => ResourceLifecycleSqlServerTests.ValidateDedicatedDatabaseName("ResourceLabDb"));
+    }
+
+    [EnvFact("RUN_SQL_TESTS")]
+    public async Task RetryReconcile_HeadVerification_Reconciles404AfterSqlFailure_DoesNotTreat403OrTimeoutAsMissing_REV_5B_01()
+    {
+        var scope = "GC9-" + Guid.NewGuid().ToString("N")[..8];
+        try
+        {
+            var clock = new MutableTimeProvider(new DateTimeOffset(2026, 12, 18, 6, 0, 0, TimeSpan.Zero));
+            await using var db = CreateContext();
+            await db.Database.MigrateAsync();
+
+            var (resId, _, key1, key2) = await SeedTwoObjectReadyImageAsync(db, clock, scope, 1000, 2000);
+            var key3 = $"poc_lab/mxh/{scope}/images/{resId:N}/extra.webp";
+            var registry = new ResourceRegistryService(db, clock);
+            await registry.RecordExpectedObjectsAsync(resId, [new ExpectedResourceObject(key3, "extra", "image/webp", false)]);
+            await registry.MarkObjectStoredAsync(resId, key3, 500, NewSha256Hex());
+            await registry.MarkObjectVerifiedAsync(resId, key3);
+
+            // Simulate prior SQL failure after DELETE: Resource is Deleting, all 3 objects are still DeletePending.
+            await db.Resources.Where(r => r.Id == resId).ExecuteUpdateAsync(s => s
+                .SetProperty(r => r.Status, ResourceStatus.Deleting)
+                .SetProperty(r => r.DeleteAttemptCount, 1));
+            await db.ResourceObjects.Where(o => o.ResourceId == resId).ExecuteUpdateAsync(s => s
+                .SetProperty(o => o.Status, ResourceObjectStatus.DeletePending));
+
+            // key1: already gone on S3 (404) -> should reconcile with 0 DeleteObjectAsync calls.
+            // key2: 403 on Retry 1, Timeout on Retry 2, then 404 on Retry 3.
+            // key3: still exists on S3 -> DeleteObjectAsync -> post-HEAD 404.
+            var key2Mode = "403";
+            var key3Exists = true;
+            var deleteCalls = new List<string>();
+
+            var storage = Substitute.For<IObjectStorageAdapter>();
+            storage.HeadObjectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns(callInfo =>
+                {
+                    var key = callInfo.ArgAt<string>(0);
+                    if (key == key1)
+                    {
+                        return Task.FromResult<ObjectHeadResult?>(null);
+                    }
+
+                    if (key == key2)
+                    {
+                        return key2Mode switch
+                        {
+                            "403" => throw new AmazonS3Exception("AccessDenied") { StatusCode = HttpStatusCode.Forbidden },
+                            "timeout" => throw new TimeoutException("HEAD timed out"),
+                            _ => Task.FromResult<ObjectHeadResult?>(null)
+                        };
+                    }
+
+                    if (key == key3)
+                    {
+                        return key3Exists
+                            ? Task.FromResult<ObjectHeadResult?>(new ObjectHeadResult(key3, 500, "image/webp", "\"e3\""))
+                            : Task.FromResult<ObjectHeadResult?>(null);
+                    }
+
+                    return Task.FromResult<ObjectHeadResult?>(null);
+                });
+
+            storage.DeleteObjectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns(callInfo =>
+                {
+                    var key = callInfo.ArgAt<string>(0);
+                    deleteCalls.Add(key);
+                    if (key == key3)
+                    {
+                        key3Exists = false;
+                    }
+
+                    return Task.FromResult(new ObjectDeleteResult(key, 204, null));
+                });
+
+            var gc = CreateGcService(db, storage, clock, new LifecycleOptions { PhysicalDeleteEnabled = true, MaxDeleteRetries = 3 });
+
+            // Retry 1 (Attempt 2): key1 reconciled via 404 (1000), key3 deleted + post-HEAD 404 (500), key2 throws 403 -> Deleting.
+            var r1 = await gc.RetryDeletingResourcesAsync();
+            var item1 = Assert.Single(r1.Items, i => i.ResourceId == resId);
+            Assert.False(item1.Completed);
+            Assert.Equal(ResourceStatus.Deleting, item1.FinalStatus);
+            Assert.Equal(1500, item1.LogicalReclaimedBytes);
+            Assert.Single(deleteCalls);
+            Assert.Equal(key3, deleteCalls[0]);
+
+            // Retry 2 (Attempt 3): key2 throws Timeout -> must NOT mark Deleted, must NOT double-count key1/key3.
+            key2Mode = "timeout";
+            var r2 = await gc.RetryDeletingResourcesAsync();
+            var item2 = Assert.Single(r2.Items, i => i.ResourceId == resId);
+            Assert.False(item2.Completed);
+            Assert.Equal(ResourceStatus.Deleting, item2.FinalStatus);
+            Assert.Equal(0, item2.LogicalReclaimedBytes);
+
+            // Retry 3 (forceRetryMaxed = true): key2 now 404 -> reconciled (2000) without DeleteObjectAsync, Resource -> Deleted.
+            key2Mode = "404";
+            var r3 = await gc.RetryDeletingResourcesAsync(forceRetryMaxed: true);
+            var item3 = Assert.Single(r3.Items, i => i.ResourceId == resId);
+            Assert.True(item3.Completed);
+            Assert.Equal(ResourceStatus.Deleted, item3.FinalStatus);
+            Assert.Equal(2000, item3.LogicalReclaimedBytes);
+            Assert.Single(deleteCalls); // Still only key3 ever called DeleteObjectAsync.
+        }
+        finally
+        {
+            await CleanupScopeAsync(scope);
+        }
+    }
+
+    [EnvFact("RUN_SQL_TESTS")]
+    public async Task BatchSelection_DoesNotStarveEligibleOrRetryableResources_REV_5B_02()
+    {
+        var scope = "GC10-" + Guid.NewGuid().ToString("N")[..8];
+        try
+        {
+            var clock = new MutableTimeProvider(new DateTimeOffset(2026, 12, 18, 6, 0, 0, TimeSpan.Zero));
+            await using var db = CreateContext();
+            await db.Database.MigrateAsync();
+
+            var registry = new ResourceRegistryService(db, clock);
+            var lifecycle = new ResourceLifecycleService(db, registry, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), clock);
+
+            // Seed 3 older blocked resources: (1) Held PendingDeletion, (2) Retained SoftDeleted, (3) Un-graced Failed.
+            var (heldId, heldAtt, _, _) = await SeedTwoObjectReadyImageAsync(db, clock, scope);
+            await lifecycle.ReleaseAttachmentAsync(heldAtt, allowEarlyRelease: true);
+            await lifecycle.SetResourceHoldAsync(heldId, true, null, "Hold blocker");
+
+            var (retainedId, retainedAtt, _, _) = await SeedTwoObjectReadyImageAsync(db, clock, scope);
+            await lifecycle.SoftDeleteAttachmentAsync(retainedAtt);
+
+            var failedRes = await registry.ReserveOrReuseAsync(new ReserveResourceRequest(
+                "mxh", scope, ResourceObjectType.Documents, NewSha256Hex(), 1024, "doc-pdf-lossless-v1", "1", "post-f", scope, "f.pdf"));
+            await registry.MarkFailedAsync(failedRes.ResourceId);
+
+            // Advance 1 minute -> failed still within 1h grace, retained still within 7d retention.
+            clock.Advance(TimeSpan.FromMinutes(1));
+
+            // Seed 1 newer eligible PendingDeletion resource.
+            var (eligibleId, eligibleAtt, _, _) = await SeedTwoObjectReadyImageAsync(db, clock, scope);
+            await lifecycle.ReleaseAttachmentAsync(eligibleAtt, allowEarlyRelease: true);
+
+            var storage = Substitute.For<IObjectStorageAdapter>();
+            storage.HeadObjectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns((ObjectHeadResult?)null);
+            storage.DeleteObjectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns(callInfo => Task.FromResult(new ObjectDeleteResult(callInfo.ArgAt<string>(0), 204, null)));
+
+            var gc = CreateGcService(db, storage, clock, new LifecycleOptions
+            {
+                PhysicalDeleteEnabled = true,
+                DeleteBatchSize = 1,
+                MaxDeleteRetries = 3
+            });
+
+            // Dry-run with maxCount = 1 must still find the newer eligible resource.
+            var preview = await gc.PreviewEligibleForGcAsync(maxCount: 1);
+            Assert.Contains(preview.Eligible, e => e.ResourceId == eligibleId);
+
+            // GC with maxBatchSize = 1 must NOT be starved by the 3 older blocked resources.
+            var gcReport = await gc.RunGarbageCollectionAsync(maxBatchSize: 1);
+            Assert.Equal(1, gcReport.CompletedCount);
+            Assert.Contains(gcReport.Items, i => i.ResourceId == eligibleId && i.Completed);
+
+            // Now seed 2 older exhausted Deleting resources (attempt=3) + 1 newer retryable Deleting resource (attempt=1).
+            var (ex1, ex1Att, _, _) = await SeedTwoObjectReadyImageAsync(db, clock, scope);
+            await lifecycle.ReleaseAttachmentAsync(ex1Att, allowEarlyRelease: true);
+            await db.Resources.Where(r => r.Id == ex1).ExecuteUpdateAsync(s => s
+                .SetProperty(r => r.Status, ResourceStatus.Deleting)
+                .SetProperty(r => r.DeleteAttemptCount, 3));
+
+            var (ex2, ex2Att, _, _) = await SeedTwoObjectReadyImageAsync(db, clock, scope);
+            await lifecycle.ReleaseAttachmentAsync(ex2Att, allowEarlyRelease: true);
+            await db.Resources.Where(r => r.Id == ex2).ExecuteUpdateAsync(s => s
+                .SetProperty(r => r.Status, ResourceStatus.Deleting)
+                .SetProperty(r => r.DeleteAttemptCount, 3));
+
+            clock.Advance(TimeSpan.FromSeconds(5));
+            var (retryableId, retryableAtt, _, _) = await SeedTwoObjectReadyImageAsync(db, clock, scope);
+            await lifecycle.ReleaseAttachmentAsync(retryableAtt, allowEarlyRelease: true);
+            await db.Resources.Where(r => r.Id == retryableId).ExecuteUpdateAsync(s => s
+                .SetProperty(r => r.Status, ResourceStatus.Deleting)
+                .SetProperty(r => r.DeleteAttemptCount, 1));
+            await db.ResourceObjects.Where(o => o.ResourceId == retryableId).ExecuteUpdateAsync(s => s
+                .SetProperty(o => o.Status, ResourceObjectStatus.DeletePending));
+
+            var retryReport = await gc.RetryDeletingResourcesAsync(forceRetryMaxed: false, maxBatchSize: 1);
+            Assert.True(retryReport.ExhaustedRetrySkippedCount >= 2);
+            Assert.Equal(1, retryReport.CompletedCount);
+            Assert.Contains(retryReport.Items, i => i.ResourceId == retryableId && i.Completed);
+            Assert.Equal(ResourceStatus.Deleting, (await db.Resources.AsNoTracking().SingleAsync(r => r.Id == ex1)).Status);
+            Assert.Equal(ResourceStatus.Deleting, (await db.Resources.AsNoTracking().SingleAsync(r => r.Id == ex2)).Status);
         }
         finally
         {

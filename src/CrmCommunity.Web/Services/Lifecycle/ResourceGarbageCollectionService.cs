@@ -101,62 +101,64 @@ public sealed class ResourceGarbageCollectionService(
 
         var limit = Math.Clamp(maxCount ?? _options.DeleteBatchSize, 1, 500);
         var now = timeProvider.GetUtcNow();
+        var failedCutoff = now - _options.FailedGracePeriod;
 
-        var resources = await db.Resources
-            .AsNoTracking()
-            .Where(r => r.Status == ResourceStatus.PendingDeletion || r.Status == ResourceStatus.Failed)
+        // REV-5B-02: Filter eligible candidates in SQL before .Take(limit) so older blocked resources cannot starve eligible ones.
+        var eligibleResources = await BuildEligibleResourcesQuery(now, failedCutoff)
             .OrderBy(r => r.UpdatedAtUtc)
             .Take(limit)
             .ToListAsync(ct);
 
-        if (resources.Count == 0)
+        var eligibleIds = eligibleResources.Select(r => r.Id).ToHashSet();
+
+        var blockedResources = await db.Resources
+            .AsNoTracking()
+            .Where(r => (r.Status == ResourceStatus.PendingDeletion || r.Status == ResourceStatus.Failed) &&
+                        !eligibleIds.Contains(r.Id))
+            .OrderBy(r => r.UpdatedAtUtc)
+            .Take(limit)
+            .ToListAsync(ct);
+
+        if (eligibleResources.Count == 0 && blockedResources.Count == 0)
         {
             return new GcDryRunReport(now, [], [], 0, PhysicalReclamationClaimed: false);
         }
 
-        var resourceIds = resources.Select(r => r.Id).ToList();
+        var eligibleObjectsByResource = eligibleIds.Count == 0
+            ? new Dictionary<Guid, List<ResourceObject>>()
+            : (await db.ResourceObjects
+                .AsNoTracking()
+                .Where(o => eligibleIds.Contains(o.ResourceId) && o.Status != ResourceObjectStatus.Deleted)
+                .ToListAsync(ct))
+                .GroupBy(o => o.ResourceId)
+                .ToDictionary(g => g.Key, g => g.ToList());
 
-        var attachmentsByResource = (await db.Attachments
-            .AsNoTracking()
-            .Where(a => resourceIds.Contains(a.ResourceId))
-            .ToListAsync(ct))
-            .GroupBy(a => a.ResourceId)
-            .ToDictionary(g => g.Key, g => g.ToList());
+        var blockedIds = blockedResources.Select(r => r.Id).ToList();
+        var blockedAttachmentsByResource = blockedIds.Count == 0
+            ? new Dictionary<Guid, List<ResourceAttachment>>()
+            : (await db.Attachments
+                .AsNoTracking()
+                .Where(a => blockedIds.Contains(a.ResourceId))
+                .ToListAsync(ct))
+                .GroupBy(a => a.ResourceId)
+                .ToDictionary(g => g.Key, g => g.ToList());
 
-        var activeJobsByResource = (await db.ResourceJobs
-            .AsNoTracking()
-            .Where(j => j.ResourceId.HasValue &&
-                        resourceIds.Contains(j.ResourceId.Value) &&
-                        (j.Status == ResourceJobStatus.Queued || j.Status == ResourceJobStatus.Running))
-            .GroupBy(j => j.ResourceId!.Value)
-            .Select(g => new { ResourceId = g.Key, Count = g.Count() })
-            .ToListAsync(ct))
-            .ToDictionary(x => x.ResourceId, x => x.Count);
+        var blockedJobsByResource = blockedIds.Count == 0
+            ? new Dictionary<Guid, int>()
+            : (await db.ResourceJobs
+                .AsNoTracking()
+                .Where(j => j.ResourceId.HasValue &&
+                            blockedIds.Contains(j.ResourceId.Value) &&
+                            (j.Status == ResourceJobStatus.Queued || j.Status == ResourceJobStatus.Running))
+                .GroupBy(j => j.ResourceId!.Value)
+                .Select(g => new { ResourceId = g.Key, Count = g.Count() })
+                .ToListAsync(ct))
+                .ToDictionary(x => x.ResourceId, x => x.Count);
 
-        var objectsByResource = (await db.ResourceObjects
-            .AsNoTracking()
-            .Where(o => resourceIds.Contains(o.ResourceId) && o.Status != ResourceObjectStatus.Deleted)
-            .ToListAsync(ct))
-            .GroupBy(o => o.ResourceId)
-            .ToDictionary(g => g.Key, g => g.ToList());
-
-        var eligible = new List<GcDryRunCandidate>();
-        var blocked = new List<GcDryRunBlockedItem>();
-
-        foreach (var resource in resources)
+        var eligible = new List<GcDryRunCandidate>(eligibleResources.Count);
+        foreach (var resource in eligibleResources)
         {
-            var attachments = attachmentsByResource.GetValueOrDefault(resource.Id) ?? [];
-            var activeJobs = activeJobsByResource.GetValueOrDefault(resource.Id);
-
-            // Evaluate retention expiry purely in-memory; never mutate SQL during dry-run.
-            var (blockReason, eligibleAfter) = EvaluateEligibilityInMemory(resource, attachments, activeJobs, now);
-            if (blockReason != GcBlockReason.None)
-            {
-                blocked.Add(new GcDryRunBlockedItem(resource.Id, resource.Status, blockReason, eligibleAfter));
-                continue;
-            }
-
-            var objs = objectsByResource.GetValueOrDefault(resource.Id) ?? [];
+            var objs = eligibleObjectsByResource.GetValueOrDefault(resource.Id) ?? [];
             var storedOrVerified = objs.Where(IsCountableStoredObject).ToList();
             var expectedOnlyCount = objs.Count - storedOrVerified.Count;
             var logicalBytes = storedOrVerified.Sum(o => o.SizeBytes);
@@ -170,6 +172,20 @@ public sealed class ResourceGarbageCollectionService(
                 storedOrVerified.Count,
                 expectedOnlyCount,
                 logicalBytes));
+        }
+
+        var blocked = new List<GcDryRunBlockedItem>(blockedResources.Count);
+        foreach (var resource in blockedResources)
+        {
+            var attachments = blockedAttachmentsByResource.GetValueOrDefault(resource.Id) ?? [];
+            var activeJobs = blockedJobsByResource.GetValueOrDefault(resource.Id);
+
+            // Evaluate retention expiry purely in-memory; never mutate SQL during dry-run.
+            var (blockReason, eligibleAfter) = EvaluateEligibilityInMemory(resource, attachments, activeJobs, now);
+            if (blockReason != GcBlockReason.None)
+            {
+                blocked.Add(new GcDryRunBlockedItem(resource.Id, resource.Status, blockReason, eligibleAfter));
+            }
         }
 
         return new GcDryRunReport(
@@ -188,10 +204,10 @@ public sealed class ResourceGarbageCollectionService(
 
         var batchLimit = Math.Clamp(maxBatchSize ?? _options.DeleteBatchSize, 1, _options.DeleteBatchSize);
         var now = timeProvider.GetUtcNow();
+        var failedCutoff = now - _options.FailedGracePeriod;
 
-        var candidateIds = await db.Resources
-            .AsNoTracking()
-            .Where(r => r.Status == ResourceStatus.PendingDeletion || r.Status == ResourceStatus.Failed)
+        // REV-5B-02: Filter eligible candidates in SQL before .Take(batchLimit) so blocked resources never starve eligible ones.
+        var candidateIds = await BuildEligibleResourcesQuery(now, failedCutoff)
             .OrderBy(r => r.UpdatedAtUtc)
             .Take(batchLimit)
             .Select(r => r.Id)
@@ -259,6 +275,7 @@ public sealed class ResourceGarbageCollectionService(
                     resourceId,
                     claim.ExpectedPrefix,
                     claim.ObjectsToDelete,
+                    verifyWithHead: false,
                     ct);
                 items.Add(execResult);
 
@@ -302,9 +319,17 @@ public sealed class ResourceGarbageCollectionService(
         var batchLimit = Math.Clamp(maxBatchSize ?? _options.DeleteBatchSize, 1, _options.DeleteBatchSize);
         var now = timeProvider.GetUtcNow();
 
+        // REV-5B-02: Filter retryable resources in SQL before .Take(batchLimit) so exhausted resources never starve retryable ones.
+        var exhaustedRetrySkippedCount = forceRetryMaxed
+            ? 0
+            : await db.Resources
+                .AsNoTracking()
+                .CountAsync(r => r.Status == ResourceStatus.Deleting && r.DeleteAttemptCount >= _options.MaxDeleteRetries, ct);
+
         var deletingIds = await db.Resources
             .AsNoTracking()
-            .Where(r => r.Status == ResourceStatus.Deleting)
+            .Where(r => r.Status == ResourceStatus.Deleting &&
+                        (forceRetryMaxed || r.DeleteAttemptCount < _options.MaxDeleteRetries))
             .OrderBy(r => r.UpdatedAtUtc)
             .Take(batchLimit)
             .Select(r => r.Id)
@@ -316,7 +341,6 @@ public sealed class ResourceGarbageCollectionService(
         var partialOrFailedCount = 0;
         var skippedInProgressCount = 0;
         var skippedNotEligibleCount = 0;
-        var exhaustedRetrySkippedCount = 0;
 
         foreach (var resourceId in deletingIds)
         {
@@ -379,6 +403,7 @@ public sealed class ResourceGarbageCollectionService(
                     resourceId,
                     claim.ExpectedPrefix,
                     claim.ObjectsToDelete,
+                    verifyWithHead: true,
                     ct);
                 items.Add(execResult);
 
@@ -554,6 +579,7 @@ public sealed class ResourceGarbageCollectionService(
         Guid resourceId,
         string expectedPrefix,
         IReadOnlyList<DeleteObjectTarget> targets,
+        bool verifyWithHead,
         CancellationToken ct)
     {
         var verifiedDeleted = 0;
@@ -575,11 +601,41 @@ public sealed class ResourceGarbageCollectionService(
 
                 boundaryGuard.EnsureDeleteAllowed(target.ObjectKey);
 
-                var delResult = await storage.DeleteObjectAsync(target.ObjectKey, ct);
-                if (delResult.StatusCode < 200 || delResult.StatusCode >= 300)
+                string? observedDeleteMarker = null;
+
+                if (verifyWithHead)
                 {
-                    throw new InvalidOperationException(
-                        $"Storage DELETE returned non-2xx status {delResult.StatusCode} for '{target.ObjectKey}'.");
+                    // REV-5B-01: Pre-check via HEAD; 403/timeout throws and stays DeletePending. Only confirmed 404 reconciles without DELETE.
+                    var preHead = await storage.HeadObjectAsync(target.ObjectKey, ct);
+                    if (preHead is not null)
+                    {
+                        var delResult = await storage.DeleteObjectAsync(target.ObjectKey, ct);
+                        if (delResult.StatusCode < 200 || delResult.StatusCode >= 300)
+                        {
+                            throw new InvalidOperationException(
+                                $"Storage DELETE returned non-2xx status {delResult.StatusCode} for '{target.ObjectKey}'.");
+                        }
+
+                        observedDeleteMarker = delResult.DeleteMarker;
+
+                        var postHead = await storage.HeadObjectAsync(target.ObjectKey, ct);
+                        if (postHead is not null)
+                        {
+                            throw new InvalidOperationException(
+                                $"Post-DELETE HEAD verification still sees '{target.ObjectKey}' on storage.");
+                        }
+                    }
+                }
+                else
+                {
+                    var delResult = await storage.DeleteObjectAsync(target.ObjectKey, ct);
+                    if (delResult.StatusCode < 200 || delResult.StatusCode >= 300)
+                    {
+                        throw new InvalidOperationException(
+                            $"Storage DELETE returned non-2xx status {delResult.StatusCode} for '{target.ObjectKey}'.");
+                    }
+
+                    observedDeleteMarker = delResult.DeleteMarker;
                 }
 
                 var deleteNow = timeProvider.GetUtcNow();
@@ -592,12 +648,12 @@ public sealed class ResourceGarbageCollectionService(
                     .ExecuteUpdateAsync(s => s
                         .SetProperty(o => o.Status, ResourceObjectStatus.Deleted)
                         .SetProperty(o => o.DeletedAtUtc, deleteNow)
-                        .SetProperty(o => o.DeleteMarker, delResult.DeleteMarker)
+                        .SetProperty(o => o.DeleteMarker, observedDeleteMarker)
                         .SetProperty(o => o.LastDeleteError, (string?)null), ct);
 
                 if (affected == 1)
                 {
-                    if (!string.IsNullOrWhiteSpace(delResult.DeleteMarker))
+                    if (!string.IsNullOrWhiteSpace(observedDeleteMarker))
                     {
                         deleteMarkersObserved++;
                     }
@@ -731,6 +787,20 @@ public sealed class ResourceGarbageCollectionService(
             deleteMarkersObserved,
             pendingDetail);
     }
+
+    private IQueryable<Resource> BuildEligibleResourcesQuery(DateTimeOffset now, DateTimeOffset failedCutoff) =>
+        db.Resources
+            .AsNoTracking()
+            .Where(r =>
+                (r.Status == ResourceStatus.PendingDeletion ||
+                 (r.Status == ResourceStatus.Failed && r.UpdatedAtUtc <= failedCutoff)) &&
+                !(r.IsOnHold && (r.HoldUntilUtc == null || r.HoldUntilUtc > now)) &&
+                !db.Attachments.Any(a => a.ResourceId == r.Id &&
+                    (a.Status == ResourceAttachmentStatus.Active ||
+                     (a.Status == ResourceAttachmentStatus.SoftDeleted &&
+                      (a.RetainUntilUtc == null || a.RetainUntilUtc > now)))) &&
+                !db.ResourceJobs.Any(j => j.ResourceId == r.Id &&
+                    (j.Status == ResourceJobStatus.Queued || j.Status == ResourceJobStatus.Running)));
 
     private (bool IsValid, string ExpectedPrefix, string? Error) ValidateInventoryAndBoundary(
         Resource resource,

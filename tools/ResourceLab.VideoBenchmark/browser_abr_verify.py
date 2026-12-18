@@ -6,7 +6,15 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 
-def upload_and_wait_job(page, base_url: str, file_path: Path, context_id: str) -> dict:
+def upload_and_wait_job(
+    page,
+    base_url: str,
+    file_path: Path,
+    owner_scope: str,
+    context_id: str,
+    uploaded: list,
+    persist_report,
+) -> dict:
     # Use browser context API request (shares auth cookies)
     with open(file_path, "rb") as f:
         data_bytes = f.read()
@@ -14,7 +22,7 @@ def upload_and_wait_job(page, base_url: str, file_path: Path, context_id: str) -
     resp = page.request.post(
         f"{base_url}/resourcelab/videos/upload",
         multipart={
-            "ownerScope": "LAB00001",
+            "ownerScope": owner_scope,
             "contextId": context_id,
             "file": {
                 "name": file_path.name,
@@ -29,15 +37,29 @@ def upload_and_wait_job(page, base_url: str, file_path: Path, context_id: str) -
     outcome = body["outcome"]
     resource_id = body["resourceId"]
 
+    entry = {
+        "file": file_path.name,
+        "outcome": outcome,
+        "createdByBenchmark": outcome == "QueuedNew",
+        "ownerScope": owner_scope,
+        "contextId": context_id,
+        "resourceId": resource_id,
+        "attachmentId": body.get("attachmentId"),
+        "jobId": body.get("jobId"),
+        "status": "Ready" if outcome in ("ReusedReady", "RestoredFromPendingDeletion") else "Reserved",
+        "jobElapsedSec": 0.0,
+    }
+    uploaded.append(entry)
+    # Persist immediately after reservation, before job polling, so interrupted runs remain cleanable.
+    persist_report()
+
     if outcome in ("ReusedReady", "RestoredFromPendingDeletion"):
-        return {
-            "file": file_path.name,
-            "outcome": outcome,
-            "resourceId": resource_id,
-            "attachmentId": body["attachmentId"],
-            "jobId": None,
-            "jobElapsedSec": 0.0,
-        }
+        return entry
+
+    if outcome == "AlreadyPending":
+        entry["status"] = "AlreadyPending"
+        persist_report()
+        raise RuntimeError(f"Upload {file_path.name} returned AlreadyPending (resourceId={resource_id}); refusing to wait/claim.")
 
     job_id = body["jobId"]
     t0 = time.time()
@@ -46,18 +68,21 @@ def upload_and_wait_job(page, base_url: str, file_path: Path, context_id: str) -
         assert jr.status == 200, f"Job poll failed: HTTP {jr.status}"
         jb = jr.json()
         if jb["status"] == "Succeeded":
-            return {
-                "file": file_path.name,
-                "outcome": outcome,
-                "resourceId": resource_id,
-                "attachmentId": jb["attachmentId"],
-                "jobId": job_id,
-                "jobElapsedSec": round(time.time() - t0, 2),
-            }
+            entry["attachmentId"] = jb["attachmentId"]
+            entry["status"] = "Succeeded"
+            entry["jobElapsedSec"] = round(time.time() - t0, 2)
+            persist_report()
+            return entry
         if jb["status"] == "Failed":
+            entry["status"] = "Failed"
+            entry["jobElapsedSec"] = round(time.time() - t0, 2)
+            persist_report()
             raise RuntimeError(f"Job {job_id} for {file_path.name} failed: {jb.get('errorSummary')}")
         time.sleep(1.5)
 
+    entry["status"] = "TimedOut"
+    entry["jobElapsedSec"] = round(time.time() - t0, 2)
+    persist_report()
     raise TimeoutError(f"Timed out waiting for job {job_id} ({file_path.name})")
 
 
@@ -123,15 +148,27 @@ def main():
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--assets-dir", required=True)
     parser.add_argument("--out-json", required=True)
+    parser.add_argument("--owner-scope", default="LAB00002")
     args = parser.parse_args()
 
     base_url = args.base_url.rstrip("/")
     assets_dir = Path(args.assets_dir)
+    owner_scope = args.owner_scope.strip()
     run_id = str(int(time.time()))
+    context_id = f"bench-4e-{run_id}"
 
     hls_requests = []
     uploaded = []
-    report = {"runId": run_id, "uploadedResources": uploaded}
+    report = {
+        "runId": run_id,
+        "ownerScope": owner_scope,
+        "contextId": context_id,
+        "uploadedResources": uploaded,
+    }
+
+    def persist_report():
+        Path(args.out_json).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out_json).write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     try:
         with sync_playwright() as p:
@@ -148,7 +185,7 @@ def main():
                     hls_requests.append({
                         "url": url.replace(base_url, ""),
                         "status": resp.status,
-                        "bytes": int(cl) if cl and cl.isdigit() else 0,
+                        "contentLengthBytes": int(cl) if cl and cl.isdigit() else 0,
                         "cacheControl": resp.headers.get("cache-control", ""),
                     })
 
@@ -163,9 +200,16 @@ def main():
 
             # 2. Upload & wait for 4C worker on vid02, vid06, vid01
             for fname in ["vid02.mp4", "vid06.mp4", "vid01.mp4"]:
-                u = upload_and_wait_job(page, base_url, assets_dir / fname, f"bench-4e-{run_id}")
-                uploaded.append(u)
-                print(f"Uploaded & processed {fname}: att={u['attachmentId']}, jobElapsed={u['jobElapsedSec']}s")
+                u = upload_and_wait_job(
+                    page,
+                    base_url,
+                    assets_dir / fname,
+                    owner_scope,
+                    context_id,
+                    uploaded,
+                    persist_report,
+                )
+                print(f"Uploaded & processed {fname}: outcome={u['outcome']}, att={u['attachmentId']}, jobElapsed={u['jobElapsedSec']}s")
 
             att_vid02 = uploaded[0]["attachmentId"]
             att_vid06 = uploaded[1]["attachmentId"]
@@ -324,6 +368,8 @@ def main():
 
         report = {
             "runId": run_id,
+            "ownerScope": owner_scope,
+            "contextId": context_id,
             "uploadedResources": uploaded,
             "posterChecks": poster_ok,
             "playbackChecks": {
@@ -342,14 +388,14 @@ def main():
                 "upshiftedTo720p": upshifted,
                 "events": abr_summary,
                 "totalHlsRequests": len(hls_requests),
-                "totalDeliveredBytes": sum(r["bytes"] for r in hls_requests),
+                "sumContentLengthBytes": sum(r["contentLengthBytes"] for r in hls_requests),
+                "transferMetricNote": "Sum of HTTP Content-Length response headers across observed HLS responses, not actual wire-transferred bytes.",
                 "seg720Count": len(seg_720_reqs),
                 "seg360Count": len(seg_360_reqs),
             },
         }
     finally:
-        Path(args.out_json).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.out_json).write_text(json.dumps(report, indent=2), encoding="utf-8")
+        persist_report()
         print(f"Saved Phase B JSON: {args.out_json}")
 
 

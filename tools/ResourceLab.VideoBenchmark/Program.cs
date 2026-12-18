@@ -8,7 +8,13 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
 
-var repoRoot = FindRepoRoot();
+namespace ResourceLab.VideoBenchmark;
+
+internal static class Program
+{
+    public static async Task<int> Main(string[] args)
+    {
+        var repoRoot = FindRepoRoot();
 if (args.Length >= 2 && string.Equals(args[0], "--cleanup", StringComparison.Ordinal))
 {
     return await CleanupPhaseBAsync(repoRoot, Path.GetFullPath(args[1]));
@@ -116,7 +122,7 @@ foreach (var fileName in validFiles)
 
         var durationSec = inspection.DurationSeconds;
         var realtimeFactor = sw.Elapsed.TotalSeconds > 0 ? durationSec / sw.Elapsed.TotalSeconds : 0;
-        var peakTempBytes = inspection.FileSizeBytes + procResult.TotalOutputBytes;
+        var estimatedTempBytes = inspection.FileSizeBytes + procResult.TotalOutputBytes;
 
         var rungDetails = procResult.Renditions.Select(r =>
         {
@@ -147,10 +153,11 @@ foreach (var fileName in validFiles)
             ElapsedMs = procResult.ElapsedMs,
             RealtimeFactor = Math.Round(realtimeFactor, 2),
             HostCpuSec = Math.Round(hostCpuSec, 3),
-            HostPeakRamMB = Math.Round(hostPeakWs / 1048576.0, 2),
-            ChildFfmpegCpuSec = Math.Round(childCpuSec, 3),
-            ChildFfmpegPeakRamMB = Math.Round(childPeakWsBytes / 1048576.0, 2),
-            PeakTempWorkspaceBytes = peakTempBytes,
+            HostSampledPeakRamMB = Math.Round(hostPeakWs / 1048576.0, 2),
+            SampledChildFfmpegCpuSec = Math.Round(childCpuSec, 3),
+            SampledChildFfmpegPeakRamMB = Math.Round(childPeakWsBytes / 1048576.0, 2),
+            SamplingIntervalMs = 100,
+            EstimatedTempWorkspaceBytes = estimatedTempBytes,
             PosterBytes = procResult.PosterSizeBytes,
             MasterPlaylistBytes = procResult.MasterPlaylistSizeBytes,
             TotalHlsBytes = procResult.TotalOutputBytes,
@@ -160,7 +167,7 @@ foreach (var fileName in validFiles)
 
         results.Add(entry);
         Console.WriteLine(
-            $"{fileName}: src={inspection.FileSizeBytes / 1048576.0:F2}MiB | out={procResult.TotalOutputBytes / 1048576.0:F2}MiB ({entry.HlsToSourceRatio:F2}x) | elapsed={procResult.ElapsedMs}ms ({entry.RealtimeFactor:F2}x RT) | childCPU={entry.ChildFfmpegCpuSec:F2}s childRAM={entry.ChildFfmpegPeakRamMB:F1}MB | hostCPU={entry.HostCpuSec:F3}s hostRAM={entry.HostPeakRamMB:F1}MB");
+            $"{fileName}: src={inspection.FileSizeBytes / 1048576.0:F2}MiB | out={procResult.TotalOutputBytes / 1048576.0:F2}MiB ({entry.HlsToSourceRatio:F2}x) | elapsed={procResult.ElapsedMs}ms ({entry.RealtimeFactor:F2}x RT) | sampledChildCPU={entry.SampledChildFfmpegCpuSec:F2}s sampledChildRAM={entry.SampledChildFfmpegPeakRamMB:F1}MB | hostCPU={entry.HostCpuSec:F3}s sampledHostRAM={entry.HostSampledPeakRamMB:F1}MB | estTemp={entry.EstimatedTempWorkspaceBytes / 1048576.0:F2}MiB");
     }
     finally
     {
@@ -184,6 +191,11 @@ var reportObj = new
         ProcessorCount = Environment.ProcessorCount,
         OS = Environment.OSVersion.ToString()
     },
+    MethodologyNotes = new
+    {
+        RamAndChildCpu = "HostSampledPeakRamMB, SampledChildFfmpegCpuSec, and SampledChildFfmpegPeakRamMB are 100ms-polled samples of WorkingSet64 and TotalProcessorTime (not OS job-object peaks or final process-exit CPU totals).",
+        TempWorkspace = "EstimatedTempWorkspaceBytes is SourceBytes + Final TotalOutputBytes (not a live filesystem peak measurement during transcoding)."
+    },
     ValidFixtures = results,
     OversizedFixture = new
     {
@@ -197,10 +209,11 @@ var reportObj = new
 
 await File.WriteAllTextAsync(outJsonPath, JsonSerializer.Serialize(reportObj, new JsonSerializerOptions { WriteIndented = true }));
 Console.WriteLine($"vid05.mp4 rejection: {vid05Insp.FailureReason} in {vid05Sw.ElapsedMilliseconds}ms");
-Console.WriteLine($"Saved Phase A JSON: {outJsonPath}");
-return 0;
+        Console.WriteLine($"Saved Phase A JSON: {outJsonPath}");
+        return 0;
+    }
 
-static string FindRepoRoot()
+    private static string FindRepoRoot()
 {
     var dir = new DirectoryInfo(Directory.GetCurrentDirectory());
     while (dir is not null)
@@ -214,7 +227,7 @@ static string FindRepoRoot()
     throw new DirectoryNotFoundException("Could not locate CrmCommunity.sln from current directory.");
 }
 
-static string ResolveTool(string name)
+    private static string ResolveTool(string name)
 {
     var exeName = OperatingSystem.IsWindows() ? $"{name}.exe" : name;
     var candidates = new List<string>
@@ -231,7 +244,7 @@ static string ResolveTool(string name)
     return candidates.FirstOrDefault(File.Exists) ?? name;
 }
 
-static async Task<int> CleanupPhaseBAsync(string repoRoot, string phaseBJsonPath)
+    private static async Task<int> CleanupPhaseBAsync(string repoRoot, string phaseBJsonPath)
 {
     if (!File.Exists(phaseBJsonPath))
     {
@@ -239,17 +252,10 @@ static async Task<int> CleanupPhaseBAsync(string repoRoot, string phaseBJsonPath
         return 1;
     }
 
-    using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(phaseBJsonPath));
-    var resourceIds = doc.RootElement
-        .GetProperty("uploadedResources")
-        .EnumerateArray()
-        .Select(e => e.GetProperty("resourceId").GetGuid())
-        .Distinct()
-        .ToList();
-
-    if (resourceIds.Count == 0)
+    var manifest = PhaseBCleanupService.ParseManifest(await File.ReadAllTextAsync(phaseBJsonPath));
+    if (manifest.UploadedResources is null || manifest.UploadedResources.Count == 0)
     {
-        Console.WriteLine("No resourceIds to clean up.");
+        Console.WriteLine("No uploadedResources entries to clean up.");
         return 0;
     }
 
@@ -283,46 +289,16 @@ static async Task<int> CleanupPhaseBAsync(string repoRoot, string phaseBJsonPath
         .Options;
     await using var db = new ResourceLabDbContext(dbOpts);
 
-    var keys = await db.ResourceObjects
-        .AsNoTracking()
-        .Where(o => resourceIds.Contains(o.ResourceId))
-        .Select(o => o.ObjectKey)
-        .ToListAsync();
+    var result = await PhaseBCleanupService.CleanupAsync(db, s3, manifest);
 
-    var errors = new List<string>();
-    var deletedCount = 0;
-    foreach (var key in keys)
+    if (result.Errors.Count > 0)
     {
-        try
-        {
-            await s3.DeleteObjectAsync(key);
-            var head = await s3.HeadObjectAsync(key);
-            if (head is not null)
-            {
-                errors.Add($"HEAD not null after DELETE: {key}");
-            }
-            else
-            {
-                deletedCount++;
-            }
-        }
-        catch (Exception ex)
-        {
-            errors.Add($"Delete/HEAD failed for {key}: {ex.Message}");
-        }
-    }
-
-    if (errors.Count > 0)
-    {
-        Console.Error.WriteLine($"S3 cleanup incomplete; SQL inventory retained. Errors: {string.Join(" | ", errors)}");
+        Console.Error.WriteLine($"S3 cleanup incomplete; SQL inventory retained for failed resources. Errors: {string.Join(" | ", result.Errors)}");
         return 2;
     }
 
-    await db.Attachments.Where(a => resourceIds.Contains(a.ResourceId)).ExecuteDeleteAsync();
-    await db.ResourceJobs.Where(j => j.ResourceId.HasValue && resourceIds.Contains(j.ResourceId.Value)).ExecuteDeleteAsync();
-    await db.ResourceObjects.Where(o => resourceIds.Contains(o.ResourceId)).ExecuteDeleteAsync();
-    await db.Resources.Where(r => resourceIds.Contains(r.Id)).ExecuteDeleteAsync();
-
-    Console.WriteLine($"Cleanup OK: deleted {deletedCount} S3 objects (verified HEAD==null) and {resourceIds.Count} SQL resources.");
-    return 0;
+        Console.WriteLine(
+            $"Cleanup OK: deleted {result.DeletedS3ObjectCount} S3 objects (verified HEAD==null), {result.DeletedResourceIds.Count} SQL resources, {result.DeletedBenchmarkAttachmentIds.Count} benchmark-only attachments | skipped reused={result.SkippedReusedResourceIds.Count}, ownershipMismatch={result.SkippedOwnershipMismatchResourceIds.Count}, unrelatedAttachments={result.SkippedUnrelatedAttachmentsResourceIds.Count}.");
+        return 0;
+    }
 }

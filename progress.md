@@ -1,7 +1,7 @@
 # ResourceLab PoC Progress
 
-- **Current Slice:** `04 – Video` (**CLOSED — Accepted for PoC**)
-- **Current Step:** `Slice 04 Closure (Default Profile = video-hls-h264-v1)`
+- **Current Slice:** `04 – Video` (**Slice 04 Closure Gate — REV-4E-01/02 Fixed**)
+- **Current Step:** `Slice 04 Closure Gate (Default Profile = video-hls-h264-v1)`
 - **Next Step:** `Chờ điều phối Slice 05 (Lifecycle & GC) hoặc Demo Preparation`
 - **Baseline:** `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md`
 
@@ -27,7 +27,7 @@
 - `4C Background Video Worker, Atomic Claim, S3 Publication & Recovery`: 0 migration; `VideoProcessingWorker` (opt-in `WorkerEnabled=false` + readiness preflight SQL/FFmpeg/S3), `ActiveVideoJobTracker`, `VideoJobExecutionService` (fenced isolated heartbeat, retryable vs permanent failures, attempt workspace isolation, retry inventory reset `REV-4C-02`, atomic `Ready` + `Active Attachment` + `Succeeded` transaction, uncertain commit fresh-DbContext recovery `REV-4C-03`, fenced ownership `REV-4C-04`), `ClaimNextVideoJobAsync` (`UPDLOCK, READPAST`), stale lease recovery, 4B carry-over duplicate race fix; pass 11/11 `VideoWorkerPipelineTests` bao gồm real VNPT S3 `4C-I6` (`a853bea`, `9718f89`, **Accepted for PoC**).
 - `4D Authenticated HLS Delivery Proxy & Minimal Player UI`: Vendor local `hls.js@1.5.20` + Apache-2.0 `LICENSE` (`wwwroot/lib/hls/`), `VideoDeliveryService` (auth + exact `Verified` inventory lookup cho mọi request), endpoints `/resourcelab/videos/{id}/meta`, `/poster`, `/hls/{*assetPath}` (`Cache-Control: private, no-store`, `nosniff`, canonical `ETag`, length guard), tab `Videos` trên `/ResourceLab` (xử lý `QueuedNew`/`ReusedReady`/`AlreadyPending` retry/`Failed` + player `hls.js` local + quality selector); pass 4/4 `VideoDeliveryTests` (bao gồm real VNPT S3 + Kestrel `4D-I3`, `5ee5167`, **Accepted for PoC**).
   - **Demo Note (Worker Opt-in):** Để chạy background worker khi demo local trên `/ResourceLab`, bật `"VideoProcessing": { "WorkerEnabled": true }` và `"ObjectStorage": { "WriteEnabled": true }` (kèm `AccessKey`/`SecretKey`) trong `appsettings.Local.json` hoặc biến môi trường (`VideoProcessing__WorkerEnabled=true`).
-- `4E Benchmark, Browser/ABR Evidence & Slice 04 Closure`: Đóng `REV-4D-01..03` (SQL `GroupBy` aggregation, portrait short-side player labels, UI polling timeout + Resume Polling), dựng `tools/ResourceLab.VideoBenchmark` + `browser_abr_verify.py`, chạy Phase A (5 valid fixtures + `vid05.mp4` reject, tách riêng Child FFmpeg vs Host CPU/RAM) và Phase B (Playwright + CDP `1,400 kbps` throttle: `720p -> 360p -> 720p` automatic ABR trong `Auto`, separate audio check, seek, manual switch, exact cleanup 88 S3 objects + 3 SQL resources), ghi `results/04-video.md`.
+- `4E Benchmark, Browser/ABR Evidence & Slice 04 Closure`: Đóng `REV-4D-01..03` (SQL `GroupBy` aggregation, portrait short-side player labels, UI polling timeout + Resume Polling), dựng `tools/ResourceLab.VideoBenchmark` + `browser_abr_verify.py`, chạy Phase A (5 valid fixtures + `vid05.mp4` reject, tách riêng Child FFmpeg vs Host CPU/RAM) và Phase B (Playwright + CDP `1,400 kbps` throttle: `720p -> 360p -> 720p` automatic ABR trong `Auto`, separate audio check, seek, manual switch, exact cleanup 88 S3 objects + 3 SQL resources), ghi `results/04-video.md`. Đóng `REV-4E-01` (khóa an toàn cleanup benchmark không xóa resource reused/pre-existing, cô lập `LAB00002`, ghi manifest ngay sau reserve, regression test) và `REV-4E-02` (ghi nhãn rõ sampled/estimated metrics).
 
 ## Accepted for PoC (Local Decisions)
 - `BasePrefix = poc_lab/` được chốt làm prefix cô lập cho PoC trên bucket `dofa`; thời hạn demo để mở (chưa đặt lịch).

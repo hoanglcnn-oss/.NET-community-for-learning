@@ -10,7 +10,7 @@
 
 Đo độc lập tách riêng **App Host (.NET)** và **Child Process (`ffmpeg.exe`)** trên 5 fixture hợp lệ + kiểm tra từ chối `vid05.mp4` (`1.74 GiB`):
 
-| Fixture | Source | Dur | Target FPS | Wall Time (RT Factor) | Child FFmpeg CPU / Peak RAM | Host CPU / Peak RAM | Peak Temp Disk | Total HLS (Ratio) | Rungs & Measured Avg Bitrate |
+| Fixture | Source | Dur | Target FPS | Wall Time (RT Factor) | Child FFmpeg CPU / Peak RAM (100ms sampled) | Host CPU / Peak RAM (100ms sampled RAM) | Est. Temp Disk (Src + Final Out) | Total HLS (Ratio) | Rungs & Measured Avg Bitrate |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
 | `vid01.mp4` | `3.95 MiB` AV1 `1920x1080` (No Audio) | `69.44s` | `23.976` | `5,641 ms` (`12.23x`) | `64.98s` / `467.5 MB` | `2.14s` / `36.5 MB` | `11.04 MiB` | `7.09 MiB` (**`1.80x`**) | `720p` (`626.6 kbps`, 18 segs), `360p` (`228.5 kbps`, 18 segs) |
 | `vid02.mp4` | `32.62 MiB` H.264 `1920x1080` (AAC) | `63.20s` | `29.97` | `9,321 ms` (`6.78x`) | `112.80s` / `520.4 MB` | `2.61s` / `42.5 MB` | `59.50 MiB` | `26.89 MiB` (**`0.82x`**) | `720p` (`2,607.0 kbps`, 16 segs), `360p` (`950.7 kbps`, 16 segs) |
@@ -19,10 +19,15 @@
 | `vid06.mp4` | `10.76 MiB` VP9 `1080x1920` (Portrait `60` fps, AAC) | `15.72s` | `30` | `2,851 ms` (`5.51x`) | `20.50s` / `651.6 MB` | `0.94s` / `51.3 MB` | `14.35 MiB` | `3.59 MiB` (**`0.33x`**) | `720p` (`720x1280`, `1,384.6 kbps`, 4 segs), `360p` (`360x640`, `511.2 kbps`, 4 segs) |
 | `vid05.mp4` | `1,779.49 MiB` AV1 4K | `605.62s` | — | **`0 ms`** | — | — | `0` | Rejected | **`FileTooLarge`** (chặn trước `ffprobe`/`ffmpeg`) |
 
+**Ghi chú phương pháp đo (Measurement Methodology):**
+- **Exact metrics:** `Source`, `Dur`, `Wall Time`, `Total HLS`, và `Host CPU` (đo trực tiếp từ `TotalProcessorTime` delta của .NET host).
+- **Sampled metrics (`100 ms` polling):** `Child FFmpeg CPU`, `Child FFmpeg Peak RAM`, và `Host Peak RAM` được lấy mẫu định kỳ mỗi `100 ms` trên `WorkingSet64`/`TotalProcessorTime` (không phải OS job-object peak hay tổng CPU chính xác tại thời điểm process exit).
+- **Estimated metrics:** `Est. Temp Disk` = `SourceBytes + Final TotalOutputBytes` (ước tính từ input + output cuối cùng, không đo trực tiếp live filesystem peak trong lúc transcode).
+
 ### Storage & Resource Trade-offs
 1. **AV1/Low-bitrate source vs Multi-rendition H.264 HLS:** Các file bitrate cao (`vid02` `0.82x`, `vid03` `0.45x`, `vid06` `0.33x`) giảm dung lượng rõ rệt. Ngược lại, các file nén AV1 bitrate siêu thấp (`vid01` `325 kbps` → `1.80x`, `vid04` `298 kbps` → `3.88x`) tăng tổng dung lượng do phải chuyển sang H.264 và lưu song song 2 bậc (`720p`/`480p` + `360p`). Đây là trade-off có chủ đích để đổi lấy khả năng phát HLS ABR tương thích rộng và khởi phát nhanh.
-2. **Guard calibration:** `vid04.mp4` (~9.6 phút) chạy hết `29.68s` và peak temp disk `117.73 MiB` — xác nhận `FfmpegTimeoutSeconds = 300` và `MaxTempWorkspaceBytes = 500 MiB` đủ biên độ an toàn cho PoC.
-3. **Child vs Host separation:** Overhead của .NET app host rất nhẹ (`36–51 MB` RAM, `< 10s` CPU), tải nặng nằm ở child `ffmpeg.exe` (`240–652 MB` RAM, đa luồng CPU) — hợp lý khi chốt `MaxConcurrentJobs = 1` cho PoC.
+2. **Guard calibration:** `vid04.mp4` (~9.6 phút) chạy hết `29.68s` và ước tính temp disk (source + final output) `117.73 MiB` — xác nhận `FfmpegTimeoutSeconds = 300` và `MaxTempWorkspaceBytes = 500 MiB` đủ biên độ an toàn cho PoC.
+3. **Child vs Host separation:** Overhead của .NET app host rất nhẹ (`36–51 MB` 100ms-sampled RAM, `< 10s` CPU), tải nặng nằm ở child `ffmpeg.exe` (`240–652 MB` 100ms-sampled RAM, đa luồng CPU) — hợp lý khi chốt `MaxConcurrentJobs = 1` cho PoC.
 
 ---
 
@@ -43,9 +48,10 @@ Chạy trên Chromium (Playwright + CDP) kết nối Kestrel thật (`VideoProce
    - Ngưỡng throttle được hiệu chỉnh từ Phase A (`360p` ~`951 kbps` < **`1,400 kbps`** < `720p` ~`2,607 kbps`), `100 ms` latency.
    - **Fast Phase (`20 Mbps`):** Khởi đầu `Auto`, `currentLevel = 1` (`720p`, `1280x720`).
    - **Throttled Phase (`1,400 kbps`, seek `24s` qua buffer cũ):** Ghi nhận buffering `8,134 ms` trên segment 720p đang tải dở → sự kiện `LEVEL_SWITCHED` tự động hạ xuống **`level 0` (`640x360`, `autoEnabled=true`)** tại `t=30,567ms`, phát mượt với micro-buffer `265 ms`, tải **5 segments `360p`**.
-   - **Unthrottled Phase (`20 Mbps`, seek `48s`):** Sự kiện `LEVEL_SWITCHED` tự động nâng lại **`level 1` (`1280x720`, `autoEnabled=true`)** tại `t=43,781ms`, tải tiếp segments `720p` (tổng `8 segments 720p`, `5 segments 360p`, `16` HLS requests, `12,824,973` bytes delivered, `Cache-Control: private, no-store`).
-4. **Exact Test-Run Cleanup:**
+   - **Unthrottled Phase (`20 Mbps`, seek `48s`):** Sự kiện `LEVEL_SWITCHED` tự động nâng lại **`level 1` (`1280x720`, `autoEnabled=true`)** tại `t=43,781ms`, tải tiếp segments `720p` (tổng `8 segments 720p`, `5 segments 360p`, `16` HLS requests, tổng `Content-Length` của các response HLS là `12,824,973` bytes — ước lượng từ response header, không phải actual wire-transferred bytes, `Cache-Control: private, no-store`).
+4. **Exact Test-Run Cleanup (`REV-4E-01` hardened):**
    - Đã xóa **88/88 S3 objects** của 3 resource test run trên VNPT S3 (xác nhận `HEAD == null` cho mọi key) và **3 SQL resources** tương ứng, bảo toàn nguyên vẹn toàn bộ dữ liệu demo/slice trước.
+   - `PhaseBCleanupService` + `browser_abr_verify.py` đã được khóa an toàn: cô lập mặc định ở `ownerScope = LAB00002`, ghi manifest ngay sau khi reserve (trước khi polling), chỉ xóa resource khi `createdByBenchmark == true && outcome == "QueuedNew"`, khớp `OwnerScope`/`ContextId` của job và không tồn tại attachment ngoài phạm vi; không bao giờ xóa resource reused hoặc pre-existing.
 
 ---
 

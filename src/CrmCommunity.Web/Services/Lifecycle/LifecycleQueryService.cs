@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json.Serialization;
 using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
@@ -15,20 +16,20 @@ public sealed record LifecycleAttachmentRowDto(
     string FileName,
     string ContextId,
     string ContextUnit,
-    ResourceAttachmentStatus AttachmentStatus,
+    [property: JsonConverter(typeof(JsonStringEnumConverter))] ResourceAttachmentStatus AttachmentStatus,
     DateTimeOffset? SoftDeletedAtUtc,
     DateTimeOffset? RetainUntilUtc,
     DateTimeOffset? ReleasedAtUtc,
-    ResourceObjectType ResourceType,
-    ResourceStatus ResourceStatus,
+    [property: JsonConverter(typeof(JsonStringEnumConverter))] ResourceObjectType ResourceType,
+    [property: JsonConverter(typeof(JsonStringEnumConverter))] ResourceStatus ResourceStatus,
     DateTimeOffset CreatedAtUtc);
 
 public sealed record LifecycleResourceAdminRowDto(
     Guid ResourceId,
     string OwnerModule,
     string OwnerScope,
-    ResourceObjectType ResourceType,
-    ResourceStatus Status,
+    [property: JsonConverter(typeof(JsonStringEnumConverter))] ResourceObjectType ResourceType,
+    [property: JsonConverter(typeof(JsonStringEnumConverter))] ResourceStatus Status,
     bool IsOnHold,
     DateTimeOffset? HoldUntilUtc,
     string? HoldReason,

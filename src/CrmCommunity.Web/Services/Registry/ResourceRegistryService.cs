@@ -1,3 +1,4 @@
+using System.Data;
 using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
@@ -62,6 +63,50 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
         ResourceStatus.PendingDeletion
     ];
 
+    internal async Task<Resource?> LockResourceByIdAsync(Guid resourceId, CancellationToken ct = default)
+    {
+        if (db.Database.CurrentTransaction is null)
+        {
+            throw new InvalidOperationException("LockResourceByIdAsync must be called within an active database transaction.");
+        }
+
+        return await db.Resources
+            .FromSqlRaw(
+                "SELECT * FROM [resourcelab].[Resources] WITH (UPDLOCK, ROWLOCK) WHERE [Id] = {0}",
+                resourceId)
+            .FirstOrDefaultAsync(ct);
+    }
+
+    internal async Task<Resource?> LockActiveResourceByIdentityAsync(
+        ReserveResourceRequest request,
+        string normalizedHash,
+        CancellationToken ct = default)
+    {
+        if (db.Database.CurrentTransaction is null)
+        {
+            throw new InvalidOperationException("LockActiveResourceByIdentityAsync must be called within an active database transaction.");
+        }
+
+        return await db.Resources
+            .FromSqlRaw(
+                """
+                SELECT TOP (1) *
+                FROM [resourcelab].[Resources] WITH (UPDLOCK, ROWLOCK)
+                WHERE [OwnerModule] = {0}
+                  AND [OwnerScope] = {1}
+                  AND [SourceHash] = {2}
+                  AND [ProfileId] = {3}
+                  AND [ProfileVersion] = {4}
+                  AND [Status] IN ('Pending', 'Ready', 'PendingDeletion')
+                """,
+                request.OwnerModule,
+                request.OwnerScope,
+                normalizedHash,
+                request.ProfileId,
+                request.ProfileVersion)
+            .FirstOrDefaultAsync(ct);
+    }
+
     public async Task<ReserveResourceResult> ReserveOrReuseAsync(
         ReserveResourceRequest request,
         CancellationToken ct = default)
@@ -69,48 +114,74 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
         ValidateRequest(request);
 
         var normalizedHash = request.SourceHash.Trim().ToLowerInvariant();
-        var existing = await FindActiveResourceAsync(request, normalizedHash, ct);
-        if (existing is not null)
+
+        for (var attempt = 0; attempt < 3; attempt++)
         {
-            return await HandleExistingActiveResourceAsync(existing, request, ct);
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            var existing = await LockActiveResourceByIdentityAsync(request, normalizedHash, ct);
+            if (existing is not null)
+            {
+                if (!ActiveIdentityStatuses.Contains(existing.Status))
+                {
+                    await tx.RollbackAsync(ct);
+                    db.ChangeTracker.Clear();
+                    continue;
+                }
+
+                var handled = await HandleExistingActiveResourceAsync(existing, request, ct);
+                await tx.CommitAsync(ct);
+                return handled;
+            }
+
+            var now = timeProvider.GetUtcNow();
+            var newResource = new Resource
+            {
+                Id = Guid.NewGuid(),
+                OwnerModule = request.OwnerModule,
+                OwnerScope = request.OwnerScope,
+                ResourceType = request.ResourceType,
+                SourceHash = normalizedHash,
+                SourceSizeBytes = request.SourceSizeBytes,
+                ProfileId = request.ProfileId,
+                ProfileVersion = request.ProfileVersion,
+                Status = ResourceStatus.Pending,
+                CreatedAtUtc = now,
+                UpdatedAtUtc = now
+            };
+
+            db.Resources.Add(newResource);
+
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+                return new ReserveResourceResult(
+                    ReservationOutcome.ReservedNew,
+                    newResource.Id,
+                    null,
+                    ResourceStatus.Pending);
+            }
+            catch (DbUpdateException ex) when (IsSqlUniqueViolation(ex))
+            {
+                await tx.RollbackAsync(ct);
+                db.ChangeTracker.Clear();
+
+                // Unique-conflict recovery: re-acquire row lock in a fresh short transaction.
+                await using var recoveryTx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+                var winner = await LockActiveResourceByIdentityAsync(request, normalizedHash, ct);
+                if (winner is not null && ActiveIdentityStatuses.Contains(winner.Status))
+                {
+                    var handled = await HandleExistingActiveResourceAsync(winner, request, ct);
+                    await recoveryTx.CommitAsync(ct);
+                    return handled;
+                }
+
+                await recoveryTx.RollbackAsync(ct);
+                db.ChangeTracker.Clear();
+            }
         }
 
-        var now = timeProvider.GetUtcNow();
-        var newResource = new Resource
-        {
-            Id = Guid.NewGuid(),
-            OwnerModule = request.OwnerModule,
-            OwnerScope = request.OwnerScope,
-            ResourceType = request.ResourceType,
-            SourceHash = normalizedHash,
-            SourceSizeBytes = request.SourceSizeBytes,
-            ProfileId = request.ProfileId,
-            ProfileVersion = request.ProfileVersion,
-            Status = ResourceStatus.Pending,
-            CreatedAtUtc = now,
-            UpdatedAtUtc = now
-        };
-
-        db.Resources.Add(newResource);
-
-        try
-        {
-            await db.SaveChangesAsync(ct);
-            return new ReserveResourceResult(
-                ReservationOutcome.ReservedNew,
-                newResource.Id,
-                null,
-                ResourceStatus.Pending);
-        }
-        catch (DbUpdateException ex) when (IsSqlUniqueViolation(ex))
-        {
-            db.Entry(newResource).State = EntityState.Detached;
-
-            var winner = await FindActiveResourceAsync(request, normalizedHash, ct)
-                ?? throw new InvalidOperationException("Concurrent reservation conflict detected, but winning active resource was not found.", ex);
-
-            return await HandleExistingActiveResourceAsync(winner, request, ct);
-        }
+        throw new InvalidOperationException("Unable to reserve or reuse resource after concurrent state transition.");
     }
 
     // 4C Contract (Review Condition #2): When completing a video job in 4C, transitioning Resource to Ready,
@@ -142,12 +213,19 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
 
         var normalizedHash = request.SourceHash.Trim().ToLowerInvariant();
 
-        for (var attempt = 0; attempt < 2; attempt++)
+        for (var attempt = 0; attempt < 3; attempt++)
         {
-            await using var tx = await db.Database.BeginTransactionAsync(ct);
-            var existing = await FindActiveResourceAsync(request, normalizedHash, ct);
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            var existing = await LockActiveResourceByIdentityAsync(request, normalizedHash, ct);
             if (existing is not null)
             {
+                if (!ActiveIdentityStatuses.Contains(existing.Status))
+                {
+                    await tx.RollbackAsync(ct);
+                    db.ChangeTracker.Clear();
+                    continue;
+                }
+
                 var handled = await HandleExistingActiveAsyncJobResourceAsync(existing, request, ct);
                 if (handled is not null)
                 {
@@ -155,7 +233,7 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
                     return handled;
                 }
 
-                // Existing Pending resource transitioned to Failed between reads; retry reservation once.
+                // Existing Pending resource transitioned to Failed/Deleting between reads; retry reservation.
                 await tx.RollbackAsync(ct);
                 db.ChangeTracker.Clear();
                 continue;
@@ -213,15 +291,20 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
                 await tx.RollbackAsync(ct);
                 db.ChangeTracker.Clear();
 
-                var winner = await FindActiveResourceAsync(request, normalizedHash, ct);
-                if (winner is not null)
+                await using var recoveryTx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+                var winner = await LockActiveResourceByIdentityAsync(request, normalizedHash, ct);
+                if (winner is not null && ActiveIdentityStatuses.Contains(winner.Status))
                 {
                     var handled = await HandleExistingActiveAsyncJobResourceAsync(winner, request, ct);
                     if (handled is not null)
                     {
+                        await recoveryTx.CommitAsync(ct);
                         return handled;
                     }
                 }
+
+                await recoveryTx.RollbackAsync(ct);
+                db.ChangeTracker.Clear();
             }
         }
 
@@ -693,8 +776,12 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
             throw new ArgumentOutOfRangeException(nameof(expectedRequiredCount), "expectedRequiredCount must be at least 1.");
         }
 
-        var resource = await db.Resources
-            .FirstOrDefaultAsync(r => r.Id == resourceId, ct)
+        var ownsTransaction = db.Database.CurrentTransaction is null;
+        await using var tx = ownsTransaction
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
+            : null;
+
+        var resource = await LockResourceByIdAsync(resourceId, ct)
             ?? throw new InvalidOperationException($"Resource '{resourceId}' not found.");
 
         if (resource.Status != ResourceStatus.Pending)
@@ -774,6 +861,10 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
 
         db.Attachments.Add(attachment);
         await db.SaveChangesAsync(ct);
+        if (ownsTransaction)
+        {
+            await tx!.CommitAsync(ct);
+        }
 
         return attachment.Id;
     }
@@ -847,6 +938,7 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
         if (existing.Status == ResourceStatus.PendingDeletion)
         {
             existing.Status = ResourceStatus.Ready;
+            existing.PendingDeletionSinceUtc = null;
             existing.UpdatedAtUtc = now;
             outcome = ReservationOutcome.RestoredFromPendingDeletion;
         }

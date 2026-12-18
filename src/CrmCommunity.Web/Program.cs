@@ -7,6 +7,7 @@ using CrmCommunity.Web.Data.Entities;
 using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Delivery;
+using CrmCommunity.Web.Services.Lifecycle;
 using CrmCommunity.Web.Services.Processing;
 using CrmCommunity.Web.Services.Registry;
 using CrmCommunity.Web.Services.Security;
@@ -40,6 +41,7 @@ builder.Services.Configure<MalwareScannerOptions>(builder.Configuration.GetSecti
 builder.Services.Configure<ImageProcessingOptions>(builder.Configuration.GetSection(ImageProcessingOptions.SectionName));
 builder.Services.Configure<DocumentProcessingOptions>(builder.Configuration.GetSection(DocumentProcessingOptions.SectionName));
 builder.Services.Configure<VideoProcessingOptions>(builder.Configuration.GetSection(VideoProcessingOptions.SectionName));
+builder.Services.Configure<LifecycleOptions>(builder.Configuration.GetSection(LifecycleOptions.SectionName));
 builder.Services.AddSingleton<ObjectStorageBoundaryGuard>();
 builder.Services.AddSingleton<ObjectKeyBuilder>();
 builder.Services.AddSingleton<IObjectStorageAdapter, S3ObjectStorageAdapter>();
@@ -66,6 +68,7 @@ builder.Services.AddDbContext<ResourceLabDbContext>(options =>
     options.UseSqlServer(connectionString, sql =>
         sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema)));
 builder.Services.AddScoped<ResourceRegistryService>();
+builder.Services.AddScoped<ResourceLifecycleService>();
 builder.Services.AddScoped<ImageUploadPipelineService>();
 builder.Services.AddScoped<DocumentUploadPipelineService>();
 builder.Services.AddScoped<VideoUploadPipelineService>();

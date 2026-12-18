@@ -34,4 +34,15 @@ public sealed class PoCResourceAccessPolicy : IResourceAccessPolicy
         return GetAllowedUnits(user)
             .Any(u => string.Equals(u, contextUnit.Trim(), StringComparison.OrdinalIgnoreCase));
     }
+
+    public bool IsLifecycleAdmin(ClaimsPrincipal user)
+    {
+        if (user.Identity?.IsAuthenticated != true)
+        {
+            return false;
+        }
+
+        var email = user.Identity.Name ?? user.FindFirstValue(ClaimTypes.Email) ?? string.Empty;
+        return string.Equals(email, "owner@demo.local", StringComparison.OrdinalIgnoreCase);
+    }
 }

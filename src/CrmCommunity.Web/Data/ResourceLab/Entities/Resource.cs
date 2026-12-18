@@ -13,6 +13,15 @@ public sealed class Resource
     public string ProfileId { get; set; } = string.Empty;
     public string ProfileVersion { get; set; } = string.Empty;
     public ResourceStatus Status { get; set; } = ResourceStatus.Pending;
+    public DateTimeOffset? PendingDeletionSinceUtc { get; set; }
+    public bool IsOnHold { get; set; }
+    public DateTimeOffset? HoldUntilUtc { get; set; }
+    public string? HoldReason { get; set; }
+    public DateTimeOffset? DeleteClaimedAtUtc { get; set; }
+    public int DeleteAttemptCount { get; set; }
+    public string? LastDeleteError { get; set; }
+    public DateTimeOffset? DeletedAtUtc { get; set; }
+    public string? UnavailableReason { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
     public DateTimeOffset UpdatedAtUtc { get; set; }
 

@@ -14,6 +14,9 @@ public sealed class ResourceObject
     public ImageRoleFlags? ImageRoles { get; set; }
     public int? Width { get; set; }
     public int? Height { get; set; }
+    public DateTimeOffset? DeletedAtUtc { get; set; }
+    public string? DeleteMarker { get; set; }
+    public string? LastDeleteError { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
 
     public Resource Resource { get; set; } = null!;

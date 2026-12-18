@@ -32,6 +32,29 @@ namespace CrmCommunity.Web.Data.ResourceLab.Migrations
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<int>("DeleteAttemptCount")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("DeleteClaimedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset?>("DeletedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("HoldReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<DateTimeOffset?>("HoldUntilUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<bool>("IsOnHold")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("LastDeleteError")
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
                     b.Property<string>("OwnerModule")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -41,6 +64,9 @@ namespace CrmCommunity.Web.Data.ResourceLab.Migrations
                         .IsRequired()
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset?>("PendingDeletionSinceUtc")
+                        .HasColumnType("datetimeoffset");
 
                     b.Property<string>("ProfileId")
                         .IsRequired()
@@ -71,10 +97,17 @@ namespace CrmCommunity.Web.Data.ResourceLab.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("nvarchar(32)");
 
+                    b.Property<string>("UnavailableReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
                     b.Property<DateTimeOffset>("UpdatedAtUtc")
                         .HasColumnType("datetimeoffset");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Status", "UpdatedAtUtc")
+                        .HasDatabaseName("IX_Resources_Status_UpdatedAtUtc");
 
                     b.HasIndex("OwnerModule", "OwnerScope", "SourceHash", "ProfileId", "ProfileVersion")
                         .IsUnique()
@@ -108,8 +141,17 @@ namespace CrmCommunity.Web.Data.ResourceLab.Migrations
                         .HasMaxLength(260)
                         .HasColumnType("nvarchar(260)");
 
+                    b.Property<DateTimeOffset?>("ReleasedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<Guid>("ResourceId")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset?>("RetainUntilUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset?>("SoftDeletedAtUtc")
+                        .HasColumnType("datetimeoffset");
 
                     b.Property<string>("Status")
                         .IsRequired()
@@ -124,6 +166,9 @@ namespace CrmCommunity.Web.Data.ResourceLab.Migrations
                     b.HasIndex("ResourceId");
 
                     b.HasIndex("ContextId", "ContextUnit");
+
+                    b.HasIndex("Status", "RetainUntilUtc")
+                        .HasDatabaseName("IX_Attachments_Status_RetainUntilUtc");
 
                     b.ToTable("Attachments", "resourcelab");
                 });
@@ -206,6 +251,13 @@ namespace CrmCommunity.Web.Data.ResourceLab.Migrations
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<string>("DeleteMarker")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<DateTimeOffset?>("DeletedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<int?>("Height")
                         .HasColumnType("int");
 
@@ -214,6 +266,10 @@ namespace CrmCommunity.Web.Data.ResourceLab.Migrations
 
                     b.Property<bool>("IsRequired")
                         .HasColumnType("bit");
+
+                    b.Property<string>("LastDeleteError")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
 
                     b.Property<string>("ObjectKey")
                         .IsRequired()

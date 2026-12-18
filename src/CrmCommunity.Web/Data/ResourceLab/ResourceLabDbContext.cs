@@ -29,11 +29,17 @@ public sealed class ResourceLabDbContext(DbContextOptions<ResourceLabDbContext> 
             entity.Property(x => x.ProfileId).HasMaxLength(64).IsRequired();
             entity.Property(x => x.ProfileVersion).HasMaxLength(32).IsRequired();
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.HoldReason).HasMaxLength(500);
+            entity.Property(x => x.LastDeleteError).HasMaxLength(2000);
+            entity.Property(x => x.UnavailableReason).HasMaxLength(500);
 
             entity.HasIndex(x => new { x.OwnerModule, x.OwnerScope, x.SourceHash, x.ProfileId, x.ProfileVersion })
                 .IsUnique()
                 .HasDatabaseName("UX_Resources_ActiveIdentity")
                 .HasFilter("[Status] IN ('Pending', 'Ready', 'PendingDeletion')");
+
+            entity.HasIndex(x => new { x.Status, x.UpdatedAtUtc })
+                .HasDatabaseName("IX_Resources_Status_UpdatedAtUtc");
         });
 
         builder.Entity<ResourceAttachment>(entity =>
@@ -48,6 +54,8 @@ public sealed class ResourceLabDbContext(DbContextOptions<ResourceLabDbContext> 
 
             entity.HasIndex(x => x.ResourceId);
             entity.HasIndex(x => new { x.ContextId, x.ContextUnit });
+            entity.HasIndex(x => new { x.Status, x.RetainUntilUtc })
+                .HasDatabaseName("IX_Attachments_Status_RetainUntilUtc");
 
             entity.HasOne(x => x.Resource)
                 .WithMany(r => r.Attachments)
@@ -65,6 +73,8 @@ public sealed class ResourceLabDbContext(DbContextOptions<ResourceLabDbContext> 
             entity.Property(x => x.ContentType).HasMaxLength(128).IsRequired();
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
             entity.Property(x => x.OutputHash).HasColumnType("char(64)").HasMaxLength(64).IsFixedLength();
+            entity.Property(x => x.DeleteMarker).HasMaxLength(128);
+            entity.Property(x => x.LastDeleteError).HasMaxLength(1000);
 
             entity.HasIndex(x => new { x.ResourceId, x.ObjectKey }).IsUnique();
 

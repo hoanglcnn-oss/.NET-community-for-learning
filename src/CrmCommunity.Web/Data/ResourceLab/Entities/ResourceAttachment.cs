@@ -8,6 +8,9 @@ public sealed class ResourceAttachment
     public Guid ResourceId { get; set; }
     public string FileName { get; set; } = string.Empty;
     public ResourceAttachmentStatus Status { get; set; } = ResourceAttachmentStatus.Active;
+    public DateTimeOffset? SoftDeletedAtUtc { get; set; }
+    public DateTimeOffset? RetainUntilUtc { get; set; }
+    public DateTimeOffset? ReleasedAtUtc { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
     public DateTimeOffset UpdatedAtUtc { get; set; }
 

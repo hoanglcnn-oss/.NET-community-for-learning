@@ -1,6 +1,8 @@
+using System.Security.Claims;
 using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
+using CrmCommunity.Web.Services.Delivery;
 using Microsoft.EntityFrameworkCore;
 
 namespace CrmCommunity.Tests;
@@ -38,10 +40,52 @@ public class ResourceLabModelTests
         Assert.True(activeIdx.IsUnique);
         Assert.Equal("[Status] IN ('Pending', 'Ready', 'PendingDeletion')", activeIdx.GetFilter());
 
+        Assert.NotNull(resourceEntity.FindProperty(nameof(Resource.PendingDeletionSinceUtc)));
+        Assert.NotNull(resourceEntity.FindProperty(nameof(Resource.IsOnHold)));
+        Assert.NotNull(resourceEntity.FindProperty(nameof(Resource.HoldUntilUtc)));
+        Assert.NotNull(resourceEntity.FindProperty(nameof(Resource.HoldReason)));
+        Assert.NotNull(resourceEntity.FindProperty(nameof(Resource.DeleteClaimedAtUtc)));
+        Assert.NotNull(resourceEntity.FindProperty(nameof(Resource.DeleteAttemptCount)));
+        Assert.NotNull(resourceEntity.FindProperty(nameof(Resource.LastDeleteError)));
+        Assert.NotNull(resourceEntity.FindProperty(nameof(Resource.DeletedAtUtc)));
+        Assert.NotNull(resourceEntity.FindProperty(nameof(Resource.UnavailableReason)));
+        Assert.Contains(resourceEntity.GetIndexes(), i => i.GetDatabaseName() == "IX_Resources_Status_UpdatedAtUtc");
+
+        var attachmentEntity = model.FindEntityType(typeof(ResourceAttachment))!;
+        Assert.NotNull(attachmentEntity.FindProperty(nameof(ResourceAttachment.SoftDeletedAtUtc)));
+        Assert.NotNull(attachmentEntity.FindProperty(nameof(ResourceAttachment.RetainUntilUtc)));
+        Assert.NotNull(attachmentEntity.FindProperty(nameof(ResourceAttachment.ReleasedAtUtc)));
+        Assert.Contains(attachmentEntity.GetIndexes(), i => i.GetDatabaseName() == "IX_Attachments_Status_RetainUntilUtc");
+
         var objEntity = model.FindEntityType(typeof(ResourceObject))!;
         Assert.True(objEntity.FindProperty(nameof(ResourceObject.ImageRoles))!.IsNullable);
         Assert.True(objEntity.FindProperty(nameof(ResourceObject.Width))!.IsNullable);
         Assert.True(objEntity.FindProperty(nameof(ResourceObject.Height))!.IsNullable);
+        Assert.NotNull(objEntity.FindProperty(nameof(ResourceObject.DeletedAtUtc)));
+        Assert.NotNull(objEntity.FindProperty(nameof(ResourceObject.DeleteMarker)));
+        Assert.NotNull(objEntity.FindProperty(nameof(ResourceObject.LastDeleteError)));
+    }
+
+    [Fact]
+    public void LifecycleOptions_And_PoCAdminPolicy_EnforceSafeDefaults()
+    {
+        var opts = new LifecycleOptions();
+        opts.Validate();
+        Assert.Equal(TimeSpan.FromDays(7), opts.RecoveryPeriod);
+        Assert.Equal(TimeSpan.FromHours(24), opts.OrphanGracePeriod);
+        Assert.Equal(TimeSpan.FromHours(1), opts.FailedGracePeriod);
+        Assert.False(opts.PhysicalDeleteEnabled);
+
+        var policy = new PoCResourceAccessPolicy();
+        var owner = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "owner@demo.local")], "TestAuth"));
+        var member = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "member@demo.local")], "TestAuth"));
+        var outsider = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "outsider@demo.local")], "TestAuth"));
+        var anon = new ClaimsPrincipal(new ClaimsIdentity());
+
+        Assert.True(policy.IsLifecycleAdmin(owner));
+        Assert.False(policy.IsLifecycleAdmin(member));
+        Assert.False(policy.IsLifecycleAdmin(outsider));
+        Assert.False(policy.IsLifecycleAdmin(anon));
     }
 
     [Fact]

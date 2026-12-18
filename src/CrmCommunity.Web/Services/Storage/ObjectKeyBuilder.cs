@@ -42,6 +42,32 @@ public sealed partial class ObjectKeyBuilder
         return _guard.EnsureKeyInBoundary(rawKey);
     }
 
+    public string BuildResourcePrefix(
+        string ownerModule,
+        string ownerScope,
+        ResourceObjectType resourceType,
+        Guid resourceId)
+    {
+        if (resourceId == Guid.Empty)
+        {
+            throw new ArgumentException("resourceId must not be empty.", nameof(resourceId));
+        }
+
+        ValidateSegment(ownerModule, ModuleRegex(), nameof(ownerModule));
+        ValidateSegment(ownerScope, IdRegex(), nameof(ownerScope));
+
+        var typeSegment = resourceType switch
+        {
+            ResourceObjectType.Images => "images",
+            ResourceObjectType.Documents => "documents",
+            ResourceObjectType.Videos => "videos",
+            _ => throw new ArgumentOutOfRangeException(nameof(resourceType), resourceType, "Unsupported resource type.")
+        };
+
+        var rawPrefix = $"{_guard.BasePrefix}{ownerModule}/{ownerScope}/{typeSegment}/{resourceId:N}/";
+        return _guard.EnsureListPrefix(rawPrefix);
+    }
+
     private static void ValidateSegment(string value, Regex pattern, string paramName)
     {
         if (string.IsNullOrWhiteSpace(value) || !pattern.IsMatch(value))

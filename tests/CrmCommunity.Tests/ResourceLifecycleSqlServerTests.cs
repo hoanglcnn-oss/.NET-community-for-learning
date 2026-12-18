@@ -11,6 +11,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace CrmCommunity.Tests;
 
+[Collection("LifecycleSqlTests")]
 public sealed class ResourceLifecycleSqlServerTests
 {
     private const string DedicatedLifecycleDatabase = "ResourceLabDb_LifecycleTests";

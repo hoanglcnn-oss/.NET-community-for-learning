@@ -1,0 +1,887 @@
+using System.Data;
+using CrmCommunity.Web.Data.ResourceLab;
+using CrmCommunity.Web.Data.ResourceLab.Entities;
+using CrmCommunity.Web.Options;
+using CrmCommunity.Web.Services.Registry;
+using CrmCommunity.Web.Services.Storage;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+namespace CrmCommunity.Web.Services.Lifecycle;
+
+public sealed record GcDryRunCandidate(
+    Guid ResourceId,
+    string OwnerModule,
+    string OwnerScope,
+    ResourceObjectType ResourceType,
+    ResourceStatus CurrentStatus,
+    int StoredOrVerifiedObjectCount,
+    int ExpectedObjectCount,
+    long LogicalReclaimableBytes);
+
+public sealed record GcDryRunBlockedItem(
+    Guid ResourceId,
+    ResourceStatus CurrentStatus,
+    GcBlockReason BlockReason,
+    DateTimeOffset? EligibleAfterUtc);
+
+public sealed record GcDryRunReport(
+    DateTimeOffset EvaluatedAtUtc,
+    IReadOnlyList<GcDryRunCandidate> Eligible,
+    IReadOnlyList<GcDryRunBlockedItem> Blocked,
+    long TotalLogicalReclaimableBytes,
+    bool PhysicalReclamationClaimed);
+
+public sealed record GcResourceExecutionResult(
+    Guid ResourceId,
+    ResourceStatus FinalStatus,
+    bool Completed,
+    bool SkippedInProgress,
+    bool ValidationFailed,
+    int VerifiedObjectsDeletedCount,
+    int ExpectedObjectsClearedCount,
+    int FailedObjectsCount,
+    long LogicalReclaimedBytes,
+    long? PhysicalReclaimedBytes,
+    bool PhysicalReclamationVerified,
+    int DeleteMarkersObserved,
+    string? ErrorDetail);
+
+public sealed record GcExecutionReport(
+    DateTimeOffset ExecutedAtUtc,
+    int ClaimedCount,
+    int CompletedCount,
+    int PartialOrFailedCount,
+    int SkippedInProgressCount,
+    int SkippedNotEligibleCount,
+    int ExhaustedRetrySkippedCount,
+    long TotalLogicalReclaimedBytes,
+    long? PhysicalReclaimedBytes,
+    bool PhysicalReclamationVerified,
+    int TotalDeleteMarkersObserved,
+    IReadOnlyList<GcResourceExecutionResult> Items);
+
+public sealed class ResourceGarbageCollectionService(
+    ResourceLabDbContext db,
+    ResourceRegistryService registry,
+    IObjectStorageAdapter storage,
+    ObjectStorageBoundaryGuard boundaryGuard,
+    ObjectKeyBuilder keyBuilder,
+    ActiveGcResourceTracker tracker,
+    IOptions<LifecycleOptions> options,
+    TimeProvider timeProvider,
+    ILogger<ResourceGarbageCollectionService> logger)
+{
+    private readonly LifecycleOptions _options = options.Value;
+
+    private sealed record DeleteObjectTarget(
+        Guid ObjectId,
+        string ObjectKey,
+        long SizeBytes,
+        string? OutputHash);
+
+    private sealed record ClaimedResourceBatch(
+        bool Claimed,
+        bool SkippedNotEligible,
+        bool ValidationFailed,
+        bool ExhaustedRetrySkipped,
+        ResourceStatus CurrentStatus,
+        string ExpectedPrefix,
+        IReadOnlyList<DeleteObjectTarget> ObjectsToDelete,
+        string? ErrorDetail);
+
+    /// <summary>
+    /// Strictly read-only dry-run: zero SQL writes, zero S3 calls, zero PhysicalReclamationClaimed.
+    /// </summary>
+    public async Task<GcDryRunReport> PreviewEligibleForGcAsync(
+        int? maxCount = null,
+        CancellationToken ct = default)
+    {
+        _options.Validate();
+
+        var limit = Math.Clamp(maxCount ?? _options.DeleteBatchSize, 1, 500);
+        var now = timeProvider.GetUtcNow();
+
+        var resources = await db.Resources
+            .AsNoTracking()
+            .Where(r => r.Status == ResourceStatus.PendingDeletion || r.Status == ResourceStatus.Failed)
+            .OrderBy(r => r.UpdatedAtUtc)
+            .Take(limit)
+            .ToListAsync(ct);
+
+        if (resources.Count == 0)
+        {
+            return new GcDryRunReport(now, [], [], 0, PhysicalReclamationClaimed: false);
+        }
+
+        var resourceIds = resources.Select(r => r.Id).ToList();
+
+        var attachmentsByResource = (await db.Attachments
+            .AsNoTracking()
+            .Where(a => resourceIds.Contains(a.ResourceId))
+            .ToListAsync(ct))
+            .GroupBy(a => a.ResourceId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        var activeJobsByResource = (await db.ResourceJobs
+            .AsNoTracking()
+            .Where(j => j.ResourceId.HasValue &&
+                        resourceIds.Contains(j.ResourceId.Value) &&
+                        (j.Status == ResourceJobStatus.Queued || j.Status == ResourceJobStatus.Running))
+            .GroupBy(j => j.ResourceId!.Value)
+            .Select(g => new { ResourceId = g.Key, Count = g.Count() })
+            .ToListAsync(ct))
+            .ToDictionary(x => x.ResourceId, x => x.Count);
+
+        var objectsByResource = (await db.ResourceObjects
+            .AsNoTracking()
+            .Where(o => resourceIds.Contains(o.ResourceId) && o.Status != ResourceObjectStatus.Deleted)
+            .ToListAsync(ct))
+            .GroupBy(o => o.ResourceId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        var eligible = new List<GcDryRunCandidate>();
+        var blocked = new List<GcDryRunBlockedItem>();
+
+        foreach (var resource in resources)
+        {
+            var attachments = attachmentsByResource.GetValueOrDefault(resource.Id) ?? [];
+            var activeJobs = activeJobsByResource.GetValueOrDefault(resource.Id);
+
+            // Evaluate retention expiry purely in-memory; never mutate SQL during dry-run.
+            var (blockReason, eligibleAfter) = EvaluateEligibilityInMemory(resource, attachments, activeJobs, now);
+            if (blockReason != GcBlockReason.None)
+            {
+                blocked.Add(new GcDryRunBlockedItem(resource.Id, resource.Status, blockReason, eligibleAfter));
+                continue;
+            }
+
+            var objs = objectsByResource.GetValueOrDefault(resource.Id) ?? [];
+            var storedOrVerified = objs.Where(IsCountableStoredObject).ToList();
+            var expectedOnlyCount = objs.Count - storedOrVerified.Count;
+            var logicalBytes = storedOrVerified.Sum(o => o.SizeBytes);
+
+            eligible.Add(new GcDryRunCandidate(
+                resource.Id,
+                resource.OwnerModule,
+                resource.OwnerScope,
+                resource.ResourceType,
+                resource.Status,
+                storedOrVerified.Count,
+                expectedOnlyCount,
+                logicalBytes));
+        }
+
+        return new GcDryRunReport(
+            now,
+            eligible,
+            blocked,
+            eligible.Sum(c => c.LogicalReclaimableBytes),
+            PhysicalReclamationClaimed: false);
+    }
+
+    public async Task<GcExecutionReport> RunGarbageCollectionAsync(
+        int? maxBatchSize = null,
+        CancellationToken ct = default)
+    {
+        EnsurePhysicalDeleteAuthorized();
+
+        var batchLimit = Math.Clamp(maxBatchSize ?? _options.DeleteBatchSize, 1, _options.DeleteBatchSize);
+        var now = timeProvider.GetUtcNow();
+
+        var candidateIds = await db.Resources
+            .AsNoTracking()
+            .Where(r => r.Status == ResourceStatus.PendingDeletion || r.Status == ResourceStatus.Failed)
+            .OrderBy(r => r.UpdatedAtUtc)
+            .Take(batchLimit)
+            .Select(r => r.Id)
+            .ToListAsync(ct);
+
+        var items = new List<GcResourceExecutionResult>();
+        var claimedCount = 0;
+        var completedCount = 0;
+        var partialOrFailedCount = 0;
+        var skippedInProgressCount = 0;
+        var skippedNotEligibleCount = 0;
+
+        foreach (var resourceId in candidateIds)
+        {
+            if (!tracker.TryAcquire(resourceId, out var leaseToken))
+            {
+                skippedInProgressCount++;
+                items.Add(new GcResourceExecutionResult(
+                    resourceId,
+                    ResourceStatus.PendingDeletion,
+                    Completed: false,
+                    SkippedInProgress: true,
+                    ValidationFailed: false,
+                    0, 0, 0, 0,
+                    PhysicalReclaimedBytes: null,
+                    PhysicalReclamationVerified: false,
+                    0,
+                    "Skipped: concurrent GC or retry already owns this ResourceId."));
+                continue;
+            }
+
+            try
+            {
+                var claim = await TryClaimEligibleResourceAsync(resourceId, ct);
+                if (claim.SkippedNotEligible)
+                {
+                    skippedNotEligibleCount++;
+                    continue;
+                }
+
+                if (claim.ValidationFailed)
+                {
+                    partialOrFailedCount++;
+                    items.Add(new GcResourceExecutionResult(
+                        resourceId,
+                        claim.CurrentStatus,
+                        Completed: false,
+                        SkippedInProgress: false,
+                        ValidationFailed: true,
+                        0, 0, 0, 0,
+                        PhysicalReclaimedBytes: null,
+                        PhysicalReclamationVerified: false,
+                        0,
+                        claim.ErrorDetail));
+                    continue;
+                }
+
+                if (!claim.Claimed)
+                {
+                    continue;
+                }
+
+                claimedCount++;
+                var execResult = await ExecuteExternalDeleteAndFinalizeAsync(
+                    resourceId,
+                    claim.ExpectedPrefix,
+                    claim.ObjectsToDelete,
+                    ct);
+                items.Add(execResult);
+
+                if (execResult.Completed)
+                {
+                    completedCount++;
+                }
+                else
+                {
+                    partialOrFailedCount++;
+                }
+            }
+            finally
+            {
+                tracker.Release(resourceId, leaseToken);
+            }
+        }
+
+        return new GcExecutionReport(
+            now,
+            claimedCount,
+            completedCount,
+            partialOrFailedCount,
+            skippedInProgressCount,
+            skippedNotEligibleCount,
+            ExhaustedRetrySkippedCount: 0,
+            items.Sum(i => i.LogicalReclaimedBytes),
+            PhysicalReclaimedBytes: null,
+            PhysicalReclamationVerified: false,
+            items.Sum(i => i.DeleteMarkersObserved),
+            items);
+    }
+
+    public async Task<GcExecutionReport> RetryDeletingResourcesAsync(
+        bool forceRetryMaxed = false,
+        int? maxBatchSize = null,
+        CancellationToken ct = default)
+    {
+        EnsurePhysicalDeleteAuthorized();
+
+        var batchLimit = Math.Clamp(maxBatchSize ?? _options.DeleteBatchSize, 1, _options.DeleteBatchSize);
+        var now = timeProvider.GetUtcNow();
+
+        var deletingIds = await db.Resources
+            .AsNoTracking()
+            .Where(r => r.Status == ResourceStatus.Deleting)
+            .OrderBy(r => r.UpdatedAtUtc)
+            .Take(batchLimit)
+            .Select(r => r.Id)
+            .ToListAsync(ct);
+
+        var items = new List<GcResourceExecutionResult>();
+        var claimedCount = 0;
+        var completedCount = 0;
+        var partialOrFailedCount = 0;
+        var skippedInProgressCount = 0;
+        var skippedNotEligibleCount = 0;
+        var exhaustedRetrySkippedCount = 0;
+
+        foreach (var resourceId in deletingIds)
+        {
+            if (!tracker.TryAcquire(resourceId, out var leaseToken))
+            {
+                skippedInProgressCount++;
+                items.Add(new GcResourceExecutionResult(
+                    resourceId,
+                    ResourceStatus.Deleting,
+                    Completed: false,
+                    SkippedInProgress: true,
+                    ValidationFailed: false,
+                    0, 0, 0, 0,
+                    PhysicalReclaimedBytes: null,
+                    PhysicalReclamationVerified: false,
+                    0,
+                    "Skipped: concurrent GC or retry already owns this ResourceId."));
+                continue;
+            }
+
+            try
+            {
+                var claim = await TryPrepareDeletingRetryAsync(resourceId, forceRetryMaxed, ct);
+                if (claim.ExhaustedRetrySkipped)
+                {
+                    exhaustedRetrySkippedCount++;
+                    continue;
+                }
+
+                if (claim.SkippedNotEligible)
+                {
+                    skippedNotEligibleCount++;
+                    continue;
+                }
+
+                if (claim.ValidationFailed)
+                {
+                    partialOrFailedCount++;
+                    items.Add(new GcResourceExecutionResult(
+                        resourceId,
+                        claim.CurrentStatus,
+                        Completed: false,
+                        SkippedInProgress: false,
+                        ValidationFailed: true,
+                        0, 0, 0, 0,
+                        PhysicalReclaimedBytes: null,
+                        PhysicalReclamationVerified: false,
+                        0,
+                        claim.ErrorDetail));
+                    continue;
+                }
+
+                if (!claim.Claimed)
+                {
+                    continue;
+                }
+
+                claimedCount++;
+                var execResult = await ExecuteExternalDeleteAndFinalizeAsync(
+                    resourceId,
+                    claim.ExpectedPrefix,
+                    claim.ObjectsToDelete,
+                    ct);
+                items.Add(execResult);
+
+                if (execResult.Completed)
+                {
+                    completedCount++;
+                }
+                else
+                {
+                    partialOrFailedCount++;
+                }
+            }
+            finally
+            {
+                tracker.Release(resourceId, leaseToken);
+            }
+        }
+
+        return new GcExecutionReport(
+            now,
+            claimedCount,
+            completedCount,
+            partialOrFailedCount,
+            skippedInProgressCount,
+            skippedNotEligibleCount,
+            exhaustedRetrySkippedCount,
+            items.Sum(i => i.LogicalReclaimedBytes),
+            PhysicalReclaimedBytes: null,
+            PhysicalReclamationVerified: false,
+            items.Sum(i => i.DeleteMarkersObserved),
+            items);
+    }
+
+    private void EnsurePhysicalDeleteAuthorized()
+    {
+        _options.Validate();
+
+        if (!_options.PhysicalDeleteEnabled)
+        {
+            throw new InvalidOperationException(
+                "Physical deletion is disabled (Lifecycle:PhysicalDeleteEnabled is false).");
+        }
+
+        if (!boundaryGuard.DeleteEnabled)
+        {
+            throw new InvalidOperationException(
+                "Physical deletion is disabled (ObjectStorage:DeleteEnabled is false).");
+        }
+    }
+
+    private async Task<ClaimedResourceBatch> TryClaimEligibleResourceAsync(Guid resourceId, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        var resource = await registry.LockResourceByIdAsync(resourceId, ct);
+        if (resource is null)
+        {
+            await tx.RollbackAsync(ct);
+            return new ClaimedResourceBatch(false, true, false, false, ResourceStatus.Deleted, string.Empty, [], null);
+        }
+
+        var now = timeProvider.GetUtcNow();
+        var attachments = await LoadFreshAttachmentsLockedAsync(resource.Id, ct);
+        var expiredReleased = MaterializeExpiredSoftDeleted(attachments, now);
+
+        var activeJobs = await db.ResourceJobs
+            .AsNoTracking()
+            .CountAsync(j => j.ResourceId == resource.Id &&
+                             (j.Status == ResourceJobStatus.Queued || j.Status == ResourceJobStatus.Running), ct);
+
+        var (blockReason, _) = EvaluateEligibilityInMemory(resource, attachments, activeJobs, now);
+        if (blockReason != GcBlockReason.None)
+        {
+            if (expiredReleased > 0)
+            {
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+            }
+            else
+            {
+                await tx.RollbackAsync(ct);
+            }
+
+            return new ClaimedResourceBatch(false, true, false, false, resource.Status, string.Empty, [], null);
+        }
+
+        var objects = await LoadFreshObjectsLockedAsync(resource.Id, ct);
+        var nonDeleted = objects.Where(o => o.Status != ResourceObjectStatus.Deleted).ToList();
+
+        var (isValid, expectedPrefix, validationError) = ValidateInventoryAndBoundary(resource, nonDeleted);
+        if (!isValid)
+        {
+            resource.LastDeleteError = TruncateError(validationError);
+            resource.UpdatedAtUtc = now;
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            return new ClaimedResourceBatch(false, false, true, false, resource.Status, expectedPrefix, [], validationError);
+        }
+
+        resource.Status = ResourceStatus.Deleting;
+        resource.DeleteClaimedAtUtc = now;
+        resource.DeleteAttemptCount += 1;
+        resource.LastDeleteError = null;
+        resource.UpdatedAtUtc = now;
+
+        foreach (var obj in nonDeleted)
+        {
+            obj.Status = ResourceObjectStatus.DeletePending;
+        }
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        var targets = nonDeleted
+            .Select(o => new DeleteObjectTarget(o.Id, o.ObjectKey, o.SizeBytes, o.OutputHash))
+            .ToList();
+
+        return new ClaimedResourceBatch(true, false, false, false, ResourceStatus.Deleting, expectedPrefix, targets, null);
+    }
+
+    private async Task<ClaimedResourceBatch> TryPrepareDeletingRetryAsync(
+        Guid resourceId,
+        bool forceRetryMaxed,
+        CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        var resource = await registry.LockResourceByIdAsync(resourceId, ct);
+        if (resource is null || resource.Status != ResourceStatus.Deleting)
+        {
+            await tx.RollbackAsync(ct);
+            return new ClaimedResourceBatch(false, true, false, false, resource?.Status ?? ResourceStatus.Deleted, string.Empty, [], null);
+        }
+
+        if (!forceRetryMaxed && resource.DeleteAttemptCount >= _options.MaxDeleteRetries)
+        {
+            await tx.RollbackAsync(ct);
+            return new ClaimedResourceBatch(false, false, false, true, resource.Status, string.Empty, [], "MaxDeleteRetries reached.");
+        }
+
+        var now = timeProvider.GetUtcNow();
+        var objects = await LoadFreshObjectsLockedAsync(resource.Id, ct);
+        var nonDeleted = objects.Where(o => o.Status != ResourceObjectStatus.Deleted).ToList();
+
+        var (isValid, expectedPrefix, validationError) = ValidateInventoryAndBoundary(resource, nonDeleted);
+        if (!isValid)
+        {
+            resource.LastDeleteError = TruncateError(validationError);
+            resource.UpdatedAtUtc = now;
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            return new ClaimedResourceBatch(false, false, true, false, resource.Status, expectedPrefix, [], validationError);
+        }
+
+        resource.DeleteAttemptCount += 1;
+        resource.LastDeleteError = null;
+        resource.UpdatedAtUtc = now;
+
+        foreach (var obj in nonDeleted)
+        {
+            obj.Status = ResourceObjectStatus.DeletePending;
+        }
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        var targets = nonDeleted
+            .Select(o => new DeleteObjectTarget(o.Id, o.ObjectKey, o.SizeBytes, o.OutputHash))
+            .ToList();
+
+        return new ClaimedResourceBatch(true, false, false, false, ResourceStatus.Deleting, expectedPrefix, targets, null);
+    }
+
+    private async Task<GcResourceExecutionResult> ExecuteExternalDeleteAndFinalizeAsync(
+        Guid resourceId,
+        string expectedPrefix,
+        IReadOnlyList<DeleteObjectTarget> targets,
+        CancellationToken ct)
+    {
+        var verifiedDeleted = 0;
+        var expectedCleared = 0;
+        var failedCount = 0;
+        long logicalReclaimedBytes = 0;
+        var deleteMarkersObserved = 0;
+        string? lastError = null;
+
+        foreach (var target in targets)
+        {
+            try
+            {
+                if (!target.ObjectKey.StartsWith(expectedPrefix, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException(
+                        $"ObjectKey '{target.ObjectKey}' does not match expected resource prefix '{expectedPrefix}'.");
+                }
+
+                boundaryGuard.EnsureDeleteAllowed(target.ObjectKey);
+
+                var delResult = await storage.DeleteObjectAsync(target.ObjectKey, ct);
+                if (delResult.StatusCode < 200 || delResult.StatusCode >= 300)
+                {
+                    throw new InvalidOperationException(
+                        $"Storage DELETE returned non-2xx status {delResult.StatusCode} for '{target.ObjectKey}'.");
+                }
+
+                var deleteNow = timeProvider.GetUtcNow();
+
+                // Conditional update guarantees each object is counted at most once across retries.
+                var affected = await db.ResourceObjects
+                    .Where(o => o.Id == target.ObjectId &&
+                                o.ResourceId == resourceId &&
+                                o.Status == ResourceObjectStatus.DeletePending)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(o => o.Status, ResourceObjectStatus.Deleted)
+                        .SetProperty(o => o.DeletedAtUtc, deleteNow)
+                        .SetProperty(o => o.DeleteMarker, delResult.DeleteMarker)
+                        .SetProperty(o => o.LastDeleteError, (string?)null), ct);
+
+                if (affected == 1)
+                {
+                    if (!string.IsNullOrWhiteSpace(delResult.DeleteMarker))
+                    {
+                        deleteMarkersObserved++;
+                    }
+
+                    if (target.SizeBytes > 0 && !string.IsNullOrWhiteSpace(target.OutputHash))
+                    {
+                        verifiedDeleted++;
+                        logicalReclaimedBytes += target.SizeBytes;
+                    }
+                    else
+                    {
+                        expectedCleared++;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                failedCount++;
+                lastError = ex.Message;
+                logger.LogWarning(ex, "Failed to delete S3 object '{ObjectKey}' for Resource {ResourceId}.", target.ObjectKey, resourceId);
+
+                try
+                {
+                    var err = TruncateError(ex.Message, 1000);
+                    await db.ResourceObjects
+                        .Where(o => o.Id == target.ObjectId &&
+                                    o.ResourceId == resourceId &&
+                                    o.Status != ResourceObjectStatus.Deleted)
+                        .ExecuteUpdateAsync(s => s.SetProperty(o => o.LastDeleteError, err), CancellationToken.None);
+                }
+                catch
+                {
+                    // Best-effort per-object error recording; Resource remains Deleting for retry.
+                }
+            }
+        }
+
+        // Finalize Resource under row-lock only when 100% of inventory objects are Deleted.
+        await using var finalTx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        var locked = await registry.LockResourceByIdAsync(resourceId, ct);
+        if (locked is null)
+        {
+            await finalTx.RollbackAsync(ct);
+            return new GcResourceExecutionResult(
+                resourceId,
+                ResourceStatus.Deleted,
+                Completed: false,
+                SkippedInProgress: false,
+                ValidationFailed: false,
+                verifiedDeleted,
+                expectedCleared,
+                failedCount,
+                logicalReclaimedBytes,
+                PhysicalReclaimedBytes: null,
+                PhysicalReclamationVerified: false,
+                deleteMarkersObserved,
+                lastError ?? "Resource disappeared before finalization.");
+        }
+
+        if (locked.Status != ResourceStatus.Deleting)
+        {
+            await finalTx.RollbackAsync(ct);
+            return new GcResourceExecutionResult(
+                resourceId,
+                locked.Status,
+                Completed: false,
+                SkippedInProgress: false,
+                ValidationFailed: false,
+                verifiedDeleted,
+                expectedCleared,
+                failedCount,
+                logicalReclaimedBytes,
+                PhysicalReclaimedBytes: null,
+                PhysicalReclamationVerified: false,
+                deleteMarkersObserved,
+                $"Unexpected Resource status '{locked.Status}' during finalization.");
+        }
+
+        var remainingNonDeleted = await db.ResourceObjects
+            .AsNoTracking()
+            .CountAsync(o => o.ResourceId == resourceId && o.Status != ResourceObjectStatus.Deleted, ct);
+
+        var finalNow = timeProvider.GetUtcNow();
+        if (remainingNonDeleted == 0 && failedCount == 0)
+        {
+            locked.Status = ResourceStatus.Deleted;
+            locked.DeletedAtUtc = finalNow;
+            locked.LastDeleteError = null;
+            locked.UpdatedAtUtc = finalNow;
+            await db.SaveChangesAsync(ct);
+            await finalTx.CommitAsync(ct);
+
+            return new GcResourceExecutionResult(
+                resourceId,
+                ResourceStatus.Deleted,
+                Completed: true,
+                SkippedInProgress: false,
+                ValidationFailed: false,
+                verifiedDeleted,
+                expectedCleared,
+                failedCount,
+                logicalReclaimedBytes,
+                PhysicalReclaimedBytes: null,
+                PhysicalReclamationVerified: false,
+                deleteMarkersObserved,
+                null);
+        }
+
+        var pendingDetail = lastError ?? $"{remainingNonDeleted} inventory object(s) not yet Deleted.";
+        locked.LastDeleteError = TruncateError(pendingDetail);
+        locked.UpdatedAtUtc = finalNow;
+        await db.SaveChangesAsync(ct);
+        await finalTx.CommitAsync(ct);
+
+        return new GcResourceExecutionResult(
+            resourceId,
+            ResourceStatus.Deleting,
+            Completed: false,
+            SkippedInProgress: false,
+            ValidationFailed: false,
+            verifiedDeleted,
+            expectedCleared,
+            failedCount,
+            logicalReclaimedBytes,
+            PhysicalReclaimedBytes: null,
+            PhysicalReclamationVerified: false,
+            deleteMarkersObserved,
+            pendingDetail);
+    }
+
+    private (bool IsValid, string ExpectedPrefix, string? Error) ValidateInventoryAndBoundary(
+        Resource resource,
+        IReadOnlyList<ResourceObject> nonDeletedObjects)
+    {
+        string expectedPrefix;
+        try
+        {
+            expectedPrefix = keyBuilder.BuildResourcePrefix(
+                resource.OwnerModule,
+                resource.OwnerScope,
+                resource.ResourceType,
+                resource.Id);
+        }
+        catch (Exception ex)
+        {
+            return (false, string.Empty, $"InventoryBoundaryValidationFailed: invalid resource identity prefix ({ex.Message}).");
+        }
+
+        foreach (var obj in nonDeletedObjects)
+        {
+            if (obj.ResourceId != resource.Id)
+            {
+                return (false, expectedPrefix,
+                    $"InventoryBoundaryValidationFailed: ResourceObject '{obj.Id}' belongs to '{obj.ResourceId}', not '{resource.Id}'.");
+            }
+
+            try
+            {
+                boundaryGuard.EnsureDeleteAllowed(obj.ObjectKey);
+            }
+            catch (Exception ex)
+            {
+                return (false, expectedPrefix,
+                    $"InventoryBoundaryValidationFailed: key '{obj.ObjectKey}' rejected by boundary guard ({ex.Message}).");
+            }
+
+            if (!obj.ObjectKey.StartsWith(expectedPrefix, StringComparison.Ordinal))
+            {
+                return (false, expectedPrefix,
+                    $"InventoryBoundaryValidationFailed: key '{obj.ObjectKey}' does not match resource prefix '{expectedPrefix}'.");
+            }
+        }
+
+        return (true, expectedPrefix, null);
+    }
+
+    private (GcBlockReason Reason, DateTimeOffset? EligibleAfter) EvaluateEligibilityInMemory(
+        Resource resource,
+        IReadOnlyList<ResourceAttachment> attachments,
+        int activeJobCount,
+        DateTimeOffset now)
+    {
+        if (resource.Status is not (ResourceStatus.PendingDeletion or ResourceStatus.Failed))
+        {
+            return (GcBlockReason.StatusNotEligible, null);
+        }
+
+        if (attachments.Any(a => a.Status == ResourceAttachmentStatus.Active))
+        {
+            return (GcBlockReason.HasActiveReferences, null);
+        }
+
+        var retainedSoftDeleted = attachments
+            .Where(a => a.Status == ResourceAttachmentStatus.SoftDeleted &&
+                        (!a.RetainUntilUtc.HasValue || a.RetainUntilUtc.Value > now))
+            .ToList();
+
+        if (retainedSoftDeleted.Count > 0)
+        {
+            return (GcBlockReason.HasRetainedReferences, retainedSoftDeleted.Max(a => a.RetainUntilUtc));
+        }
+
+        if (resource.IsOnHold && (!resource.HoldUntilUtc.HasValue || resource.HoldUntilUtc.Value > now))
+        {
+            return (GcBlockReason.OnHold, resource.HoldUntilUtc);
+        }
+
+        if (activeJobCount > 0)
+        {
+            return (GcBlockReason.HasConflictingJob, null);
+        }
+
+        if (resource.Status == ResourceStatus.Failed)
+        {
+            var eligibleAfter = resource.UpdatedAtUtc + _options.FailedGracePeriod;
+            if (now < eligibleAfter)
+            {
+                return (GcBlockReason.FailedGracePeriodNotElapsed, eligibleAfter);
+            }
+        }
+
+        return (GcBlockReason.None, null);
+    }
+
+    private static bool IsCountableStoredObject(ResourceObject obj) =>
+        obj.Status != ResourceObjectStatus.Deleted &&
+        obj.SizeBytes > 0 &&
+        !string.IsNullOrWhiteSpace(obj.OutputHash);
+
+    private static int MaterializeExpiredSoftDeleted(List<ResourceAttachment> attachments, DateTimeOffset now)
+    {
+        var count = 0;
+        foreach (var attachment in attachments)
+        {
+            if (attachment.Status == ResourceAttachmentStatus.SoftDeleted &&
+                attachment.RetainUntilUtc.HasValue &&
+                attachment.RetainUntilUtc.Value <= now)
+            {
+                attachment.Status = ResourceAttachmentStatus.Released;
+                attachment.RetainUntilUtc = null;
+                attachment.ReleasedAtUtc = now;
+                attachment.UpdatedAtUtc = now;
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private async Task<List<ResourceAttachment>> LoadFreshAttachmentsLockedAsync(Guid resourceId, CancellationToken ct)
+    {
+        foreach (var entry in db.ChangeTracker.Entries<ResourceAttachment>()
+            .Where(e => e.Entity.ResourceId == resourceId)
+            .ToList())
+        {
+            entry.State = EntityState.Detached;
+        }
+
+        return await db.Attachments.Where(a => a.ResourceId == resourceId).ToListAsync(ct);
+    }
+
+    private async Task<List<ResourceObject>> LoadFreshObjectsLockedAsync(Guid resourceId, CancellationToken ct)
+    {
+        foreach (var entry in db.ChangeTracker.Entries<ResourceObject>()
+            .Where(e => e.Entity.ResourceId == resourceId)
+            .ToList())
+        {
+            entry.State = EntityState.Detached;
+        }
+
+        return await db.ResourceObjects.Where(o => o.ResourceId == resourceId).ToListAsync(ct);
+    }
+
+    private static string? TruncateError(string? message, int maxLength = 2000)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return null;
+        }
+
+        return message.Length <= maxLength ? message : message[..maxLength];
+    }
+}

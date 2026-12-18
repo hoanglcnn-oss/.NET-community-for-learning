@@ -54,6 +54,7 @@ builder.Services.AddSingleton<IDocumentProcessor, PdfDocumentProcessor>();
 builder.Services.AddSingleton<IVideoInspector, FfprobeVideoInspector>();
 builder.Services.AddSingleton<IVideoProcessor, FfmpegHlsVideoProcessor>();
 builder.Services.AddSingleton<ActiveVideoJobTracker>();
+builder.Services.AddSingleton<ActiveGcResourceTracker>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddProblemDetails();
@@ -69,6 +70,8 @@ builder.Services.AddDbContext<ResourceLabDbContext>(options =>
         sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema)));
 builder.Services.AddScoped<ResourceRegistryService>();
 builder.Services.AddScoped<ResourceLifecycleService>();
+builder.Services.AddScoped<ResourceGarbageCollectionService>();
+builder.Services.AddScoped<ResourceAvailabilityVerificationService>();
 builder.Services.AddScoped<ImageUploadPipelineService>();
 builder.Services.AddScoped<DocumentUploadPipelineService>();
 builder.Services.AddScoped<VideoUploadPipelineService>();

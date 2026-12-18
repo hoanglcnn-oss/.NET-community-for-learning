@@ -87,6 +87,13 @@ public sealed class VideoUploadPipelineService
         var ingest = await _ingestService.IngestAsync(request.Content, ct);
         if (ingest.Status != UploadIngestStatus.Accepted)
         {
+            _logger.LogWarning(
+                "Video upload rejected at ingest stage: status={IngestStatus}, sha256={Sha256}, sizeBytes={SizeBytes}, detail={Detail}",
+                ingest.Status,
+                ingest.SourceSha256,
+                ingest.SizeBytes,
+                ingest.Detail);
+
             return new VideoUploadResult(
                 VideoUploadOutcome.RejectedIngest,
                 ResourceId: null,
@@ -94,7 +101,7 @@ public sealed class VideoUploadPipelineService
                 JobId: null,
                 SourceSha256: ingest.SourceSha256,
                 SourceSizeBytes: ingest.SizeBytes,
-                Detail: ingest.Detail ?? ingest.Status.ToString());
+                Detail: SanitizeIngestFailure(ingest.Status));
         }
 
         string? stagedJobKey = null;
@@ -116,6 +123,11 @@ public sealed class VideoUploadPipelineService
 
             if (ingest.SizeBytes > _videoOptions.MaxVideoSizeBytes)
             {
+                _logger.LogWarning(
+                    "Video upload rejected: sizeBytes={SizeBytes} exceeded MaxVideoSizeBytes={MaxVideoSizeBytes}.",
+                    ingest.SizeBytes,
+                    _videoOptions.MaxVideoSizeBytes);
+
                 return new VideoUploadResult(
                     VideoUploadOutcome.RejectedIngest,
                     ResourceId: null,
@@ -123,7 +135,7 @@ public sealed class VideoUploadPipelineService
                     JobId: null,
                     SourceSha256: ingest.SourceSha256,
                     SourceSizeBytes: ingest.SizeBytes,
-                    Detail: $"Video payload ({ingest.SizeBytes} bytes) exceeded MaxVideoSizeBytes ({_videoOptions.MaxVideoSizeBytes} bytes).");
+                    Detail: "Video file exceeds the maximum allowed size.");
             }
 
             var profileId = string.IsNullOrWhiteSpace(request.ProfileIdOverride)
@@ -150,6 +162,12 @@ public sealed class VideoUploadPipelineService
             var inspection = await _videoInspector.InspectAsync(ingest.SourcePath!, ct);
             if (!inspection.IsValid)
             {
+                _logger.LogWarning(
+                    "Video upload rejected at inspection stage: reason={FailureReason}, sha256={Sha256}, detail={Detail}",
+                    inspection.FailureReason,
+                    ingest.SourceSha256,
+                    inspection.Detail);
+
                 return new VideoUploadResult(
                     VideoUploadOutcome.RejectedInvalidVideo,
                     ResourceId: null,
@@ -158,7 +176,7 @@ public sealed class VideoUploadPipelineService
                     SourceSha256: ingest.SourceSha256,
                     SourceSizeBytes: ingest.SizeBytes,
                     Inspection: inspection,
-                    Detail: inspection.Detail ?? $"Video structural validation failed ({inspection.FailureReason}).");
+                    Detail: SanitizeInspectionFailure(inspection.FailureReason));
             }
 
             var candidateJobId = Guid.NewGuid();
@@ -300,4 +318,24 @@ public sealed class VideoUploadPipelineService
             }
         }
     }
+
+    private static string SanitizeIngestFailure(UploadIngestStatus status) => status switch
+    {
+        UploadIngestStatus.RejectedEmpty => "Uploaded file is empty.",
+        UploadIngestStatus.RejectedTooLarge => "Video file exceeds the maximum allowed size.",
+        UploadIngestStatus.RejectedUnsupportedType => "Unsupported or unrecognized file format.",
+        UploadIngestStatus.RejectedMalwareDetected => "File rejected by malware scan.",
+        UploadIngestStatus.RejectedScannerUnavailable => "Malware scanning service is currently unavailable.",
+        _ => "Video upload was rejected."
+    };
+
+    private static string SanitizeInspectionFailure(VideoInspectionFailureReason reason) => reason switch
+    {
+        VideoInspectionFailureReason.FileTooLarge => "Video file exceeds the maximum allowed size.",
+        VideoInspectionFailureReason.NoVideoStream => "File does not contain a valid video stream.",
+        VideoInspectionFailureReason.ResolutionTooLarge => "Video resolution exceeds maximum allowed dimensions.",
+        VideoInspectionFailureReason.DurationTooLong => "Video duration exceeds maximum allowed limit.",
+        VideoInspectionFailureReason.ProbeTimeout => "Video inspection timed out.",
+        _ => "Video file is invalid or corrupted."
+    };
 }

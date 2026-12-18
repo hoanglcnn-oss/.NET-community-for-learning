@@ -463,6 +463,9 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
         return new ReserveResourceResult(outcome, existing.Id, attachment.Id, ResourceStatus.Ready);
     }
 
+    // 4C Carry-over: Handle race where duplicate reservation reads Resource.Status == Pending right as the
+    // background worker commits Job -> Succeeded & Resource -> Ready (or Failed), so AlreadyPending is never
+    // returned with JobId == null (re-read Resource / attach if Ready, or retry reservation if Failed).
     private async Task<ReserveAsyncJobResult> HandleExistingActiveAsyncJobResourceAsync(
         Resource existing,
         ReserveResourceRequest request,

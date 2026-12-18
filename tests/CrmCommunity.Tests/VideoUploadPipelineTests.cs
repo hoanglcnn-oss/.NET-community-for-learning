@@ -105,15 +105,22 @@ public sealed class VideoUploadPipelineTests : IDisposable
             Assert.Contains("Unsupported video processing profile", r.Detail);
         }
 
-        // 3. Invalid FFprobe inspection -> RejectedInvalidVideo before SQL
+        // 3. Invalid FFprobe inspection -> RejectedInvalidVideo before SQL, sanitized Detail (no host path / raw ffprobe stderr)
+        inspector.InspectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(VideoInspectionResult.Failure(
+                VideoInspectionFailureReason.InvalidOrCorrupt,
+                @"ffprobe exited with code 1: C:\secret\workspace-data\uploads\source.bin: Invalid data found"));
+
         await using (var ms = new MemoryStream(mp4Header))
         {
-            var r = await pipeline.UploadAsync(new VideoUploadRequest(ms, "audio-only.mp4", "mxh", "LAB00001", "c1", "LAB00001"));
+            var r = await pipeline.UploadAsync(new VideoUploadRequest(ms, "corrupt.mp4", "mxh", "LAB00001", "c1", "LAB00001"));
             Assert.Equal(VideoUploadOutcome.RejectedInvalidVideo, r.Outcome);
-            Assert.Contains("Audio-only", r.Detail);
+            Assert.Equal("Video file is invalid or corrupted.", r.Detail);
+            Assert.DoesNotContain("ffprobe", r.Detail!, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(@"C:\secret", r.Detail!, StringComparison.OrdinalIgnoreCase);
         }
 
-        // 4. Oversized (> MaxVideoSizeBytes) -> RejectedIngest
+        // 4. Oversized (> MaxVideoSizeBytes) -> RejectedIngest, sanitized Detail
         var tinyOpts = new VideoProcessingOptions { MaxVideoSizeBytes = 64 };
         var tinyPipeline = new VideoUploadPipelineService(
             ingest,
@@ -127,10 +134,74 @@ public sealed class VideoUploadPipelineTests : IDisposable
         {
             var r = await tinyPipeline.UploadAsync(new VideoUploadRequest(ms, "too-big.mp4", "mxh", "LAB00001", "c1", "LAB00001"));
             Assert.Equal(VideoUploadOutcome.RejectedIngest, r.Outcome);
+            Assert.Equal("Video file exceeds the maximum allowed size.", r.Detail);
         }
 
         Assert.Empty(Directory.GetDirectories(Path.Combine(_workspaceRoot, "uploads")));
         Assert.Empty(Directory.GetDirectories(Path.Combine(_workspaceRoot, "processing")));
+    }
+
+    [Fact]
+    public async Task UploadAsync_MalwareAndScannerUnavailable_SanitizeErrorsAndQuarantine_REV_4B_06()
+    {
+        var workspace = new LocalWorkspaceManager(_workspaceRoot);
+        var mp4Header = BuildFakeMp4Header(128);
+        using var db = CreateSqliteOrInMemoryUnavailableContext();
+        var registry = new ResourceRegistryService(db, TimeProvider.System);
+        var inspector = Substitute.For<IVideoInspector>();
+
+        // 1. Mocked scanner -> Infected: moves payload to quarantine/, Detail must NOT leak quarantine path or signature
+        var infectedScanner = Substitute.For<IMalwareScanner>();
+        infectedScanner.ScanFileAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new MalwareScanResult(MalwareScanVerdict.Infected, SignatureName: "Eicar-Test-Signature"));
+
+        var infectedPipeline = new VideoUploadPipelineService(
+            new UploadIngestService(workspace, new FileSignatureInspector(), infectedScanner, Options.Create(new WorkspaceOptions())),
+            workspace,
+            registry,
+            inspector,
+            Options.Create(new VideoProcessingOptions()),
+            NullLogger<VideoUploadPipelineService>.Instance);
+
+        await using (var ms = new MemoryStream(mp4Header))
+        {
+            var res = await infectedPipeline.UploadAsync(new VideoUploadRequest(ms, "infected.mp4", "mxh", "LAB00001", "c1", "LAB00001"));
+            Assert.Equal(VideoUploadOutcome.RejectedIngest, res.Outcome);
+            Assert.Equal("File rejected by malware scan.", res.Detail);
+            Assert.DoesNotContain("quarantine", res.Detail!, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Eicar", res.Detail!, StringComparison.OrdinalIgnoreCase);
+        }
+
+        Assert.Single(Directory.GetDirectories(Path.Combine(_workspaceRoot, "quarantine")));
+        Assert.Empty(Directory.GetDirectories(Path.Combine(_workspaceRoot, "uploads")));
+        Assert.Empty(Directory.GetDirectories(Path.Combine(_workspaceRoot, "processing")));
+
+        // 2. Mocked scanner -> Unavailable with raw SocketException: Detail must NOT leak host/port/exception
+        var unavailableScanner = Substitute.For<IMalwareScanner>();
+        unavailableScanner.ScanFileAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new MalwareScanResult(MalwareScanVerdict.Unavailable, Detail: "SocketException: 127.0.0.1:3310 connection refused"));
+
+        var unavailablePipeline = new VideoUploadPipelineService(
+            new UploadIngestService(workspace, new FileSignatureInspector(), unavailableScanner, Options.Create(new WorkspaceOptions())),
+            workspace,
+            registry,
+            inspector,
+            Options.Create(new VideoProcessingOptions()),
+            NullLogger<VideoUploadPipelineService>.Instance);
+
+        await using (var ms = new MemoryStream(mp4Header))
+        {
+            var res = await unavailablePipeline.UploadAsync(new VideoUploadRequest(ms, "scan-down.mp4", "mxh", "LAB00001", "c1", "LAB00001"));
+            Assert.Equal(VideoUploadOutcome.RejectedIngest, res.Outcome);
+            Assert.Equal("Malware scanning service is currently unavailable.", res.Detail);
+            Assert.DoesNotContain("127.0.0.1", res.Detail!, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("SocketException", res.Detail!, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // 3. Job status error summary allowlist
+        Assert.Equal("Video processing timed out.", VideoJobStatusService.SanitizeErrorSummary(ResourceJobStatus.Failed, "TranscodeTimeout: ffmpeg killed"));
+        Assert.Equal("Video processing failed.", VideoJobStatusService.SanitizeErrorSummary(ResourceJobStatus.Failed, @"C:\secret\source.bin: ffmpeg stderr raw"));
+        Assert.Null(VideoJobStatusService.SanitizeErrorSummary(ResourceJobStatus.Queued, "TranscodeTimeout"));
     }
 
     [Fact]
@@ -323,7 +394,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
 
         var vid06Path = GetDatasetPath("vid06.mp4");
         var sourceSha = ComputeFileSha256(vid06Path);
-        await CleanupSqlByHashAsync(db, sourceSha);
+        var testModule = $"mxh_4b_{Guid.NewGuid():N}"[..20];
 
         var workspace = new LocalWorkspaceManager(_workspaceRoot);
         var pipeline = CreateSqlPipeline(db, workspace);
@@ -335,7 +406,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
             var res = await pipeline.UploadAsync(new VideoUploadRequest(
                 Content: fs,
                 FileName: "vid06.mp4",
-                OwnerModule: "mxh",
+                OwnerModule: testModule,
                 OwnerScope: "LAB00001",
                 ContextId: "post-4b-01",
                 ContextUnit: "LAB00001",
@@ -390,7 +461,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
 
         var vid06Path = GetDatasetPath("vid06.mp4");
         var sourceSha = ComputeFileSha256(vid06Path);
-        await CleanupSqlByHashAsync(db, sourceSha);
+        var testModule = $"mxh_4b_{Guid.NewGuid():N}"[..20];
 
         var workspace = new LocalWorkspaceManager(_workspaceRoot);
         var pipeline = CreateSqlPipeline(db, workspace);
@@ -398,14 +469,14 @@ public sealed class VideoUploadPipelineTests : IDisposable
 
         try
         {
-            // Seed a Ready resource in LAB00001
+            // Seed a Ready resource in LAB00001 (isolated to testModule)
             var readyId = Guid.NewGuid();
             trackedIds.Add(readyId);
             var now = DateTimeOffset.UtcNow;
             db.Resources.Add(new Resource
             {
                 Id = readyId,
-                OwnerModule = "mxh",
+                OwnerModule = testModule,
                 OwnerScope = "LAB00001",
                 ResourceType = ResourceObjectType.Videos,
                 SourceHash = sourceSha,
@@ -421,7 +492,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
             // 1. Same scope Ready -> ReusedReady + Active Attachment, 0 new Jobs, 0 staged files
             await using (var fs = File.OpenRead(vid06Path))
             {
-                var reused = await pipeline.UploadAsync(new VideoUploadRequest(fs, "dup-ready.mp4", "mxh", "LAB00001", "c-ready", "LAB00001", "owner@demo.local"));
+                var reused = await pipeline.UploadAsync(new VideoUploadRequest(fs, "dup-ready.mp4", testModule, "LAB00001", "c-ready", "LAB00001", "owner@demo.local"));
                 Assert.Equal(VideoUploadOutcome.ReusedReady, reused.Outcome);
                 Assert.Equal(readyId, reused.ResourceId);
                 Assert.NotNull(reused.AttachmentId);
@@ -437,7 +508,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
 
             await using (var fs = File.OpenRead(vid06Path))
             {
-                var restored = await pipeline.UploadAsync(new VideoUploadRequest(fs, "dup-restore.mp4", "mxh", "LAB00001", "c-restore", "LAB00001", "owner@demo.local"));
+                var restored = await pipeline.UploadAsync(new VideoUploadRequest(fs, "dup-restore.mp4", testModule, "LAB00001", "c-restore", "LAB00001", "owner@demo.local"));
                 Assert.Equal(VideoUploadOutcome.RestoredFromPendingDeletion, restored.Outcome);
                 Assert.Equal(readyId, restored.ResourceId);
                 Assert.NotNull(restored.AttachmentId);
@@ -449,7 +520,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
             // 3. Different scope (LAB00002) -> creates independent Pending Resource + Queued Job
             await using (var fs = File.OpenRead(vid06Path))
             {
-                var cross = await pipeline.UploadAsync(new VideoUploadRequest(fs, "cross-scope.mp4", "mxh", "LAB00002", "c-cross", "LAB00002", "member@demo.local"));
+                var cross = await pipeline.UploadAsync(new VideoUploadRequest(fs, "cross-scope.mp4", testModule, "LAB00002", "c-cross", "LAB00002", "member@demo.local"));
                 Assert.Equal(VideoUploadOutcome.QueuedNew, cross.Outcome);
                 Assert.NotEqual(readyId, cross.ResourceId);
                 Assert.NotNull(cross.JobId);
@@ -460,7 +531,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
             var tightPipeline = CreateSqlPipeline(db, workspace, maxDurationSeconds: 10);
             await using (var fs = File.OpenRead(vid06Path))
             {
-                var rejected = await tightPipeline.UploadAsync(new VideoUploadRequest(fs, "too-long.mp4", "mxh", "LAB00001", "c-tight", "LAB00001", "owner@demo.local"));
+                var rejected = await tightPipeline.UploadAsync(new VideoUploadRequest(fs, "too-long.mp4", testModule, "LAB00001", "c-tight", "LAB00001", "owner@demo.local"));
                 Assert.Equal(VideoUploadOutcome.RejectedInvalidVideo, rejected.Outcome);
                 Assert.Null(rejected.AttachmentId);
             }
@@ -480,7 +551,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
         var vid06Path = GetDatasetPath("vid06.mp4");
         var sourceBytes = await File.ReadAllBytesAsync(vid06Path);
         var sourceSha = ComputeFileSha256(vid06Path);
-        await CleanupSqlByHashAsync(cleanupDb, sourceSha);
+        var testModule = $"mxh_4b_{Guid.NewGuid():N}"[..20];
 
         var workspace = new LocalWorkspaceManager(_workspaceRoot);
         Guid? winnerResourceId = null;
@@ -495,7 +566,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
                 return await pipeline.UploadAsync(new VideoUploadRequest(
                     Content: ms,
                     FileName: $"concurrent-{idx}.mp4",
-                    OwnerModule: "mxh",
+                    OwnerModule: testModule,
                     OwnerScope: "LAB00001",
                     ContextId: $"post-conc-{idx}",
                     ContextUnit: "LAB00001",
@@ -522,7 +593,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
                 Assert.Null(p.AttachmentId);
             });
 
-            Assert.Equal(1, await cleanupDb.Resources.AsNoTracking().CountAsync(r => r.SourceHash == sourceSha && r.OwnerScope == "LAB00001"));
+            Assert.Equal(1, await cleanupDb.Resources.AsNoTracking().CountAsync(r => r.OwnerModule == testModule && r.SourceHash == sourceSha && r.OwnerScope == "LAB00001"));
             Assert.Equal(1, await cleanupDb.ResourceJobs.AsNoTracking().CountAsync(j => j.ResourceId == winnerResourceId));
             Assert.Equal(0, await cleanupDb.Attachments.AsNoTracking().CountAsync(a => a.ResourceId == winnerResourceId));
 
@@ -539,15 +610,133 @@ public sealed class VideoUploadPipelineTests : IDisposable
         }
     }
 
+    [EnvFact("RUN_SQL_TESTS", "RUN_VIDEO_TOOL_TESTS")]
+    public async Task Cleanup_ScopedTestIsolation_PreservesPreExistingResourceWithSameSourceHash_REV_4B_05()
+    {
+        await using var db = CreateSqlDbContext();
+        await db.Database.MigrateAsync();
+
+        var vid06Path = GetDatasetPath("vid06.mp4");
+        var sourceSha = ComputeFileSha256(vid06Path);
+        var preExistingModule = $"mxh_keep_{Guid.NewGuid():N}"[..20];
+        var testModule = $"mxh_4b_{Guid.NewGuid():N}"[..20];
+        var preExistingId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+
+        db.Resources.Add(new Resource
+        {
+            Id = preExistingId,
+            OwnerModule = preExistingModule,
+            OwnerScope = "LAB00001",
+            ResourceType = ResourceObjectType.Videos,
+            SourceHash = sourceSha,
+            SourceSizeBytes = new FileInfo(vid06Path).Length,
+            ProfileId = VideoProcessingOptions.DefaultProfileId,
+            ProfileVersion = VideoProcessingOptions.DefaultProfileVersion,
+            Status = ResourceStatus.Ready,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        });
+        await db.SaveChangesAsync();
+
+        Guid? createdInTestId = null;
+        try
+        {
+            var workspace = new LocalWorkspaceManager(_workspaceRoot);
+            var pipeline = CreateSqlPipeline(db, workspace);
+
+            await using var fs = File.OpenRead(vid06Path);
+            var res = await pipeline.UploadAsync(new VideoUploadRequest(
+                fs, "isolated.mp4", testModule, "LAB00001", "c-iso", "LAB00001", "owner@demo.local"));
+
+            Assert.Equal(VideoUploadOutcome.QueuedNew, res.Outcome);
+            createdInTestId = res.ResourceId;
+
+            await CleanupSqlResourcesAsync(db, [createdInTestId!.Value]);
+            createdInTestId = null;
+
+            // Pre-existing resource with the exact same SourceHash must remain untouched
+            Assert.True(await db.Resources.AsNoTracking().AnyAsync(r => r.Id == preExistingId));
+        }
+        finally
+        {
+            if (createdInTestId.HasValue)
+            {
+                await CleanupSqlResourcesAsync(db, [createdInTestId.Value]);
+            }
+
+            await CleanupSqlResourcesAsync(db, [preExistingId]);
+        }
+    }
+
+    [EnvFact("RUN_SQL_TESTS", "RUN_VIDEO_TOOL_TESTS")]
+    public async Task UploadAsync_CancellationDuringReservation_RollsBackSqlAndCleansWorkspace_REV_4B_Cancel()
+    {
+        await using var db = CreateSqlDbContext();
+        await db.Database.MigrateAsync();
+
+        var vid06Path = GetDatasetPath("vid06.mp4");
+        var testModule = $"mxh_can_{Guid.NewGuid():N}"[..20];
+        var workspace = new LocalWorkspaceManager(_workspaceRoot);
+
+        var scanner = Substitute.For<IMalwareScanner>();
+        scanner.ScanFileAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new MalwareScanResult(MalwareScanVerdict.Clean));
+
+        var ingest = new UploadIngestService(
+            workspace,
+            new FileSignatureInspector(),
+            scanner,
+            Options.Create(new WorkspaceOptions()));
+
+        var videoOpts = new VideoProcessingOptions
+        {
+            FfmpegExecutablePath = ResolveTool("ffmpeg"),
+            FfprobeExecutablePath = ResolveTool("ffprobe")
+        };
+
+        using var cts = new CancellationTokenSource();
+        var realInspector = new FfprobeVideoInspector(Options.Create(videoOpts));
+        var cancelingInspector = Substitute.For<IVideoInspector>();
+        cancelingInspector.InspectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                var insp = await realInspector.InspectAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1));
+                cts.Cancel(); // Cancel immediately after inspection, before SQL reservation commits
+                return insp;
+            });
+
+        var pipeline = new VideoUploadPipelineService(
+            ingest,
+            workspace,
+            new ResourceRegistryService(db, TimeProvider.System),
+            cancelingInspector,
+            Options.Create(videoOpts),
+            NullLogger<VideoUploadPipelineService>.Instance);
+
+        await using var fs = File.OpenRead(vid06Path);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await pipeline.UploadAsync(new VideoUploadRequest(
+                fs, "cancel.mp4", testModule, "LAB00001", "c-cancel", "LAB00001", "owner@demo.local"), cts.Token));
+
+        Assert.Equal(0, await db.Resources.AsNoTracking().CountAsync(r => r.OwnerModule == testModule));
+        Assert.Equal(0, await db.ResourceJobs.AsNoTracking().CountAsync(j => j.Resource != null && j.Resource.OwnerModule == testModule));
+        Assert.Empty(Directory.GetDirectories(Path.Combine(_workspaceRoot, "uploads")));
+        Assert.Empty(Directory.GetDirectories(Path.Combine(_workspaceRoot, "processing")));
+    }
+
     [EnvFact("RUN_SQL_TESTS", "RUN_CLAMAV_TESTS", "RUN_VIDEO_TOOL_TESTS")]
     public async Task VideoEndpoints_RealKestrel_RealSql_RealClamAv_Enforces101MiBLimit_Auth_AndJobStatusMasking_4B_I4()
     {
         await using var cleanupDb = CreateSqlDbContext();
         await cleanupDb.Database.MigrateAsync();
 
-        var vid06Path = GetDatasetPath("vid06.mp4");
-        var sourceSha = ComputeFileSha256(vid06Path);
-        await CleanupSqlByHashAsync(cleanupDb, sourceSha);
+        // Generate a unique 2-second MP4 per test run so SHA-256 never collides with existing dev data
+        var uniqueVideoPath = Path.Combine(_workspaceRoot, $"kestrel-{Guid.NewGuid():N}.mp4");
+        var runTag = Guid.NewGuid().ToString("N");
+        await RunFfmpegHelperAsync(
+            ResolveTool("ffmpeg"),
+            $"-y -hide_banner -loglevel error -f lavfi -i testsrc=size=640x360:rate=24:duration=2 -f lavfi -i sine=frequency=440:duration=2 -c:v libx264 -pix_fmt yuv420p -c:a aac -metadata comment=\"{runTag}\" \"{uniqueVideoPath}\"");
 
         await using var factory = new RealKestrelVideoFactory(_workspaceRoot, GetSqlConnectionString());
         factory.UseKestrel(0);
@@ -561,14 +750,14 @@ public sealed class VideoUploadPipelineTests : IDisposable
 
         try
         {
-            // 1. Happy path upload vid06.mp4 as owner@demo.local on LAB00001 -> 202 Accepted
+            // 1. Happy path upload uniqueVideoPath as owner@demo.local on LAB00001 -> 202 Accepted
             Guid jobId;
-            await using (var fs = File.OpenRead(vid06Path))
+            await using (var fs = File.OpenRead(uniqueVideoPath))
             using (var form = new MultipartFormDataContent())
             {
                 var fileContent = new StreamContent(fs);
                 fileContent.Headers.ContentType = new MediaTypeHeaderValue("video/mp4");
-                form.Add(fileContent, "file", "demo-vid06.mp4");
+                form.Add(fileContent, "file", "demo-kestrel.mp4");
                 form.Add(new StringContent("LAB00001"), "ownerScope");
                 form.Add(new StringContent("post-kestrel-01"), "contextId");
 
@@ -597,7 +786,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
                 using var doc = JsonDocument.Parse(body);
                 Assert.Equal("Queued", doc.RootElement.GetProperty("status").GetString());
                 Assert.Equal("post-kestrel-01", doc.RootElement.GetProperty("contextId").GetString());
-                Assert.Equal("demo-vid06.mp4", doc.RootElement.GetProperty("fileName").GetString());
+                Assert.Equal("demo-kestrel.mp4", doc.RootElement.GetProperty("fileName").GetString());
             }
 
             // 3. Job status as same-unit different user (member@demo.local) -> 200 minimal status ONLY
@@ -779,19 +968,6 @@ public sealed class VideoUploadPipelineTests : IDisposable
         return new ResourceLabDbContext(options);
     }
 
-    private static async Task CleanupSqlByHashAsync(ResourceLabDbContext db, string sha256)
-    {
-        var ids = await db.Resources
-            .Where(r => r.SourceHash == sha256)
-            .Select(r => r.Id)
-            .ToListAsync();
-
-        if (ids.Count > 0)
-        {
-            await CleanupSqlResourcesAsync(db, ids);
-        }
-    }
-
     private static async Task CleanupSqlResourcesAsync(ResourceLabDbContext db, IReadOnlyCollection<Guid> resourceIds)
     {
         if (resourceIds.Count == 0)
@@ -809,6 +985,25 @@ public sealed class VideoUploadPipelineTests : IDisposable
     {
         using var fs = File.OpenRead(path);
         return Convert.ToHexStringLower(SHA256.HashData(fs));
+    }
+
+    private static async Task RunFfmpegHelperAsync(string ffmpegExe, string args)
+    {
+        using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = ffmpegExe,
+            Arguments = args,
+            UseShellExecute = false,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        }) ?? throw new InvalidOperationException("Failed to start ffmpeg helper.");
+
+        var err = await proc.StandardError.ReadToEndAsync();
+        await proc.WaitForExitAsync();
+        if (proc.ExitCode != 0)
+        {
+            throw new InvalidOperationException($"ffmpeg helper failed ({proc.ExitCode}): {err}");
+        }
     }
 
     private static string GetDatasetPath(string fileName)

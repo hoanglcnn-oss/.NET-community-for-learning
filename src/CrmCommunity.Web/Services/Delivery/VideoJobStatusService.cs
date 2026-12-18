@@ -91,27 +91,31 @@ public sealed class VideoJobStatusService(
         ?? user.Identity?.Name
         ?? user.FindFirstValue(ClaimTypes.Email);
 
-    private static string? SanitizeErrorSummary(ResourceJobStatus status, string? lastError)
+    internal static string? SanitizeErrorSummary(ResourceJobStatus status, string? lastError)
     {
         if (status != ResourceJobStatus.Failed || string.IsNullOrWhiteSpace(lastError))
         {
             return null;
         }
 
-        // Return a safe, bounded summary without host paths or stack traces.
-        var firstLine = lastError.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim();
-        if (string.IsNullOrWhiteSpace(firstLine))
-        {
-            return "Video processing failed.";
-        }
+        // Strict allowlist: never echo raw LastError (host paths, stderr, stack traces) to clients.
+        var trimmed = lastError.Trim();
+        var code = trimmed.Split([':', '\r', '\n', ' '], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
 
-        if (firstLine.Contains(":\\", StringComparison.Ordinal) ||
-            firstLine.Contains("/workspace-data", StringComparison.OrdinalIgnoreCase) ||
-            firstLine.Contains("Exception", StringComparison.OrdinalIgnoreCase))
+        return code switch
         {
-            return "Video processing failed.";
-        }
-
-        return firstLine.Length <= 200 ? firstLine : firstLine[..200];
+            "TranscodeTimeout" => "Video processing timed out.",
+            "WorkspaceLimitExceeded" => "Video processing exceeded workspace output limit.",
+            "TranscodeFailed" => "Video transcoding failed.",
+            "PosterFailed" => "Video poster generation failed.",
+            "InvalidOutput" => "Generated video output failed validation.",
+            "MisalignedSegments" => "Generated video segments were misaligned.",
+            "FileTooLarge" => "Video file exceeds the maximum allowed size.",
+            "DurationTooLong" => "Video duration exceeds maximum allowed limit.",
+            "ResolutionTooLarge" => "Video resolution exceeds maximum allowed dimensions.",
+            "NoVideoStream" => "File does not contain a valid video stream.",
+            "InvalidOrCorrupt" => "Video file is invalid or corrupted.",
+            _ => "Video processing failed."
+        };
     }
 }

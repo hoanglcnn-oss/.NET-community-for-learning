@@ -1,16 +1,19 @@
 @using CrmCommunity.Web.Data.ResourceLab.Entities
 @using CrmCommunity.Web.Services.Delivery
+@using CrmCommunity.Web.Services.Lifecycle
 @model IReadOnlyList<AttachmentMetaDto>
 @{
     ViewData["Title"] = "ResourceLab PoC";
     var allowedUnits = ViewData["AllowedUnits"] as IReadOnlyList<string> ?? [];
     var documents = ViewData["Documents"] as IReadOnlyList<DocumentMetaDto> ?? [];
     var videos = ViewData["Videos"] as IReadOnlyList<VideoMetaDto> ?? [];
+    var isLifecycleAdmin = ViewData["IsLifecycleAdmin"] as bool? ?? false;
+    var lifecycleOverview = ViewData["LifecycleOverview"] as LifecycleOverviewDto;
 }
 
 <div class="d-flex justify-content-between align-items-center mb-3">
     <div>
-        <h2 class="mb-1">ResourceLab PoC — Slice 02, 03 &amp; 04</h2>
+        <h2 class="mb-1">ResourceLab PoC — Slice 02, 03, 04 &amp; 05</h2>
         <div class="text-muted small">
             Allowed units for <strong>@User.Identity?.Name</strong>:
             @(allowedUnits.Count > 0 ? string.Join(", ", allowedUnits) : "none")
@@ -37,6 +40,11 @@
     <li class="nav-item" role="presentation">
         <button class="nav-link" id="videos-tab" data-bs-toggle="tab" data-bs-target="#videos-pane" type="button" role="tab">
             Videos (@videos.Count)
+        </button>
+    </li>
+    <li class="nav-item" role="presentation">
+        <button class="nav-link" id="lifecycle-tab" data-bs-toggle="tab" data-bs-target="#lifecycle-pane" type="button" role="tab">
+            Lifecycle (@(lifecycleOverview?.Attachments.Count ?? 0))
         </button>
     </li>
 </ul>
@@ -302,6 +310,201 @@
             </div>
         }
     </div>
+
+    <div class="tab-pane fade" id="lifecycle-pane" role="tabpanel">
+        <form id="lifecycleAntiForgeryForm" class="d-none">
+            @Html.AntiForgeryToken()
+        </form>
+
+        <div class="card mb-3">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <h6 class="card-title mb-0">Attachments &amp; References (Allowed Units Only)</h6>
+                    <span class="text-muted small">Soft delete keeps 7-day retention; Released cannot be restored directly.</span>
+                </div>
+                @if (lifecycleOverview is null || lifecycleOverview.Attachments.Count == 0)
+                {
+                    <div class="alert alert-secondary mb-0">Chưa có attachment nào trong phạm vi quyền của tài khoản hiện tại.</div>
+                }
+                else
+                {
+                    <div class="table-responsive">
+                        <table class="table table-sm align-middle mb-0">
+                            <thead>
+                                <tr>
+                                    <th>File</th>
+                                    <th>Unit / Context</th>
+                                    <th>Attachment</th>
+                                    <th>Resource</th>
+                                    <th>Retain Until (UTC)</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var item in lifecycleOverview.Attachments)
+                                {
+                                    <tr>
+                                        <td>
+                                            <div class="fw-semibold">@item.FileName</div>
+                                            <div class="text-muted small font-monospace">@item.AttachmentId</div>
+                                        </td>
+                                        <td class="small">
+                                            <div>@item.ContextUnit</div>
+                                            <div class="text-muted">@item.ContextId</div>
+                                        </td>
+                                        <td><span class="badge bg-secondary">@item.AttachmentStatus</span></td>
+                                        <td class="small">
+                                            <div>@item.ResourceType — <strong>@item.ResourceStatus</strong></div>
+                                            <div class="text-muted font-monospace">@item.ResourceId</div>
+                                        </td>
+                                        <td class="small">@(item.RetainUntilUtc?.ToString("u") ?? "-")</td>
+                                        <td>
+                                            <div class="d-flex gap-1 flex-wrap">
+                                                <button type="button" class="btn btn-sm btn-outline-warning"
+                                                        onclick="lifecyclePost('/resourcelab/lifecycle/attachments/@item.AttachmentId/soft-delete')">
+                                                    Soft Delete
+                                                </button>
+                                                <button type="button" class="btn btn-sm btn-outline-success"
+                                                        onclick="lifecyclePost('/resourcelab/lifecycle/attachments/@item.AttachmentId/restore')">
+                                                    Restore
+                                                </button>
+                                                @if (isLifecycleAdmin)
+                                                {
+                                                    <button type="button" class="btn btn-sm btn-outline-danger"
+                                                            onclick="lifecycleReleaseEarly('@item.AttachmentId')">
+                                                        Release Early
+                                                    </button>
+                                                }
+                                            </div>
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </div>
+        </div>
+
+        @if (isLifecycleAdmin)
+        {
+            <div class="row g-3 mb-3">
+                <div class="col-md-6">
+                    <div class="card h-100">
+                        <div class="card-body">
+                            <h6 class="card-title">Garbage Collection (Owner-Only, On-Demand)</h6>
+                            <div class="alert alert-warning py-2 small">
+                                <strong>System-Wide Batch Scope:</strong> Execute GC và Retry Deleting xử lý các resource đủ điều kiện trên
+                                <strong>toàn hệ thống (tất cả OwnerScope/units)</strong>, không giới hạn theo một unit đang chọn.
+                            </div>
+                            <div class="small text-muted mb-2">
+                                Server Gates:
+                                <code>Lifecycle:PhysicalDeleteEnabled=@(lifecycleOverview?.PhysicalDeleteEnabled == true ? "true" : "false")</code>,
+                                <code>ObjectStorage:DeleteEnabled=@(lifecycleOverview?.StorageDeleteEnabled == true ? "true" : "false")</code>
+                            </div>
+                            <div class="d-flex gap-2 flex-wrap">
+                                <button type="button" class="btn btn-sm btn-outline-primary"
+                                        onclick="lifecyclePost('/resourcelab/lifecycle/gc/dry-run')">
+                                    GC Dry-Run (Read-Only)
+                                </button>
+                                <button type="button" class="btn btn-sm btn-danger"
+                                        onclick="lifecycleExecuteGc()">
+                                    Execute GC (System-Wide Batch)
+                                </button>
+                                <button type="button" class="btn btn-sm btn-outline-danger"
+                                        onclick="lifecycleRetryDeleting()">
+                                    Retry Deleting
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-6">
+                    <div class="card h-100">
+                        <div class="card-body">
+                            <div class="d-flex justify-content-between align-items-center mb-2">
+                                <h6 class="card-title mb-0">Orphan Discovery</h6>
+                                <span class="badge bg-info text-dark">DRY-RUN ONLY — READ-ONLY (NO S3 DELETE)</span>
+                            </div>
+                            <p class="small text-muted mb-2">
+                                Two-pass paginated scan dưới <code>poc_lab/</code>, tôn trọng 24h grace period và in-flight jobs. Không bao giờ tự động xóa.
+                            </p>
+                            <div class="input-group input-group-sm">
+                                <input type="text" class="form-control" id="orphanSubPrefix" placeholder="Optional subPrefix (e.g. mxh/LAB00002/)" />
+                                <button type="button" class="btn btn-outline-info" onclick="lifecycleOrphanDryRun()">
+                                    Run Orphan Dry-Run
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card mb-3">
+                <div class="card-body">
+                    <h6 class="card-title">Resources &amp; Inventory (Owner-Only)</h6>
+                    @if (lifecycleOverview is null || lifecycleOverview.Resources.Count == 0)
+                    {
+                        <div class="alert alert-secondary mb-0">Chưa có Resource nào trong registry.</div>
+                    }
+                    else
+                    {
+                        <div class="table-responsive">
+                            <table class="table table-sm align-middle mb-0">
+                                <thead>
+                                    <tr>
+                                        <th>Resource</th>
+                                        <th>Scope</th>
+                                        <th>Status</th>
+                                        <th>Refs (Active / Retained)</th>
+                                        <th>Objects (Total / DelPend / Del)</th>
+                                        <th>Hold</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var res in lifecycleOverview.Resources)
+                                    {
+                                        <tr>
+                                            <td class="small">
+                                                <div><strong>@res.ResourceType</strong></div>
+                                                <div class="text-muted font-monospace">@res.ResourceId</div>
+                                            </td>
+                                            <td class="small">@res.OwnerModule/@res.OwnerScope</td>
+                                            <td class="small">
+                                                <span class="badge bg-dark">@res.Status</span>
+                                                @if (!string.IsNullOrWhiteSpace(res.LastDeleteError))
+                                                {
+                                                    <div class="text-danger small">@res.LastDeleteError</div>
+                                                }
+                                            </td>
+                                            <td class="small">@res.ActiveAttachmentCount / @res.RetainedSoftDeletedCount</td>
+                                            <td class="small">@res.TotalObjectCount / @res.DeletePendingObjectCount / @res.DeletedObjectCount</td>
+                                            <td class="small">@(res.IsOnHold ? "ON HOLD" : "-")</td>
+                                            <td>
+                                                <div class="d-flex gap-1 flex-wrap">
+                                                    <button type="button" class="btn btn-sm btn-outline-secondary"
+                                                            onclick="lifecyclePost('/resourcelab/lifecycle/resources/@res.ResourceId/hold', { isOnHold: '@(!res.IsOnHold ? "true" : "false")', reason: 'PoC UI toggle' })">
+                                                        @(res.IsOnHold ? "Unhold" : "Hold")
+                                                    </button>
+                                                    <button type="button" class="btn btn-sm btn-outline-primary"
+                                                            onclick="lifecyclePost('/resourcelab/lifecycle/resources/@res.ResourceId/verify-availability')">
+                                                        Verify HEAD
+                                                    </button>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+
+        <pre id="lifecycleOutput" class="p-3 bg-light border rounded small mb-0 d-none"></pre>
+    </div>
 </div>
 
 @section Scripts {
@@ -516,6 +719,66 @@
             resumeWrap.classList.remove('d-none');
             resumeBtn.onclick = () => pollVideoJobUntilTerminal(jobId, outEl, retryFormDataOnSuccess);
         }
+    }
+
+    function getLifecycleAntiForgeryToken() {
+        return document.querySelector('#lifecycleAntiForgeryForm input[name="__RequestVerificationToken"]')?.value || '';
+    }
+
+    async function lifecyclePost(url, fields = {}) {
+        const out = document.getElementById('lifecycleOutput');
+        if (out) {
+            out.classList.remove('d-none');
+            out.textContent = `Calling ${url}...`;
+        }
+
+        const body = new URLSearchParams();
+        for (const [k, v] of Object.entries(fields)) {
+            if (v !== undefined && v !== null && v !== '') {
+                body.append(k, String(v));
+            }
+        }
+
+        const resp = await fetch(url, {
+            method: 'POST',
+            headers: {
+                'RequestVerificationToken': getLifecycleAntiForgeryToken(),
+                'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'
+            },
+            body: body.toString()
+        });
+
+        const text = await resp.text();
+        if (out) {
+            out.textContent = `HTTP ${resp.status}\n` + text;
+        }
+        return resp;
+    }
+
+    async function lifecycleReleaseEarly(attachmentId) {
+        if (!window.confirm('Release Early bỏ qua thời hạn giữ 7 ngày (không thể restore trực tiếp). Tiếp tục?')) {
+            return;
+        }
+        await lifecyclePost(`/resourcelab/lifecycle/attachments/${attachmentId}/release`, { confirmEarlyRelease: 'true' });
+    }
+
+    async function lifecycleExecuteGc() {
+        if (!window.confirm('Xác nhận chạy Execute GC? Thao tác này xóa vật lý các resource đủ điều kiện trên TOÀN HỆ THỐNG (nếu server cho phép).')) {
+            return;
+        }
+        await lifecyclePost('/resourcelab/lifecycle/gc/execute', { confirmPhysicalDelete: 'true' });
+    }
+
+    async function lifecycleRetryDeleting() {
+        if (!window.confirm('Xác nhận chạy Retry Deleting trên TOÀN HỆ THỐNG?')) {
+            return;
+        }
+        await lifecyclePost('/resourcelab/lifecycle/gc/retry-deleting', { confirmPhysicalDelete: 'true' });
+    }
+
+    async function lifecycleOrphanDryRun() {
+        const subPrefix = document.getElementById('orphanSubPrefix')?.value || '';
+        await lifecyclePost('/resourcelab/lifecycle/orphan/dry-run', { subPrefix });
     }
 </script>
 }

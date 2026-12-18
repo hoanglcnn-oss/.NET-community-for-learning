@@ -175,6 +175,7 @@ public sealed class OrphanDiscoverySqlServerTests
                 db,
                 storage,
                 guard,
+                new ObjectKeyBuilder(guard),
                 opts,
                 clock,
                 NullLogger<OrphanDiscoveryService>.Instance);
@@ -245,7 +246,7 @@ public sealed class OrphanDiscoverySqlServerTests
                 PagesFetched: 1,
                 effectivePrefix));
 
-        var discTrunc = new OrphanDiscoveryService(db, storageTrunc, guard, opts, clock, NullLogger<OrphanDiscoveryService>.Instance);
+        var discTrunc = new OrphanDiscoveryService(db, storageTrunc, guard, new ObjectKeyBuilder(guard), opts, clock, NullLogger<OrphanDiscoveryService>.Instance);
         var truncReport = await discTrunc.DiscoverOrphansDryRunAsync(subPrefix, maxObjectsOverride: 1);
 
         Assert.True(truncReport.IsIncomplete);
@@ -267,7 +268,7 @@ public sealed class OrphanDiscoverySqlServerTests
                 throw new AmazonS3Exception("AccessDenied") { StatusCode = HttpStatusCode.Forbidden };
             });
 
-        var discErr = new OrphanDiscoveryService(db, storageErr, guard, opts, clock, NullLogger<OrphanDiscoveryService>.Instance);
+        var discErr = new OrphanDiscoveryService(db, storageErr, guard, new ObjectKeyBuilder(guard), opts, clock, NullLogger<OrphanDiscoveryService>.Instance);
         var errReport = await discErr.DiscoverOrphansDryRunAsync(subPrefix);
 
         Assert.True(errReport.IsIncomplete);
@@ -310,7 +311,7 @@ public sealed class OrphanDiscoverySqlServerTests
             var tDiscovery = Task.Run(async () =>
             {
                 await using var dDb = CreateContext();
-                var disc = new OrphanDiscoveryService(dDb, storage, guard, opts, clock, NullLogger<OrphanDiscoveryService>.Instance);
+                var disc = new OrphanDiscoveryService(dDb, storage, guard, new ObjectKeyBuilder(guard), opts, clock, NullLogger<OrphanDiscoveryService>.Instance);
                 return await disc.DiscoverOrphansDryRunAsync(subPrefix);
             });
 
@@ -331,6 +332,157 @@ public sealed class OrphanDiscoverySqlServerTests
             Assert.Equal(0, report.CandidateOrphanCount);
             Assert.Equal(OrphanClassification.ProtectedInFlightOrGrace,
                 Assert.Single(report.Items, i => i.ObjectKey == inFlightKey).Classification);
+        }
+        finally
+        {
+            await CleanupScopeAsync(scope);
+        }
+    }
+
+    [EnvFact("RUN_SQL_TESTS")]
+    public async Task OrphanDiscovery_MissingLastModified_InvalidLayout_AndMaxObjectsClamp_REV_5C_01_02()
+    {
+        var scope = "ORPH4-" + Guid.NewGuid().ToString("N")[..8];
+        var now = new DateTimeOffset(2026, 12, 18, 12, 0, 0, TimeSpan.Zero);
+        var clock = new MutableTimeProvider(now);
+        await using var db = CreateContext();
+        await db.Database.MigrateAsync();
+
+        var oldTime = now - TimeSpan.FromHours(30);
+        var subPrefix = $"mxh/{scope}/";
+        var effectivePrefix = $"poc_lab/{subPrefix}";
+
+        var missingLastModifiedKey = $"poc_lab/{subPrefix}images/{Guid.NewGuid():N}/no-mtime.webp";
+        var uppercaseModuleKey = $"poc_lab/MXH/{scope}/images/{Guid.NewGuid():N}/bad.webp";
+        var invalidCharsKey = $"poc_lab/{subPrefix}images/{Guid.NewGuid():N}/bad space.webp";
+
+        var objects = new List<StorageObjectSummary>
+        {
+            new(missingLastModifiedKey, 500, DateTimeOffset.MinValue, "\"m1\""),
+            new(uppercaseModuleKey, 500, oldTime, "\"u1\""),
+            new(invalidCharsKey, 500, oldTime, "\"i1\"")
+        };
+
+        var storage = Substitute.For<IObjectStorageAdapter>();
+        storage.ListAllObjectsAsync(subPrefix, Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(new StorageObjectListResult(objects, IsTruncated: false, PagesFetched: 1, effectivePrefix));
+
+        var guard = new ObjectStorageBoundaryGuard("poc_lab/", writeEnabled: false, deleteEnabled: false);
+        var opts = Microsoft.Extensions.Options.Options.Create(new LifecycleOptions
+        {
+            OrphanScanMaxObjects = 25,
+            OrphanReverifyDelay = TimeSpan.Zero
+        });
+
+        var discovery = new OrphanDiscoveryService(
+            db,
+            storage,
+            guard,
+            new ObjectKeyBuilder(guard),
+            opts,
+            clock,
+            NullLogger<OrphanDiscoveryService>.Instance);
+
+        // REV-5C-02: override 9999 must be clamped to OrphanScanMaxObjects (25).
+        var report = await discovery.DiscoverOrphansDryRunAsync(subPrefix, maxObjectsOverride: 9999);
+
+        await storage.Received(2).ListAllObjectsAsync(subPrefix, Arg.Any<int>(), 25, Arg.Any<CancellationToken>());
+        Assert.Equal(0, report.CandidateOrphanCount);
+        Assert.Equal(OrphanClassification.ProtectedInFlightOrGrace,
+            Assert.Single(report.Items, i => i.ObjectKey == missingLastModifiedKey).Classification);
+        Assert.Equal(OrphanClassification.UnparseableOrForeignKey,
+            Assert.Single(report.Items, i => i.ObjectKey == uppercaseModuleKey).Classification);
+        Assert.Equal(OrphanClassification.UnparseableOrForeignKey,
+            Assert.Single(report.Items, i => i.ObjectKey == invalidCharsKey).Classification);
+    }
+
+    [EnvFact("RUN_SQL_TESTS")]
+    public async Task OrphanDiscovery_DeterministicRaceOnSameOldResourceIdBetweenPasses_NeverCandidateOrphan_REV_5C_03()
+    {
+        var scope = "ORPH5-" + Guid.NewGuid().ToString("N")[..8];
+        try
+        {
+            var now = new DateTimeOffset(2026, 12, 18, 12, 0, 0, TimeSpan.Zero);
+            var clock = new MutableTimeProvider(now);
+            await using var setupDb = CreateContext();
+            await setupDb.Database.MigrateAsync();
+
+            // Key has old LastModifiedUtc (> 24h) so grace period alone does NOT protect it.
+            var oldTime = now - TimeSpan.FromHours(48);
+            var subPrefix = $"mxh/{scope}/";
+            var effectivePrefix = $"poc_lab/{subPrefix}";
+            var targetResourceId = Guid.NewGuid();
+            var targetKey = $"poc_lab/{subPrefix}images/{targetResourceId:N}/full.webp";
+
+            var passCount = 0;
+            var storage = Substitute.For<IObjectStorageAdapter>();
+            storage.ListAllObjectsAsync(subPrefix, Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+                .Returns(async _ =>
+                {
+                    passCount++;
+                    if (passCount == 2)
+                    {
+                        // Between Pass 1 and Pass 2, another request inserts the exact Resource (Pending) & ResourceObject.
+                        await using var writerDb = CreateContext();
+                        writerDb.Resources.Add(new Resource
+                        {
+                            Id = targetResourceId,
+                            OwnerModule = "mxh",
+                            OwnerScope = scope,
+                            ResourceType = ResourceObjectType.Images,
+                            SourceHash = NewSha256Hex(),
+                            SourceSizeBytes = 2048,
+                            ProfileId = "image-adaptive-v1",
+                            ProfileVersion = "1",
+                            Status = ResourceStatus.Pending,
+                            CreatedAtUtc = now,
+                            UpdatedAtUtc = now
+                        });
+                        writerDb.ResourceObjects.Add(new ResourceObject
+                        {
+                            Id = Guid.NewGuid(),
+                            ResourceId = targetResourceId,
+                            ObjectKey = targetKey,
+                            Role = "full",
+                            SizeBytes = 1024,
+                            ContentType = "image/webp",
+                            IsRequired = true,
+                            Status = ResourceObjectStatus.Stored,
+                            OutputHash = NewSha256Hex(),
+                            CreatedAtUtc = now
+                        });
+                        await writerDb.SaveChangesAsync();
+                    }
+
+                    return new StorageObjectListResult(
+                        [new StorageObjectSummary(targetKey, 1024, oldTime, "\"race1\"")],
+                        IsTruncated: false,
+                        PagesFetched: 1,
+                        effectivePrefix);
+                });
+
+            var guard = new ObjectStorageBoundaryGuard("poc_lab/", writeEnabled: false, deleteEnabled: false);
+            var opts = Microsoft.Extensions.Options.Options.Create(new LifecycleOptions
+            {
+                OrphanGracePeriod = TimeSpan.FromHours(24),
+                OrphanReverifyDelay = TimeSpan.Zero
+            });
+
+            await using var scanDb = CreateContext();
+            var discovery = new OrphanDiscoveryService(
+                scanDb,
+                storage,
+                guard,
+                new ObjectKeyBuilder(guard),
+                opts,
+                clock,
+                NullLogger<OrphanDiscoveryService>.Instance);
+
+            var report = await discovery.DiscoverOrphansDryRunAsync(subPrefix);
+
+            Assert.Equal(0, report.CandidateOrphanCount);
+            Assert.Equal(OrphanClassification.ConfirmedTracked,
+                Assert.Single(report.Items, i => i.ObjectKey == targetKey).Classification);
         }
         finally
         {

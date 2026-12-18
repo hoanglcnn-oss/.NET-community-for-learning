@@ -48,6 +48,7 @@ public sealed class OrphanDiscoveryService(
     ResourceLabDbContext db,
     IObjectStorageAdapter storage,
     ObjectStorageBoundaryGuard boundaryGuard,
+    ObjectKeyBuilder keyBuilder,
     IOptions<LifecycleOptions> options,
     TimeProvider timeProvider,
     ILogger<OrphanDiscoveryService> logger)
@@ -65,11 +66,15 @@ public sealed class OrphanDiscoveryService(
     {
         _options.Validate();
 
-        var maxObjects = maxObjectsOverride ?? _options.OrphanScanMaxObjects;
-        if (maxObjects < 1)
+        if (maxObjectsOverride.HasValue && maxObjectsOverride.Value < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(maxObjectsOverride), "maxObjectsOverride must be at least 1.");
         }
+
+        // REV-5C-02: Always enforce OrphanScanMaxObjects ceiling even when override is supplied.
+        var maxObjects = maxObjectsOverride.HasValue
+            ? Math.Min(maxObjectsOverride.Value, _options.OrphanScanMaxObjects)
+            : _options.OrphanScanMaxObjects;
 
         var effectivePrefix = ResolveEffectivePrefix(subPrefix);
         var startedAt = timeProvider.GetUtcNow();
@@ -189,6 +194,20 @@ public sealed class OrphanDiscoveryService(
                     parsedId,
                     OrphanClassification.ConfirmedTracked,
                     "Present in ResourceObjects inventory."));
+                continue;
+            }
+
+            // REV-5C-01: Missing LastModifiedUtc cannot verify grace period -> protect, never CandidateOrphan.
+            if (stableObj.LastModifiedUtc == DateTimeOffset.MinValue)
+            {
+                items.Add(new OrphanDiscoveredItem(
+                    key,
+                    stableObj.SizeBytes,
+                    stableObj.LastModifiedUtc,
+                    stableObj.ETag,
+                    parsedId,
+                    OrphanClassification.ProtectedInFlightOrGrace,
+                    "Missing LastModifiedUtc; cannot verify OrphanGracePeriod."));
                 continue;
             }
 
@@ -317,25 +336,45 @@ public sealed class OrphanDiscoveryService(
 
     private Guid? TryParseCanonicalResourceId(string objectKey)
     {
-        if (!objectKey.StartsWith(boundaryGuard.BasePrefix, StringComparison.Ordinal))
+        try
+        {
+            // REV-5C-01: Validate full boundary + canonical ObjectKeyBuilder layout before accepting as parseable.
+            boundaryGuard.EnsureKeyInBoundary(objectKey);
+
+            var relative = objectKey[boundaryGuard.BasePrefix.Length..];
+            var segments = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length < 5)
+            {
+                return null;
+            }
+
+            var resourceType = segments[2] switch
+            {
+                "images" => ResourceObjectType.Images,
+                "documents" => ResourceObjectType.Documents,
+                "videos" => ResourceObjectType.Videos,
+                _ => (ResourceObjectType?)null
+            };
+
+            if (!resourceType.HasValue || !Guid.TryParseExact(segments[3], "N", out var resourceId))
+            {
+                return null;
+            }
+
+            var objectPath = string.Join('/', segments.Skip(4));
+            var canonical = keyBuilder.BuildKey(
+                segments[0],
+                segments[1],
+                resourceType.Value,
+                resourceId.ToString("N"),
+                objectPath);
+
+            return string.Equals(canonical, objectKey, StringComparison.Ordinal) ? resourceId : null;
+        }
+        catch
         {
             return null;
         }
-
-        var relative = objectKey[boundaryGuard.BasePrefix.Length..];
-        var segments = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        // Expected: {ownerModule}/{ownerScope}/{images|documents|videos}/{resourceId:N}/{objectPath...}
-        if (segments.Length < 5)
-        {
-            return null;
-        }
-
-        if (segments[2] is not ("images" or "documents" or "videos"))
-        {
-            return null;
-        }
-
-        return Guid.TryParseExact(segments[3], "N", out var resourceId) ? resourceId : null;
     }
 
     private async Task<HashSet<string>> LoadTrackedKeysAsync(List<string> allKeys, CancellationToken ct)

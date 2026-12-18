@@ -477,7 +477,9 @@ public sealed class VideoWorkerPipelineTests : IDisposable
         var resourceId = Guid.NewGuid();
         var now = DateTimeOffset.UtcNow;
 
-        // Pending resource where no active Queued/Running job exists (simulating worker just finished)
+        // Pending resource where worker just completed -> ReusedReady + AttachmentId;
+        // Pending resource where worker just failed -> ReservedNew + new JobId;
+        // Never AlreadyPending with JobId == null.
         db.Resources.Add(new Resource
         {
             Id = resourceId,
@@ -493,8 +495,6 @@ public sealed class VideoWorkerPipelineTests : IDisposable
             UpdatedAtUtc = now
         });
 
-        // Only a Failed historical job exists -> Reload sees Pending, falls back to latestJobId (non-null) if still Pending,
-        // or if Resource is Ready/Failed it reuses/reserves cleanly.
         var completedJobId = Guid.NewGuid();
         db.ResourceJobs.Add(new ResourceJob
         {
@@ -508,6 +508,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
         });
         await db.SaveChangesAsync();
 
+        var trackedIds = new List<Guid> { resourceId };
         try
         {
             var registry = new ResourceRegistryService(db, TimeProvider.System);
@@ -524,10 +525,297 @@ public sealed class VideoWorkerPipelineTests : IDisposable
             {
                 Assert.NotNull(res.JobId);
             }
+
+            // Case B: Resource transitioned to Ready -> duplicate returns ReusedReady + AttachmentId
+            await db.Resources.Where(r => r.Id == resourceId)
+                .ExecuteUpdateAsync(s => s.SetProperty(r => r.Status, ResourceStatus.Ready));
+            var readyRes = await registry.ReserveVideoOrReuseAsync(
+                new ReserveResourceRequest(testModule, "LAB00001", ResourceObjectType.Videos, sourceHash, 2048,
+                    VideoProcessingOptions.DefaultProfileId, VideoProcessingOptions.DefaultProfileVersion, "c-race-2", "LAB00001", "race2.mp4"),
+                Guid.NewGuid(),
+                VideoUploadPipelineService.VideoJobType,
+                $"processing/{Guid.NewGuid():N}/source.bin",
+                "owner@demo.local");
+            Assert.Equal(ReservationOutcome.ReusedReady, readyRes.Outcome);
+            Assert.NotNull(readyRes.AttachmentId);
+
+            // Case C: Resource transitioned to Failed -> new upload reserves fresh Resource + Job
+            await db.Resources.Where(r => r.Id == resourceId)
+                .ExecuteUpdateAsync(s => s.SetProperty(r => r.Status, ResourceStatus.Failed));
+            var freshJobId = Guid.NewGuid();
+            var failedRes = await registry.ReserveVideoOrReuseAsync(
+                new ReserveResourceRequest(testModule, "LAB00001", ResourceObjectType.Videos, sourceHash, 2048,
+                    VideoProcessingOptions.DefaultProfileId, VideoProcessingOptions.DefaultProfileVersion, "c-race-3", "LAB00001", "race3.mp4"),
+                freshJobId,
+                VideoUploadPipelineService.VideoJobType,
+                $"processing/{freshJobId:N}/source.bin",
+                "owner@demo.local");
+            Assert.Equal(ReservationOutcome.ReservedNew, failedRes.Outcome);
+            Assert.Equal(freshJobId, failedRes.JobId);
+            trackedIds.Add(failedRes.ResourceId);
         }
         finally
         {
-            await CleanupSqlResourcesAsync(db, [resourceId]);
+            await CleanupSqlResourcesAsync(db, trackedIds);
+        }
+    }
+
+    [EnvFact("RUN_SQL_TESTS")]
+    public async Task ClaimNextVideoJobAsync_ConcurrentWorkers_ClaimsSingleJobExactlyOnce_REV_4C_06()
+    {
+        await using var setupDb = CreateSqlDbContext();
+        await setupDb.Database.MigrateAsync();
+
+        var testModule = $"mxh_4c_{Guid.NewGuid():N}"[..20];
+        var jobType = $"video-claim-{Guid.NewGuid():N}"[..24];
+        var resourceId = Guid.NewGuid();
+        var jobId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+
+        setupDb.Resources.Add(new Resource
+        {
+            Id = resourceId,
+            OwnerModule = testModule,
+            OwnerScope = "LAB00001",
+            ResourceType = ResourceObjectType.Videos,
+            SourceHash = Convert.ToHexStringLower(SHA256.HashData(Guid.NewGuid().ToByteArray())),
+            SourceSizeBytes = 1024,
+            ProfileId = VideoProcessingOptions.DefaultProfileId,
+            ProfileVersion = VideoProcessingOptions.DefaultProfileVersion,
+            Status = ResourceStatus.Pending,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        });
+
+        setupDb.ResourceJobs.Add(new ResourceJob
+        {
+            Id = jobId,
+            ResourceId = resourceId,
+            JobType = jobType,
+            Status = ResourceJobStatus.Queued,
+            WorkspacePath = $"processing/{jobId:N}/source.bin",
+            AttemptCount = 0,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        });
+        await setupDb.SaveChangesAsync();
+
+        try
+        {
+            var claims = await Task.WhenAll(Enumerable.Range(0, 4).Select(async _ =>
+            {
+                await using var workerDb = CreateSqlDbContext();
+                var reg = new ResourceRegistryService(workerDb, TimeProvider.System);
+                return await reg.ClaimNextVideoJobAsync(jobType, 3);
+            }));
+
+            var winners = claims.Where(c => c is not null).ToList();
+            Assert.Single(winners);
+            Assert.Equal(jobId, winners[0]!.Id);
+            Assert.Equal(ResourceJobStatus.Running, winners[0]!.Status);
+            Assert.Equal(1, winners[0]!.AttemptCount);
+        }
+        finally
+        {
+            await CleanupSqlResourcesAsync(setupDb, [resourceId]);
+        }
+    }
+
+    [EnvFact("RUN_SQL_TESTS")]
+    public async Task RecoverStaleVideoJobsAsync_RequeuesUnderMaxAndFailsExhausted_REV_4C_06()
+    {
+        await using var db = CreateSqlDbContext();
+        await db.Database.MigrateAsync();
+
+        var testModule = $"mxh_4c_{Guid.NewGuid():N}"[..20];
+        var jobType = $"video-stale-{Guid.NewGuid():N}"[..24];
+        var now = DateTimeOffset.UtcNow;
+        var staleTime = now.AddHours(-1);
+
+        var resA = Guid.NewGuid();
+        var jobA = Guid.NewGuid();
+        var resB = Guid.NewGuid();
+        var jobB = Guid.NewGuid();
+
+        db.Resources.AddRange(
+            new Resource
+            {
+                Id = resA, OwnerModule = testModule, OwnerScope = "LAB00001", ResourceType = ResourceObjectType.Videos,
+                SourceHash = new string('1', 64), SourceSizeBytes = 100,
+                ProfileId = VideoProcessingOptions.DefaultProfileId, ProfileVersion = VideoProcessingOptions.DefaultProfileVersion,
+                Status = ResourceStatus.Pending, CreatedAtUtc = staleTime, UpdatedAtUtc = staleTime
+            },
+            new Resource
+            {
+                Id = resB, OwnerModule = testModule, OwnerScope = "LAB00001", ResourceType = ResourceObjectType.Videos,
+                SourceHash = new string('2', 64), SourceSizeBytes = 100,
+                ProfileId = VideoProcessingOptions.DefaultProfileId, ProfileVersion = VideoProcessingOptions.DefaultProfileVersion,
+                Status = ResourceStatus.Pending, CreatedAtUtc = staleTime, UpdatedAtUtc = staleTime
+            });
+
+        db.ResourceJobs.AddRange(
+            new ResourceJob
+            {
+                Id = jobA, ResourceId = resA, JobType = jobType, Status = ResourceJobStatus.Running,
+                WorkspacePath = $"processing/{jobA:N}/source.bin", AttemptCount = 1,
+                CreatedAtUtc = staleTime, UpdatedAtUtc = staleTime
+            },
+            new ResourceJob
+            {
+                Id = jobB, ResourceId = resB, JobType = jobType, Status = ResourceJobStatus.Running,
+                WorkspacePath = $"processing/{jobB:N}/source.bin", AttemptCount = 3,
+                CreatedAtUtc = staleTime, UpdatedAtUtc = staleTime
+            });
+        await db.SaveChangesAsync();
+
+        try
+        {
+            var registry = new ResourceRegistryService(db, TimeProvider.System);
+            var summary = await registry.RecoverStaleVideoJobsAsync(jobType, TimeSpan.FromMinutes(3), 3, []);
+
+            Assert.Equal(1, summary.RequeuedCount);
+            Assert.Single(summary.TerminalFailedJobs);
+            Assert.Equal(jobB, summary.TerminalFailedJobs[0].JobId);
+
+            var afterJobA = await db.ResourceJobs.AsNoTracking().FirstAsync(j => j.Id == jobA);
+            Assert.Equal(ResourceJobStatus.Queued, afterJobA.Status);
+            Assert.Equal("StaleLeaseRecovered", afterJobA.LastError);
+            Assert.Equal(ResourceStatus.Pending, (await db.Resources.AsNoTracking().FirstAsync(r => r.Id == resA)).Status);
+
+            var afterJobB = await db.ResourceJobs.AsNoTracking().FirstAsync(j => j.Id == jobB);
+            Assert.Equal(ResourceJobStatus.Failed, afterJobB.Status);
+            Assert.Equal("MaxAttemptsExceeded", afterJobB.LastError);
+            Assert.Equal(ResourceStatus.Failed, (await db.Resources.AsNoTracking().FirstAsync(r => r.Id == resB)).Status);
+        }
+        finally
+        {
+            await CleanupSqlResourcesAsync(db, [resA, resB]);
+        }
+    }
+
+    [EnvFact("RUN_SQL_TESTS", "RUN_VIDEO_TOOL_TESTS")]
+    public async Task ExecuteJob_LostAttemptOwnership_DoesNotDeleteStagedSource_REV_4C_04()
+    {
+        var testModule = $"mxh_4c_{Guid.NewGuid():N}"[..20];
+        var jobType = $"video-own-{Guid.NewGuid():N}"[..24];
+        var tracker = new ActiveVideoJobTracker();
+
+        var failingStorage = Substitute.For<IObjectStorageAdapter>();
+        failingStorage.PutObjectAsync(Arg.Any<string>(), Arg.Any<Stream>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns<Task<ObjectPutResult>>(_ => throw new HttpRequestException("Simulated S3 failure"));
+
+        await using var sp = BuildServiceProvider(failingStorage, tracker);
+        await using var db = CreateSqlDbContext();
+        await db.Database.MigrateAsync();
+
+        Guid? resourceId = null;
+        try
+        {
+            var workspace = sp.GetRequiredService<LocalWorkspaceManager>();
+            var uploadPipeline = CreateUploadPipeline(db, workspace);
+            var registry = sp.GetRequiredService<ResourceRegistryService>();
+            var executor = sp.GetRequiredService<VideoJobExecutionService>();
+
+            await using var fs = File.OpenRead(GetDatasetPath("vid06.mp4"));
+            var up = await uploadPipeline.UploadAsync(new VideoUploadRequest(
+                fs, "ownership-lost.mp4", testModule, "LAB00001", "c-own", "LAB00001", "owner@demo.local"));
+            resourceId = up.ResourceId;
+            var jobId = up.JobId!.Value;
+
+            await db.ResourceJobs.Where(j => j.Id == jobId)
+                .ExecuteUpdateAsync(s => s.SetProperty(j => j.JobType, jobType));
+
+            var claimedAttempt1 = await registry.ClaimNextVideoJobAsync(jobType, 3);
+            Assert.NotNull(claimedAttempt1);
+            Assert.Equal(1, claimedAttempt1!.AttemptCount);
+
+            // Simulate Attempt 2 taking ownership in SQL while stale Attempt 1 is still running
+            await db.ResourceJobs.Where(j => j.Id == jobId)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(j => j.AttemptCount, 2)
+                    .SetProperty(j => j.Status, ResourceJobStatus.Running));
+
+            var res = await executor.ExecuteClaimedJobAsync(claimedAttempt1);
+            Assert.Equal(VideoJobExecutionOutcome.OwnershipLost, res.Outcome);
+
+            // Critical invariant: stale Attempt 1 MUST NOT delete staged source.bin or fail Attempt 2!
+            Assert.True(File.Exists(workspace.ResolveWorkspacePath($"processing/{jobId:N}/source.bin")));
+            var dbJob = await db.ResourceJobs.AsNoTracking().FirstAsync(j => j.Id == jobId);
+            Assert.Equal(2, dbJob.AttemptCount);
+            Assert.Equal(ResourceJobStatus.Running, dbJob.Status);
+            Assert.Equal(ResourceStatus.Pending, (await db.Resources.AsNoTracking().FirstAsync(r => r.Id == resourceId)).Status);
+        }
+        finally
+        {
+            if (resourceId.HasValue)
+            {
+                await CleanupSqlResourcesAsync(db, [resourceId.Value]);
+            }
+        }
+    }
+
+    [EnvFact("RUN_SQL_TESTS", "RUN_VIDEO_TOOL_TESTS")]
+    public async Task ExecuteJob_CompletionCommitUncertainty_WhenUncommitted_RequeriesViaFreshDbContextAndKeepsSource_REV_4C_04()
+    {
+        var testModule = $"mxh_4c_{Guid.NewGuid():N}"[..20];
+        var jobType = $"video-unc-{Guid.NewGuid():N}"[..24];
+        var stored = new ConcurrentDictionary<string, byte[]>(StringComparer.Ordinal);
+        var storage = CreateMockStorage(stored);
+        var tracker = new ActiveVideoJobTracker();
+        await using var sp = BuildServiceProvider(storage, tracker);
+
+        await using var db = CreateSqlDbContext();
+        await db.Database.MigrateAsync();
+
+        Guid? resourceId = null;
+        try
+        {
+            var workspace = sp.GetRequiredService<LocalWorkspaceManager>();
+            var uploadPipeline = CreateUploadPipeline(db, workspace);
+            var registry = sp.GetRequiredService<ResourceRegistryService>();
+
+            await using var fs = File.OpenRead(GetDatasetPath("vid06.mp4"));
+            var up = await uploadPipeline.UploadAsync(new VideoUploadRequest(
+                fs, "uncommitted-timeout.mp4", testModule, "LAB00001", "c-uncomm", "LAB00001", "owner@demo.local"));
+            resourceId = up.ResourceId;
+            var jobId = up.JobId!.Value;
+
+            await db.ResourceJobs.Where(j => j.Id == jobId)
+                .ExecuteUpdateAsync(s => s.SetProperty(j => j.JobType, jobType));
+
+            var claimed = await registry.ClaimNextVideoJobAsync(jobType, 3);
+            Assert.NotNull(claimed);
+
+            // Simulate commit failing BEFORE SQL commit (Job stays Running)
+            var uncommittedExecutor = new VideoJobExecutionService(
+                registry,
+                workspace,
+                sp.GetRequiredService<IVideoInspector>(),
+                sp.GetRequiredService<IVideoProcessor>(),
+                sp.GetRequiredService<ObjectKeyBuilder>(),
+                storage,
+                tracker,
+                sp.GetRequiredService<IServiceScopeFactory>(),
+                sp.GetRequiredService<IOptions<VideoProcessingOptions>>(),
+                NullLogger<VideoJobExecutionService>.Instance,
+                completeJobOverride: (_, _, _, _) => throw new TimeoutException("Simulated SQL timeout before commit"));
+
+            var res = await uncommittedExecutor.ExecuteClaimedJobAsync(claimed!);
+
+            Assert.Equal(VideoJobExecutionOutcome.Requeued, res.Outcome);
+            var dbJob = await db.ResourceJobs.AsNoTracking().FirstAsync(j => j.Id == jobId);
+            Assert.Equal(ResourceJobStatus.Queued, dbJob.Status);
+            Assert.Equal("CommitFailed", dbJob.LastError);
+            Assert.Equal(ResourceStatus.Pending, (await db.Resources.AsNoTracking().FirstAsync(r => r.Id == resourceId)).Status);
+            Assert.True(File.Exists(workspace.ResolveWorkspacePath($"processing/{jobId:N}/source.bin")));
+            Assert.False(Directory.Exists(Path.Combine(_workspaceRoot, "processing", $"{jobId:N}", "attempts", "attempt-1")));
+        }
+        finally
+        {
+            if (resourceId.HasValue)
+            {
+                await CleanupSqlResourcesAsync(db, [resourceId.Value]);
+            }
         }
     }
 
@@ -567,7 +855,6 @@ public sealed class VideoWorkerPipelineTests : IDisposable
         await db.Database.MigrateAsync();
 
         Guid? resourceId = null;
-        var uploadedKeys = new List<string>();
 
         try
         {
@@ -594,7 +881,6 @@ public sealed class VideoWorkerPipelineTests : IDisposable
             Assert.Equal(VideoJobExecutionOutcome.Succeeded, execRes.Outcome);
 
             var objs = await db.ResourceObjects.AsNoTracking().Where(o => o.ResourceId == resourceId).ToListAsync();
-            uploadedKeys.AddRange(objs.Select(o => o.ObjectKey));
 
             // Verify GET + SHA-256 on poster, master.m3u8, and first segment from real VNPT S3
             var targets = new[]
@@ -614,14 +900,42 @@ public sealed class VideoWorkerPipelineTests : IDisposable
         }
         finally
         {
-            foreach (var key in uploadedKeys)
-            {
-                try { await s3Adapter.DeleteObjectAsync(key); } catch { }
-            }
-
             if (resourceId.HasValue)
             {
-                await CleanupSqlResourcesAsync(db, [resourceId.Value]);
+                // REV-4C-05: Always read exact inventory from fresh DbContext, delete + verify HEAD == null,
+                // never swallow cleanup failures, and retain SQL inventory if S3 cleanup is incomplete.
+                await using var cleanupDb = CreateSqlDbContext();
+                var keysToDelete = await cleanupDb.ResourceObjects
+                    .AsNoTracking()
+                    .Where(o => o.ResourceId == resourceId.Value)
+                    .Select(o => o.ObjectKey)
+                    .ToListAsync();
+
+                var cleanupErrors = new List<string>();
+                foreach (var key in keysToDelete)
+                {
+                    try
+                    {
+                        await s3Adapter.DeleteObjectAsync(key);
+                        var headAfter = await s3Adapter.HeadObjectAsync(key);
+                        if (headAfter is not null)
+                        {
+                            cleanupErrors.Add($"HEAD not null after DELETE for '{key}'.");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        cleanupErrors.Add($"Delete/HEAD failed for '{key}': {ex.Message}");
+                    }
+                }
+
+                if (cleanupErrors.Count > 0)
+                {
+                    throw new InvalidOperationException(
+                        $"S3 cleanup incomplete for resource {resourceId.Value}; retaining SQL inventory. Errors: {string.Join(" | ", cleanupErrors)}");
+                }
+
+                await CleanupSqlResourcesAsync(cleanupDb, [resourceId.Value]);
             }
         }
     }

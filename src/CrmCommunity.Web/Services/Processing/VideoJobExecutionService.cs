@@ -24,6 +24,7 @@ public enum VideoJobExecutionOutcome
     Requeued,
     FailedPermanent,
     FailedRetryExhausted,
+    OwnershipLost,
     UnknownCommitRetained
 }
 
@@ -189,14 +190,14 @@ public sealed class VideoJobExecutionService
             if (!claimedJob.ResourceId.HasValue || string.IsNullOrWhiteSpace(claimedJob.WorkspacePath))
             {
                 return await HandlePermanentFailureAsync(
-                    claimedJob, attempt, "InvalidSource", "Job is missing ResourceId or WorkspacePath.", jobKey);
+                    _registry, claimedJob, attempt, "InvalidSource", "Job is missing ResourceId or WorkspacePath.", jobKey);
             }
 
             var resource = await _registry.GetResourceByIdAsync(claimedJob.ResourceId.Value, jobCts.Token);
             if (resource is null)
             {
                 return await HandlePermanentFailureAsync(
-                    claimedJob, attempt, "InvalidSource", $"Resource '{claimedJob.ResourceId}' not found.", jobKey);
+                    _registry, claimedJob, attempt, "InvalidSource", $"Resource '{claimedJob.ResourceId}' not found.", jobKey);
             }
 
             string sourcePath;
@@ -207,20 +208,20 @@ public sealed class VideoJobExecutionService
             catch (Exception ex)
             {
                 return await HandlePermanentFailureAsync(
-                    claimedJob, attempt, "InvalidSource", ex.Message, jobKey);
+                    _registry, claimedJob, attempt, "InvalidSource", ex.Message, jobKey);
             }
 
             if (!File.Exists(sourcePath))
             {
                 return await HandlePermanentFailureAsync(
-                    claimedJob, attempt, "InvalidSource", "Staged source.bin is missing.", jobKey);
+                    _registry, claimedJob, attempt, "InvalidSource", "Staged source.bin is missing.", jobKey);
             }
 
             var fileInfo = new FileInfo(sourcePath);
             if (fileInfo.Length != resource.SourceSizeBytes)
             {
                 return await HandlePermanentFailureAsync(
-                    claimedJob, attempt, "InvalidSource",
+                    _registry, claimedJob, attempt, "InvalidSource",
                     $"Staged source size {fileInfo.Length} does not match expected {resource.SourceSizeBytes}.", jobKey);
             }
 
@@ -228,14 +229,14 @@ public sealed class VideoJobExecutionService
             if (!string.Equals(actualSha, resource.SourceHash, StringComparison.OrdinalIgnoreCase))
             {
                 return await HandlePermanentFailureAsync(
-                    claimedJob, attempt, "InvalidSource", "Staged source SHA-256 mismatch.", jobKey);
+                    _registry, claimedJob, attempt, "InvalidSource", "Staged source SHA-256 mismatch.", jobKey);
             }
 
             var inspection = await _inspector.InspectAsync(sourcePath, jobCts.Token);
             if (!inspection.IsValid)
             {
                 return await HandlePermanentFailureAsync(
-                    claimedJob, attempt, inspection.FailureReason.ToString(),
+                    _registry, claimedJob, attempt, inspection.FailureReason.ToString(),
                     inspection.Detail ?? "Video inspection failed.", jobKey);
             }
 
@@ -247,11 +248,19 @@ public sealed class VideoJobExecutionService
                 if (IsPermanentFailureCode(code))
                 {
                     return await HandlePermanentFailureAsync(
-                        claimedJob, attempt, code, processed.FailureReason ?? "Video processing failed.", jobKey);
+                        _registry, claimedJob, attempt, code, processed.FailureReason ?? "Video processing failed.", jobKey);
                 }
 
                 return await HandleRetryableFailureAsync(
-                    claimedJob, attempt, maxAttempts, code, processed.FailureReason ?? "Retryable processing failure.", jobKey);
+                    _registry, claimedJob, attempt, maxAttempts, code, processed.FailureReason ?? "Retryable processing failure.", jobKey);
+            }
+
+            if (!await _registry.VerifyAttemptOwnershipAsync(claimedJob.Id, attempt, jobCts.Token))
+            {
+                TryCleanupAttemptWorkspace(jobKey, attempt);
+                return new VideoJobExecutionResult(
+                    VideoJobExecutionOutcome.OwnershipLost, claimedJob.Id, attempt, resource.Id, null,
+                    "AttemptOwnershipLost", "Attempt lost ownership before preparing expected inventory.");
             }
 
             var publishPlan = BuildPublishPlan(resource, processed, attemptOutDir, _keyBuilder);
@@ -272,7 +281,7 @@ public sealed class VideoJobExecutionService
             if (!isConsistent)
             {
                 return await HandlePermanentFailureAsync(
-                    claimedJob, attempt, "InventoryKeySetMismatch", mismatchDetail ?? "Inventory key set mismatch.", jobKey);
+                    _registry, claimedJob, attempt, "InventoryKeySetMismatch", mismatchDetail ?? "Inventory key set mismatch.", jobKey);
             }
 
             var (uploadSuccess, uploadErrorCode, uploadErrorDetail, objectUpdates) =
@@ -280,6 +289,14 @@ public sealed class VideoJobExecutionService
 
             if (objectUpdates.Count > 0)
             {
+                if (!await _registry.VerifyAttemptOwnershipAsync(claimedJob.Id, attempt, CancellationToken.None))
+                {
+                    TryCleanupAttemptWorkspace(jobKey, attempt);
+                    return new VideoJobExecutionResult(
+                        VideoJobExecutionOutcome.OwnershipLost, claimedJob.Id, attempt, resource.Id, null,
+                        "AttemptOwnershipLost", "Attempt lost ownership during S3 publication; staged source preserved.");
+                }
+
                 try
                 {
                     await _registry.BatchUpdateObjectStatusesAsync(resource.Id, objectUpdates, CancellationToken.None);
@@ -293,7 +310,7 @@ public sealed class VideoJobExecutionService
             if (!uploadSuccess)
             {
                 return await HandleRetryableFailureAsync(
-                    claimedJob, attempt, maxAttempts, uploadErrorCode!, uploadErrorDetail!, jobKey);
+                    _registry, claimedJob, attempt, maxAttempts, uploadErrorCode!, uploadErrorDetail!, jobKey);
             }
 
             // Stop heartbeat cleanly before final atomic commit so heartbeat cannot race with completion.
@@ -324,24 +341,32 @@ public sealed class VideoJobExecutionService
 
             if (attempt < maxAttempts)
             {
-                await _registry.RequeueVideoJobAsync(claimedJob.Id, attempt, "WorkerShutdown", CancellationToken.None);
+                var requeued = await _registry.RequeueVideoJobAsync(claimedJob.Id, attempt, "WorkerShutdown", CancellationToken.None);
                 return new VideoJobExecutionResult(
-                    VideoJobExecutionOutcome.Requeued, claimedJob.Id, attempt, claimedJob.ResourceId, null, "WorkerShutdown",
-                    "Worker shutting down; job requeued.");
+                    requeued ? VideoJobExecutionOutcome.Requeued : VideoJobExecutionOutcome.OwnershipLost,
+                    claimedJob.Id, attempt, claimedJob.ResourceId, null,
+                    requeued ? "WorkerShutdown" : "AttemptOwnershipLost",
+                    requeued ? "Worker shutting down; job requeued." : "Attempt ownership lost during shutdown.");
             }
 
-            await _registry.FailVideoJobTerminalAsync(claimedJob.Id, attempt, "MaxAttemptsExceeded", CancellationToken.None);
-            TryCleanupWholeJobWorkspace(jobKey, claimedJob.Id);
+            var failed = await _registry.FailVideoJobTerminalAsync(claimedJob.Id, attempt, "MaxAttemptsExceeded", CancellationToken.None);
+            if (failed)
+            {
+                TryCleanupWholeJobWorkspace(jobKey, claimedJob.Id);
+            }
+
             return new VideoJobExecutionResult(
-                VideoJobExecutionOutcome.FailedRetryExhausted, claimedJob.Id, attempt, claimedJob.ResourceId, null,
-                "MaxAttemptsExceeded", "Worker shutting down at max attempts.");
+                failed ? VideoJobExecutionOutcome.FailedRetryExhausted : VideoJobExecutionOutcome.OwnershipLost,
+                claimedJob.Id, attempt, claimedJob.ResourceId, null,
+                failed ? "MaxAttemptsExceeded" : "AttemptOwnershipLost",
+                failed ? "Worker shutting down at max attempts." : "Attempt ownership lost at max attempts; staged source preserved.");
         }
         catch (OperationCanceledException)
         {
             heartbeatStopCts.Cancel();
             await SafeAwaitAsync(heartbeatTask);
             return await HandleRetryableFailureAsync(
-                claimedJob, attempt, maxAttempts, "AttemptLeaseLost", "Job execution canceled due to lost heartbeat/lease.", jobKey);
+                _registry, claimedJob, attempt, maxAttempts, "AttemptLeaseLost", "Job execution canceled due to lost heartbeat/lease.", jobKey);
         }
         catch (Exception ex)
         {
@@ -349,7 +374,7 @@ public sealed class VideoJobExecutionService
             await SafeAwaitAsync(heartbeatTask);
             _logger.LogError(ex, "Unexpected failure executing video job {JobId} (attempt {Attempt}).", claimedJob.Id, attempt);
             return await HandleRetryableFailureAsync(
-                claimedJob, attempt, maxAttempts, "ExecutionFailed", ex.Message, jobKey);
+                _registry, claimedJob, attempt, maxAttempts, "ExecutionFailed", ex.Message, jobKey);
         }
         finally
         {
@@ -457,8 +482,16 @@ public sealed class VideoJobExecutionService
 
             if (freshJob?.Status == ResourceJobStatus.Running)
             {
+                if (freshJob.AttemptCount != attempt)
+                {
+                    TryCleanupAttemptWorkspace(jobKey, attempt);
+                    return new VideoJobExecutionResult(
+                        VideoJobExecutionOutcome.OwnershipLost, claimedJob.Id, attempt, resourceId, null,
+                        "AttemptOwnershipLost", "Another attempt claimed ownership; staged source preserved.");
+                }
+
                 return await HandleRetryableFailureAsync(
-                    claimedJob, attempt, maxAttempts, "CommitFailed", commitEx.Message, jobKey);
+                    freshRegistry, claimedJob, attempt, maxAttempts, "CommitFailed", commitEx.Message, jobKey);
             }
         }
         catch (Exception requeryEx)
@@ -475,20 +508,30 @@ public sealed class VideoJobExecutionService
     }
 
     private async Task<VideoJobExecutionResult> HandlePermanentFailureAsync(
+        ResourceRegistryService registry,
         ResourceJob job,
         int attempt,
         string errorCode,
         string detail,
         string jobKey)
     {
-        _logger.LogWarning("Video job {JobId} failed permanently ({ErrorCode}): {Detail}", job.Id, errorCode, detail);
-        await _registry.FailVideoJobTerminalAsync(job.Id, attempt, errorCode, CancellationToken.None);
+        _logger.LogWarning("Video job {JobId} attempt {Attempt} failed permanently ({ErrorCode}): {Detail}", job.Id, attempt, errorCode, detail);
+        var transitioned = await registry.FailVideoJobTerminalAsync(job.Id, attempt, errorCode, CancellationToken.None);
+        if (!transitioned)
+        {
+            TryCleanupAttemptWorkspace(jobKey, attempt);
+            return new VideoJobExecutionResult(
+                VideoJobExecutionOutcome.OwnershipLost, job.Id, attempt, job.ResourceId, null,
+                "AttemptOwnershipLost", "Attempt lost ownership before terminal fail; staged source preserved.");
+        }
+
         TryCleanupWholeJobWorkspace(jobKey, job.Id);
         return new VideoJobExecutionResult(
             VideoJobExecutionOutcome.FailedPermanent, job.Id, attempt, job.ResourceId, null, errorCode, detail);
     }
 
     private async Task<VideoJobExecutionResult> HandleRetryableFailureAsync(
+        ResourceRegistryService registry,
         ResourceJob job,
         int attempt,
         int maxAttempts,
@@ -503,12 +546,22 @@ public sealed class VideoJobExecutionService
 
         if (attempt < maxAttempts)
         {
-            await _registry.RequeueVideoJobAsync(job.Id, attempt, errorCode, CancellationToken.None);
+            var requeued = await registry.RequeueVideoJobAsync(job.Id, attempt, errorCode, CancellationToken.None);
             return new VideoJobExecutionResult(
-                VideoJobExecutionOutcome.Requeued, job.Id, attempt, job.ResourceId, null, errorCode, detail);
+                requeued ? VideoJobExecutionOutcome.Requeued : VideoJobExecutionOutcome.OwnershipLost,
+                job.Id, attempt, job.ResourceId, null,
+                requeued ? errorCode : "AttemptOwnershipLost",
+                requeued ? detail : "Attempt lost ownership before requeue; staged source preserved.");
         }
 
-        await _registry.FailVideoJobTerminalAsync(job.Id, attempt, errorCode, CancellationToken.None);
+        var failed = await registry.FailVideoJobTerminalAsync(job.Id, attempt, errorCode, CancellationToken.None);
+        if (!failed)
+        {
+            return new VideoJobExecutionResult(
+                VideoJobExecutionOutcome.OwnershipLost, job.Id, attempt, job.ResourceId, null,
+                "AttemptOwnershipLost", "Attempt lost ownership before terminal fail; staged source preserved.");
+        }
+
         TryCleanupWholeJobWorkspace(jobKey, job.Id);
         return new VideoJobExecutionResult(
             VideoJobExecutionOutcome.FailedRetryExhausted, job.Id, attempt, job.ResourceId, null, errorCode, detail);

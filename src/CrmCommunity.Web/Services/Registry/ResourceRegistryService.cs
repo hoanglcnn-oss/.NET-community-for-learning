@@ -272,6 +272,16 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
         return rows.FirstOrDefault();
     }
 
+    public Task<bool> VerifyAttemptOwnershipAsync(
+        Guid jobId,
+        int attemptNumber,
+        CancellationToken ct = default) =>
+        db.ResourceJobs.AsNoTracking().AnyAsync(
+            j => j.Id == jobId &&
+                 j.Status == ResourceJobStatus.Running &&
+                 j.AttemptCount == attemptNumber,
+            ct);
+
     public async Task<bool> TryHeartbeatVideoJobAsync(
         Guid jobId,
         int attemptNumber,
@@ -464,30 +474,29 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
 
-        var job = await db.ResourceJobs.FirstOrDefaultAsync(j => j.Id == jobId, ct)
+        var jobInfo = await db.ResourceJobs
+            .AsNoTracking()
+            .Where(j => j.Id == jobId)
+            .Select(j => new { j.ResourceId, j.ContextId, j.ContextUnit, j.FileName })
+            .FirstOrDefaultAsync(ct)
             ?? throw new InvalidOperationException($"ResourceJob '{jobId}' not found.");
 
-        if (job.Status != ResourceJobStatus.Running || job.AttemptCount != attemptNumber)
-        {
-            throw new InvalidOperationException(
-                $"Cannot complete job '{jobId}' (status={job.Status}, attempt={job.AttemptCount}, expectedAttempt={attemptNumber}).");
-        }
-
-        if (!job.ResourceId.HasValue)
+        if (!jobInfo.ResourceId.HasValue)
         {
             throw new InvalidOperationException($"ResourceJob '{jobId}' has no ResourceId.");
         }
 
-        var resource = await db.Resources.FirstOrDefaultAsync(r => r.Id == job.ResourceId.Value, ct)
-            ?? throw new InvalidOperationException($"Resource '{job.ResourceId}' not found.");
-
-        if (resource.Status != ResourceStatus.Pending)
-        {
-            throw new InvalidOperationException($"Cannot mark Resource '{resource.Id}' Ready from status '{resource.Status}'.");
-        }
+        var resourceId = jobInfo.ResourceId.Value;
+        var resourceScope = await db.Resources
+            .AsNoTracking()
+            .Where(r => r.Id == resourceId)
+            .Select(r => r.OwnerScope)
+            .FirstOrDefaultAsync(ct)
+            ?? throw new InvalidOperationException($"Resource '{resourceId}' not found.");
 
         var allObjects = await db.ResourceObjects
-            .Where(o => o.ResourceId == resource.Id)
+            .AsNoTracking()
+            .Where(o => o.ResourceId == resourceId)
             .Select(o => new { o.IsRequired, o.Status })
             .ToListAsync(ct);
 
@@ -499,28 +508,50 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
         }
 
         var now = timeProvider.GetUtcNow();
-        resource.Status = ResourceStatus.Ready;
-        resource.UpdatedAtUtc = now;
+
+        // Fenced conditional transition on Resource (Pending -> Ready)
+        var resAffected = await db.Resources
+            .Where(r => r.Id == resourceId && r.Status == ResourceStatus.Pending)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(r => r.Status, ResourceStatus.Ready)
+                .SetProperty(r => r.UpdatedAtUtc, now), ct);
+
+        if (resAffected != 1)
+        {
+            await tx.RollbackAsync(ct);
+            throw new InvalidOperationException($"Resource '{resourceId}' is not Pending (conditional transition failed).");
+        }
 
         var attachment = new ResourceAttachment
         {
             Id = Guid.NewGuid(),
-            ContextId = string.IsNullOrWhiteSpace(job.ContextId) ? "video-job" : job.ContextId,
-            ContextUnit = string.IsNullOrWhiteSpace(job.ContextUnit) ? resource.OwnerScope : job.ContextUnit,
-            ResourceId = resource.Id,
-            FileName = string.IsNullOrWhiteSpace(job.FileName) ? "video.mp4" : job.FileName,
+            ContextId = string.IsNullOrWhiteSpace(jobInfo.ContextId) ? "video-job" : jobInfo.ContextId,
+            ContextUnit = string.IsNullOrWhiteSpace(jobInfo.ContextUnit) ? resourceScope : jobInfo.ContextUnit,
+            ResourceId = resourceId,
+            FileName = string.IsNullOrWhiteSpace(jobInfo.FileName) ? "video.mp4" : jobInfo.FileName,
             Status = ResourceAttachmentStatus.Active,
             CreatedAtUtc = now,
             UpdatedAtUtc = now
         };
 
+        // Fenced conditional transition on ResourceJob (Running + AttemptCount -> Succeeded)
+        var jobAffected = await db.ResourceJobs
+            .Where(j => j.Id == jobId &&
+                        j.Status == ResourceJobStatus.Running &&
+                        j.AttemptCount == attemptNumber)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(j => j.Status, ResourceJobStatus.Succeeded)
+                .SetProperty(j => j.AttachmentId, attachment.Id)
+                .SetProperty(j => j.LastError, (string?)null)
+                .SetProperty(j => j.UpdatedAtUtc, now), ct);
+
+        if (jobAffected != 1)
+        {
+            await tx.RollbackAsync(ct);
+            throw new InvalidOperationException($"Attempt ownership lost for job '{jobId}' attempt {attemptNumber}.");
+        }
+
         db.Attachments.Add(attachment);
-
-        job.Status = ResourceJobStatus.Succeeded;
-        job.AttachmentId = attachment.Id;
-        job.LastError = null;
-        job.UpdatedAtUtc = now;
-
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
 
@@ -555,28 +586,37 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
         var now = timeProvider.GetUtcNow();
         await using var tx = await db.Database.BeginTransactionAsync(ct);
 
-        var job = await db.ResourceJobs.FirstOrDefaultAsync(j => j.Id == jobId, ct);
-        if (job is null || job.Status != ResourceJobStatus.Running || job.AttemptCount != attemptNumber)
+        var resourceId = await db.ResourceJobs
+            .AsNoTracking()
+            .Where(j => j.Id == jobId)
+            .Select(j => j.ResourceId)
+            .FirstOrDefaultAsync(ct);
+
+        // Fenced conditional transition on ResourceJob first; never touch Resource if ownership lost.
+        var jobAffected = await db.ResourceJobs
+            .Where(j => j.Id == jobId &&
+                        j.Status == ResourceJobStatus.Running &&
+                        j.AttemptCount == attemptNumber)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(j => j.Status, ResourceJobStatus.Failed)
+                .SetProperty(j => j.LastError, errorCode)
+                .SetProperty(j => j.UpdatedAtUtc, now), ct);
+
+        if (jobAffected != 1)
         {
             await tx.RollbackAsync(ct);
             return false;
         }
 
-        job.Status = ResourceJobStatus.Failed;
-        job.LastError = errorCode;
-        job.UpdatedAtUtc = now;
-
-        if (job.ResourceId.HasValue)
+        if (resourceId.HasValue)
         {
-            var resource = await db.Resources.FirstOrDefaultAsync(r => r.Id == job.ResourceId.Value, ct);
-            if (resource is not null && resource.Status == ResourceStatus.Pending)
-            {
-                resource.Status = ResourceStatus.Failed;
-                resource.UpdatedAtUtc = now;
-            }
+            await db.Resources
+                .Where(r => r.Id == resourceId.Value && r.Status == ResourceStatus.Pending)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(r => r.Status, ResourceStatus.Failed)
+                    .SetProperty(r => r.UpdatedAtUtc, now), ct);
         }
 
-        await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return true;
     }

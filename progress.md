@@ -1,8 +1,8 @@
 # ResourceLab PoC Progress
 
-- **Current Slice:** `04 – Video` (**IN PROGRESS — Step 4C Ready for Review**)
-- **Current Step:** `4C Background Video Worker, Atomic Claim, S3 Publication & Recovery`
-- **Next Step:** `4C Review Gate -> Define 4D (Authenticated HLS Delivery & Minimal Player UI)`
+- **Current Slice:** `04 – Video` (**IN PROGRESS — Step 4D Ready for Review**)
+- **Current Step:** `4D Authenticated HLS Delivery Proxy & Minimal Player UI`
+- **Next Step:** `4D Review Gate -> Browser Playback Smoke & Step 4E (Benchmark, Quality Evidence & Closure)`
 - **Baseline:** `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md`
 
 ## Completed
@@ -24,7 +24,9 @@
 - `3D Document Benchmark & Integrity Evidence`: Dựng `tools/ResourceLab.DocumentBenchmark` + `document_integrity.py`, chạy Phase A (6 files × 3 policies × 3 runs + 5 rejection fixtures), Phase B (real SQL/ClamAV/VNPT S3 + dedup + Range smoke + exact cleanup) và integrity/render comparison (`results/03-document.md`).
 - `4A Video Inspection & Standalone FFmpeg HLS Processor`: Cài FFmpeg 9.1, chạy FFprobe inventory 6 fixtures `test-assets/slice04/`, dựng `VideoProcessingOptions` (`video-hls-h264-v1`), `FfprobeVideoInspector`, `FfmpegHlsVideoProcessor` (strict no-upscale, FPS normalization, rotation handling, `-xerror -err_detect explode`, bounded kill + cleanup, strict HLS validator), pass 12/12 `VideoProcessorTests` (`085de3b`, `e17d429`).
 - `4B Video Upload Pipeline & Durable Job Creation`: Đồng bộ video limit `100 MiB` (`101 MiB` HTTP), migration additive `AddResourceJobDurableContext` trên `resourcelab.ResourceJobs`, `LocalWorkspaceManager.StageUploadForProcessing`, `ResourceRegistryService.ReserveVideoOrReuseAsync`, `VideoUploadPipelineService`, `VideoJobStatusService` (requester vs same-unit minimal status masking), endpoints `/resourcelab/videos/upload` & `/resourcelab/videos/jobs/{jobId}`, pass 11/11 `VideoUploadPipelineTests` + 2/2 `ClamAvRuntimeIntegrationTests` (`1dd8459`, `e98ff19`, Accepted for PoC).
-- `4C Background Video Worker, Atomic Claim, S3 Publication & Recovery`: 0 migration; `VideoProcessingWorker` (opt-in `WorkerEnabled=false` + readiness preflight SQL/FFmpeg/S3), `ActiveVideoJobTracker`, `VideoJobExecutionService` (fenced isolated heartbeat, retryable vs permanent failures, attempt workspace isolation, retry inventory reset `REV-4C-02`, atomic `Ready` + `Active Attachment` + `Succeeded` transaction, uncertain commit fresh-DbContext recovery `REV-4C-03`), `ClaimNextVideoJobAsync` (`UPDLOCK, READPAST`), stale lease recovery, 4B carry-over duplicate race fix; pass 7/7 `VideoWorkerPipelineTests` (bao gồm real VNPT S3 `4C-I6`).
+- `4C Background Video Worker, Atomic Claim, S3 Publication & Recovery`: 0 migration; `VideoProcessingWorker` (opt-in `WorkerEnabled=false` + readiness preflight SQL/FFmpeg/S3), `ActiveVideoJobTracker`, `VideoJobExecutionService` (fenced isolated heartbeat, retryable vs permanent failures, attempt workspace isolation, retry inventory reset `REV-4C-02`, atomic `Ready` + `Active Attachment` + `Succeeded` transaction, uncertain commit fresh-DbContext recovery `REV-4C-03`, fenced ownership `REV-4C-04`), `ClaimNextVideoJobAsync` (`UPDLOCK, READPAST`), stale lease recovery, 4B carry-over duplicate race fix; pass 11/11 `VideoWorkerPipelineTests` bao gồm real VNPT S3 `4C-I6` (`a853bea`, `9718f89`, **Accepted for PoC**).
+- `4D Authenticated HLS Delivery Proxy & Minimal Player UI`: Vendor local `hls.js@1.5.20` + Apache-2.0 `LICENSE` (`wwwroot/lib/hls/`), `VideoDeliveryService` (auth + exact `Verified` inventory lookup cho mọi request), endpoints `/resourcelab/videos/{id}/meta`, `/poster`, `/hls/{*assetPath}` (`Cache-Control: private, no-store`, `nosniff`, canonical `ETag`, length guard), tab `Videos` trên `/ResourceLab` (xử lý `QueuedNew`/`ReusedReady`/`AlreadyPending` retry/`Failed` + player `hls.js` local + quality selector); pass 4/4 `VideoDeliveryTests` (bao gồm real VNPT S3 + Kestrel `4D-I3`).
+  - **Demo Note (Worker Opt-in):** Để chạy background worker khi demo local trên `/ResourceLab`, bật `"VideoProcessing": { "WorkerEnabled": true }` và `"ObjectStorage": { "WriteEnabled": true }` (kèm `AccessKey`/`SecretKey`) trong `appsettings.Local.json` hoặc biến môi trường (`VideoProcessing__WorkerEnabled=true`).
 
 ## Accepted for PoC (Local Decisions)
 - `BasePrefix = poc_lab/` được chốt làm prefix cô lập cho PoC trên bucket `dofa`; thời hạn demo để mở (chưa đặt lịch).

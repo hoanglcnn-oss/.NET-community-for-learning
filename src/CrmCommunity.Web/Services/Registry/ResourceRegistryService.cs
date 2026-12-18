@@ -897,26 +897,31 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
                     ResourceStatus.Pending);
             }
 
-            // Worker completed or failed between reads -> reload fresh Resource state
+            // Worker completed or failed between reads -> reload fresh Resource state.
+            // Never return a terminal historical job (Succeeded/Failed) as an active AlreadyPending job.
             await db.Entry(existing).ReloadAsync(ct);
             if (existing.Status == ResourceStatus.Pending)
             {
-                var latestJobId = await db.ResourceJobs
+                var recheckedActiveJobId = await db.ResourceJobs
                     .AsNoTracking()
-                    .Where(j => j.ResourceId == existing.Id)
+                    .Where(j => j.ResourceId == existing.Id &&
+                                (j.Status == ResourceJobStatus.Queued || j.Status == ResourceJobStatus.Running))
                     .OrderByDescending(j => j.CreatedAtUtc)
                     .Select(j => (Guid?)j.Id)
                     .FirstOrDefaultAsync(ct);
 
-                if (latestJobId.HasValue)
+                if (recheckedActiveJobId.HasValue)
                 {
                     return new ReserveAsyncJobResult(
                         ReservationOutcome.AlreadyPending,
                         existing.Id,
                         AttachmentId: null,
-                        JobId: latestJobId,
+                        JobId: recheckedActiveJobId,
                         ResourceStatus.Pending);
                 }
+
+                throw new InvalidOperationException(
+                    $"Resource '{existing.Id}' is Pending with no active Queued/Running job.");
             }
 
             if (existing.Status is ResourceStatus.Failed or ResourceStatus.Deleted or ResourceStatus.Deleting or ResourceStatus.Unavailable)

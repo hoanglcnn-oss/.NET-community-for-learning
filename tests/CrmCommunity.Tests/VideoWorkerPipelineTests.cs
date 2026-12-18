@@ -280,8 +280,8 @@ public sealed class VideoWorkerPipelineTests : IDisposable
             Assert.False(mismatchCheck.IsConsistent);
             Assert.Contains("InventoryKeySetMismatch", mismatchCheck.MismatchDetail);
 
-            // Remove injected stale test row so Attempt 2 can proceed cleanly and verify Verified reset
-            await db.ResourceObjects.Where(o => o.Role == "hls-segment:stale").ExecuteDeleteAsync();
+            // Remove injected stale test row (scoped by ResourceId) so Attempt 2 can proceed cleanly
+            await db.ResourceObjects.Where(o => o.ResourceId == resourceId.Value && o.Role == "hls-segment:stale").ExecuteDeleteAsync();
 
             // Attempt 2: succeeds, resets prior Verified rows to Expected before re-PUT, commits Ready
             failOnThirdPut = false;
@@ -495,10 +495,11 @@ public sealed class VideoWorkerPipelineTests : IDisposable
             UpdatedAtUtc = now
         });
 
-        var completedJobId = Guid.NewGuid();
+        // Case A: Pending resource with only a terminal Succeeded job -> MUST NOT return terminal job as AlreadyPending
+        var terminalJobId = Guid.NewGuid();
         db.ResourceJobs.Add(new ResourceJob
         {
-            Id = completedJobId,
+            Id = terminalJobId,
             ResourceId = resourceId,
             JobType = VideoUploadPipelineService.VideoJobType,
             Status = ResourceJobStatus.Succeeded,
@@ -513,22 +514,46 @@ public sealed class VideoWorkerPipelineTests : IDisposable
         {
             var registry = new ResourceRegistryService(db, TimeProvider.System);
             var candidateJobId = Guid.NewGuid();
-            var res = await registry.ReserveVideoOrReuseAsync(
-                new ReserveResourceRequest(testModule, "LAB00001", ResourceObjectType.Videos, sourceHash, 2048,
-                    VideoProcessingOptions.DefaultProfileId, VideoProcessingOptions.DefaultProfileVersion, "c-race", "LAB00001", "race.mp4"),
-                candidateJobId,
-                VideoUploadPipelineService.VideoJobType,
-                $"processing/{candidateJobId:N}/source.bin",
-                "owner@demo.local");
+            await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await registry.ReserveVideoOrReuseAsync(
+                    new ReserveResourceRequest(testModule, "LAB00001", ResourceObjectType.Videos, sourceHash, 2048,
+                        VideoProcessingOptions.DefaultProfileId, VideoProcessingOptions.DefaultProfileVersion, "c-race", "LAB00001", "race.mp4"),
+                    candidateJobId,
+                    VideoUploadPipelineService.VideoJobType,
+                    $"processing/{candidateJobId:N}/source.bin",
+                    "owner@demo.local"));
 
-            if (res.Outcome == ReservationOutcome.AlreadyPending)
+            // Case A2: Pending resource with an active Queued job -> returns AlreadyPending with that active JobId
+            var activeJobId = Guid.NewGuid();
+            db.ResourceJobs.Add(new ResourceJob
             {
-                Assert.NotNull(res.JobId);
-            }
+                Id = activeJobId,
+                ResourceId = resourceId,
+                JobType = VideoUploadPipelineService.VideoJobType,
+                Status = ResourceJobStatus.Queued,
+                AttemptCount = 0,
+                CreatedAtUtc = now.AddSeconds(1),
+                UpdatedAtUtc = now.AddSeconds(1)
+            });
+            await db.SaveChangesAsync();
 
-            // Case B: Resource transitioned to Ready -> duplicate returns ReusedReady + AttachmentId
+            var pendingRes = await registry.ReserveVideoOrReuseAsync(
+                new ReserveResourceRequest(testModule, "LAB00001", ResourceObjectType.Videos, sourceHash, 2048,
+                    VideoProcessingOptions.DefaultProfileId, VideoProcessingOptions.DefaultProfileVersion, "c-race-active", "LAB00001", "race-active.mp4"),
+                Guid.NewGuid(),
+                VideoUploadPipelineService.VideoJobType,
+                $"processing/{Guid.NewGuid():N}/source.bin",
+                "owner@demo.local");
+            Assert.Equal(ReservationOutcome.AlreadyPending, pendingRes.Outcome);
+            Assert.Equal(activeJobId, pendingRes.JobId);
+
+            // Case B: Resource transitioned to Ready (with job Succeeded) -> duplicate returns ReusedReady + AttachmentId
             await db.Resources.Where(r => r.Id == resourceId)
                 .ExecuteUpdateAsync(s => s.SetProperty(r => r.Status, ResourceStatus.Ready));
+            await db.ResourceJobs.Where(j => j.Id == activeJobId)
+                .ExecuteUpdateAsync(s => s.SetProperty(j => j.Status, ResourceJobStatus.Succeeded));
+            db.ChangeTracker.Clear();
+
             var readyRes = await registry.ReserveVideoOrReuseAsync(
                 new ReserveResourceRequest(testModule, "LAB00001", ResourceObjectType.Videos, sourceHash, 2048,
                     VideoProcessingOptions.DefaultProfileId, VideoProcessingOptions.DefaultProfileVersion, "c-race-2", "LAB00001", "race2.mp4"),

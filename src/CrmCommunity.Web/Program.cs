@@ -74,6 +74,7 @@ builder.Services.AddHostedService<VideoProcessingWorker>();
 builder.Services.AddSingleton<IResourceAccessPolicy, PoCResourceAccessPolicy>();
 builder.Services.AddScoped<ImageDeliveryService>();
 builder.Services.AddScoped<DocumentDeliveryService>();
+builder.Services.AddScoped<VideoDeliveryService>();
 builder.Services.AddScoped<VideoJobStatusService>();
 
 builder.Services.AddIdentity<CommunityUser, IdentityRole<Guid>>(options =>

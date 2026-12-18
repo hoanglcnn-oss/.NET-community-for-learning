@@ -17,6 +17,7 @@ public sealed class ResourceLabController(
     VideoUploadPipelineService videoUploadPipeline,
     ImageDeliveryService deliveryService,
     DocumentDeliveryService documentDeliveryService,
+    VideoDeliveryService videoDeliveryService,
     VideoJobStatusService videoJobStatusService,
     IResourceAccessPolicy accessPolicy,
     IOptions<ObjectStorageOptions> storageOptions,
@@ -28,6 +29,7 @@ public sealed class ResourceLabController(
         ViewData["AllowedUnits"] = accessPolicy.GetAllowedUnits(User);
         var attachments = await deliveryService.ListAccessibleAttachmentsAsync(User, ct);
         ViewData["Documents"] = await documentDeliveryService.ListAccessibleDocumentsAsync(User, ct);
+        ViewData["Videos"] = await videoDeliveryService.ListAccessibleVideosAsync(User, ct);
         return View(attachments);
     }
 
@@ -190,7 +192,7 @@ public sealed class ResourceLabController(
     [HttpGet("/resourcelab/videos/jobs/{jobId:guid}")]
     public async Task<IActionResult> GetVideoJobStatus(Guid jobId, CancellationToken ct)
     {
-        Response.Headers.CacheControl = "no-store";
+        Response.Headers.CacheControl = "private, no-store";
         var result = await videoJobStatusService.GetJobStatusAsync(jobId, User, ct);
         return result.Status switch
         {
@@ -198,6 +200,94 @@ public sealed class ResourceLabController(
             DeliveryStatus.Forbidden => StatusCode(StatusCodes.Status403Forbidden),
             _ => NotFound()
         };
+    }
+
+    [HttpGet("/resourcelab/videos/{attachmentId:guid}/meta")]
+    public async Task<IActionResult> GetVideoMetadata(Guid attachmentId, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        Response.Headers.XContentTypeOptions = "nosniff";
+        var result = await videoDeliveryService.GetVideoMetadataAsync(attachmentId, User, ct);
+        return result.Status switch
+        {
+            DeliveryStatus.Ok => Ok(result.Value),
+            DeliveryStatus.Forbidden => StatusCode(StatusCodes.Status403Forbidden),
+            _ => NotFound()
+        };
+    }
+
+    [HttpGet("/resourcelab/videos/{attachmentId:guid}/poster")]
+    public async Task<IActionResult> GetVideoPoster(Guid attachmentId, CancellationToken ct)
+    {
+        var resolved = await videoDeliveryService.ResolveAuthorizedPosterAsync(attachmentId, User, ct);
+        return await StreamAuthorizedVideoObjectAsync(resolved, attachmentId, ct);
+    }
+
+    [HttpGet("/resourcelab/videos/{attachmentId:guid}/hls/{*assetPath}")]
+    public async Task<IActionResult> GetVideoHlsAsset(Guid attachmentId, string assetPath, CancellationToken ct)
+    {
+        var resolved = await videoDeliveryService.ResolveAuthorizedHlsAssetAsync(attachmentId, assetPath, User, ct);
+        return await StreamAuthorizedVideoObjectAsync(resolved, attachmentId, ct);
+    }
+
+    private async Task<IActionResult> StreamAuthorizedVideoObjectAsync(
+        DeliveryResult<AuthorizedVideoObject> resolved,
+        Guid attachmentId,
+        CancellationToken ct)
+    {
+        if (resolved.Status == DeliveryStatus.Forbidden)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (resolved.Status != DeliveryStatus.Ok || resolved.Value is null)
+        {
+            return NotFound();
+        }
+
+        var obj = resolved.Value;
+        ObjectReadResult? opened;
+        try
+        {
+            opened = await videoDeliveryService.OpenObjectAsync(obj.ObjectKey, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to read video object for attachment {AttachmentId} ({ObjectKey}).", attachmentId, obj.ObjectKey);
+            return StatusCode(StatusCodes.Status502BadGateway, new { error = "Failed to read video content from storage." });
+        }
+
+        if (opened is null)
+        {
+            return NotFound();
+        }
+
+        if (opened.ContentLength != obj.SizeBytes)
+        {
+            logger.LogWarning(
+                "Storage length mismatch for video attachment {AttachmentId} ({ObjectKey}): expected {Expected}, got {Actual}.",
+                attachmentId,
+                obj.ObjectKey,
+                obj.SizeBytes,
+                opened.ContentLength);
+            await opened.DisposeAsync();
+            return StatusCode(StatusCodes.Status502BadGateway, new { error = "Storage response length mismatch." });
+        }
+
+        HttpContext.Response.RegisterForDisposeAsync(opened);
+        Response.Headers.XContentTypeOptions = "nosniff";
+        Response.Headers.CacheControl = "private, no-store";
+        if (!string.IsNullOrWhiteSpace(obj.ETag))
+        {
+            Response.Headers.ETag = obj.ETag;
+        }
+
+        Response.ContentLength = obj.SizeBytes;
+        return File(opened.Content, obj.ContentType);
     }
 
     [HttpGet("/resourcelab/attachments/{attachmentId:guid}/meta")]

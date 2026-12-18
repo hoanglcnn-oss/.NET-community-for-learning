@@ -1,8 +1,8 @@
 # ResourceLab PoC Progress
 
-- **Current Slice:** `04 – Video` (**IN PROGRESS — Step 4B Ready for Review**)
-- **Current Step:** `4B Video Upload Pipeline, Durable Jobs & Job Status Endpoint`
-- **Next Step:** `4B Review Gate -> Define 4C (Background Worker, Job Claim, S3 Publication & Recovery)`
+- **Current Slice:** `04 – Video` (**IN PROGRESS — Step 4C Ready for Review**)
+- **Current Step:** `4C Background Video Worker, Atomic Claim, S3 Publication & Recovery`
+- **Next Step:** `4C Review Gate -> Define 4D (Authenticated HLS Delivery & Minimal Player UI)`
 - **Baseline:** `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md`
 
 ## Completed
@@ -23,7 +23,8 @@
 - `3C Document Delivery & HTTP Range`: Hoàn thành `HttpByteRangeParser`, `DocumentDeliveryService`, `/resourcelab/documents/{id}/meta` và `GET`/`HEAD /content` (`206`/`416`/`If-Range` fallback, `nosniff`, sanitized `Content-Disposition`, canonical SHA-256 ETag, storage length guard, tab Documents trên `/ResourceLab`), verified real VNPT S3 `3C-I4` (`fd59a03`, `3cc72cc`).
 - `3D Document Benchmark & Integrity Evidence`: Dựng `tools/ResourceLab.DocumentBenchmark` + `document_integrity.py`, chạy Phase A (6 files × 3 policies × 3 runs + 5 rejection fixtures), Phase B (real SQL/ClamAV/VNPT S3 + dedup + Range smoke + exact cleanup) và integrity/render comparison (`results/03-document.md`).
 - `4A Video Inspection & Standalone FFmpeg HLS Processor`: Cài FFmpeg 9.1, chạy FFprobe inventory 6 fixtures `test-assets/slice04/`, dựng `VideoProcessingOptions` (`video-hls-h264-v1`), `FfprobeVideoInspector`, `FfmpegHlsVideoProcessor` (strict no-upscale, FPS normalization, rotation handling, `-xerror -err_detect explode`, bounded kill + cleanup, strict HLS validator), pass 12/12 `VideoProcessorTests` (`085de3b`, `e17d429`).
-- `4B Video Upload Pipeline & Durable Job Creation`: Đồng bộ video limit `100 MiB` (`101 MiB` HTTP), migration additive `AddResourceJobDurableContext` trên `resourcelab.ResourceJobs`, `LocalWorkspaceManager.StageUploadForProcessing`, `ResourceRegistryService.ReserveVideoOrReuseAsync`, `VideoUploadPipelineService`, `VideoJobStatusService` (requester vs same-unit minimal status masking), endpoints `/resourcelab/videos/upload` & `/resourcelab/videos/jobs/{jobId}`, pass 8/8 `VideoUploadPipelineTests` trên SQL/ClamAV/FFprobe/Kestrel thật.
+- `4B Video Upload Pipeline & Durable Job Creation`: Đồng bộ video limit `100 MiB` (`101 MiB` HTTP), migration additive `AddResourceJobDurableContext` trên `resourcelab.ResourceJobs`, `LocalWorkspaceManager.StageUploadForProcessing`, `ResourceRegistryService.ReserveVideoOrReuseAsync`, `VideoUploadPipelineService`, `VideoJobStatusService` (requester vs same-unit minimal status masking), endpoints `/resourcelab/videos/upload` & `/resourcelab/videos/jobs/{jobId}`, pass 11/11 `VideoUploadPipelineTests` + 2/2 `ClamAvRuntimeIntegrationTests` (`1dd8459`, `e98ff19`, Accepted for PoC).
+- `4C Background Video Worker, Atomic Claim, S3 Publication & Recovery`: 0 migration; `VideoProcessingWorker` (opt-in `WorkerEnabled=false` + readiness preflight SQL/FFmpeg/S3), `ActiveVideoJobTracker`, `VideoJobExecutionService` (fenced isolated heartbeat, retryable vs permanent failures, attempt workspace isolation, retry inventory reset `REV-4C-02`, atomic `Ready` + `Active Attachment` + `Succeeded` transaction, uncertain commit fresh-DbContext recovery `REV-4C-03`), `ClaimNextVideoJobAsync` (`UPDLOCK, READPAST`), stale lease recovery, 4B carry-over duplicate race fix; pass 7/7 `VideoWorkerPipelineTests` (bao gồm real VNPT S3 `4C-I6`).
 
 ## Accepted for PoC (Local Decisions)
 - `BasePrefix = poc_lab/` được chốt làm prefix cô lập cho PoC trên bucket `dofa`; thời hạn demo để mở (chưa đặt lịch).

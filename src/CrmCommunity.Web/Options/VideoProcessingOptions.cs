@@ -41,4 +41,13 @@ public sealed class VideoProcessingOptions
 
     public int PosterMaxWidth { get; set; } = 1280;
     public int PosterQuality { get; set; } = 80;
+
+    // Background worker & S3 publication (opt-in by default)
+    public bool WorkerEnabled { get; set; } = false;
+    public int WorkerPollIntervalSeconds { get; set; } = 2;
+    public int MaxJobAttempts { get; set; } = 3;
+    public int StaleLeaseSeconds { get; set; } = 180;
+    public int HeartbeatIntervalSeconds { get; set; } = 30;
+    public int StaleSweepIntervalSeconds { get; set; } = 60;
+    public int MaxS3UploadConcurrency { get; set; } = 4;
 }

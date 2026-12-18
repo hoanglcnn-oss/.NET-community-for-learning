@@ -168,6 +168,21 @@ public sealed partial class LocalWorkspaceManager
         }
     }
 
+    public void CleanupProcessingAttempt(string jobId, int attemptNumber)
+    {
+        ValidateId(jobId, nameof(jobId));
+        if (attemptNumber < 1)
+        {
+            return;
+        }
+
+        var attemptDir = Path.Combine(ResolveScopedDirectory("processing", jobId), "attempts", $"attempt-{attemptNumber}");
+        if (Directory.Exists(attemptDir))
+        {
+            Directory.Delete(attemptDir, recursive: true);
+        }
+    }
+
     private string ResolveScopedDirectory(string area, string id)
     {
         var areaRoot = EnsureTrailingSeparator(Path.GetFullPath(Path.Combine(_rootPath, area)));

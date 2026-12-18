@@ -40,6 +40,10 @@ public sealed record ReserveAsyncJobResult(
     Guid? JobId,
     ResourceStatus ResourceStatus);
 
+public sealed record StaleRecoveryItem(Guid JobId, string? WorkspacePath);
+
+public sealed record StaleRecoverySummary(int RequeuedCount, IReadOnlyList<StaleRecoveryItem> TerminalFailedJobs);
+
 public sealed record ExpectedResourceObject(
     string ObjectKey,
     string Role,
@@ -138,72 +142,90 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
 
         var normalizedHash = request.SourceHash.Trim().ToLowerInvariant();
 
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var existing = await FindActiveResourceAsync(request, normalizedHash, ct);
-        if (existing is not null)
+        for (var attempt = 0; attempt < 2; attempt++)
         {
-            var handled = await HandleExistingActiveAsyncJobResourceAsync(existing, request, ct);
-            await tx.CommitAsync(ct);
-            return handled;
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            var existing = await FindActiveResourceAsync(request, normalizedHash, ct);
+            if (existing is not null)
+            {
+                var handled = await HandleExistingActiveAsyncJobResourceAsync(existing, request, ct);
+                if (handled is not null)
+                {
+                    await tx.CommitAsync(ct);
+                    return handled;
+                }
+
+                // Existing Pending resource transitioned to Failed between reads; retry reservation once.
+                await tx.RollbackAsync(ct);
+                db.ChangeTracker.Clear();
+                continue;
+            }
+
+            var now = timeProvider.GetUtcNow();
+            var newResource = new Resource
+            {
+                Id = Guid.NewGuid(),
+                OwnerModule = request.OwnerModule,
+                OwnerScope = request.OwnerScope,
+                ResourceType = request.ResourceType,
+                SourceHash = normalizedHash,
+                SourceSizeBytes = request.SourceSizeBytes,
+                ProfileId = request.ProfileId,
+                ProfileVersion = request.ProfileVersion,
+                Status = ResourceStatus.Pending,
+                CreatedAtUtc = now,
+                UpdatedAtUtc = now
+            };
+
+            var newJob = new ResourceJob
+            {
+                Id = candidateJobId,
+                ResourceId = newResource.Id,
+                JobType = jobType.Trim(),
+                Status = ResourceJobStatus.Queued,
+                WorkspacePath = relativeWorkspacePath.Trim(),
+                AttemptCount = 0,
+                ContextId = request.ContextId,
+                ContextUnit = request.ContextUnit,
+                FileName = request.FileName,
+                CreatedByUserId = string.IsNullOrWhiteSpace(createdByUserId) ? null : createdByUserId.Trim(),
+                AttachmentId = null,
+                CreatedAtUtc = now,
+                UpdatedAtUtc = now
+            };
+
+            db.Resources.Add(newResource);
+            db.ResourceJobs.Add(newJob);
+
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+                return new ReserveAsyncJobResult(
+                    ReservationOutcome.ReservedNew,
+                    newResource.Id,
+                    AttachmentId: null,
+                    JobId: newJob.Id,
+                    ResourceStatus.Pending);
+            }
+            catch (DbUpdateException ex) when (IsSqlUniqueViolation(ex))
+            {
+                await tx.RollbackAsync(ct);
+                db.ChangeTracker.Clear();
+
+                var winner = await FindActiveResourceAsync(request, normalizedHash, ct);
+                if (winner is not null)
+                {
+                    var handled = await HandleExistingActiveAsyncJobResourceAsync(winner, request, ct);
+                    if (handled is not null)
+                    {
+                        return handled;
+                    }
+                }
+            }
         }
 
-        var now = timeProvider.GetUtcNow();
-        var newResource = new Resource
-        {
-            Id = Guid.NewGuid(),
-            OwnerModule = request.OwnerModule,
-            OwnerScope = request.OwnerScope,
-            ResourceType = request.ResourceType,
-            SourceHash = normalizedHash,
-            SourceSizeBytes = request.SourceSizeBytes,
-            ProfileId = request.ProfileId,
-            ProfileVersion = request.ProfileVersion,
-            Status = ResourceStatus.Pending,
-            CreatedAtUtc = now,
-            UpdatedAtUtc = now
-        };
-
-        var newJob = new ResourceJob
-        {
-            Id = candidateJobId,
-            ResourceId = newResource.Id,
-            JobType = jobType.Trim(),
-            Status = ResourceJobStatus.Queued,
-            WorkspacePath = relativeWorkspacePath.Trim(),
-            AttemptCount = 0,
-            ContextId = request.ContextId,
-            ContextUnit = request.ContextUnit,
-            FileName = request.FileName,
-            CreatedByUserId = string.IsNullOrWhiteSpace(createdByUserId) ? null : createdByUserId.Trim(),
-            AttachmentId = null,
-            CreatedAtUtc = now,
-            UpdatedAtUtc = now
-        };
-
-        db.Resources.Add(newResource);
-        db.ResourceJobs.Add(newJob);
-
-        try
-        {
-            await db.SaveChangesAsync(ct);
-            await tx.CommitAsync(ct);
-            return new ReserveAsyncJobResult(
-                ReservationOutcome.ReservedNew,
-                newResource.Id,
-                AttachmentId: null,
-                JobId: newJob.Id,
-                ResourceStatus.Pending);
-        }
-        catch (DbUpdateException ex) when (IsSqlUniqueViolation(ex))
-        {
-            await tx.RollbackAsync(ct);
-            db.ChangeTracker.Clear();
-
-            var winner = await FindActiveResourceAsync(request, normalizedHash, ct)
-                ?? throw new InvalidOperationException("Concurrent video reservation conflict detected, but winning active resource was not found.", ex);
-
-            return await HandleExistingActiveAsyncJobResourceAsync(winner, request, ct);
-        }
+        throw new InvalidOperationException("Unable to reserve or reuse video resource after concurrent state transition.");
     }
 
     public Task<bool> JobExistsAsync(Guid jobId, CancellationToken ct = default) =>
@@ -214,6 +236,350 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
             .AsNoTracking()
             .Include(j => j.Resource)
             .FirstOrDefaultAsync(j => j.Id == jobId, ct);
+
+    public Task<Resource?> GetResourceByIdAsync(Guid resourceId, CancellationToken ct = default) =>
+        db.Resources.AsNoTracking().FirstOrDefaultAsync(r => r.Id == resourceId, ct);
+
+    public async Task<ResourceJob?> ClaimNextVideoJobAsync(
+        string jobType,
+        int maxJobAttempts,
+        CancellationToken ct = default)
+    {
+        var now = timeProvider.GetUtcNow();
+        var rows = await db.ResourceJobs
+            .FromSqlRaw(
+                """
+                WITH NextJob AS (
+                    SELECT TOP (1) *
+                    FROM [resourcelab].[ResourceJobs] WITH (UPDLOCK, READPAST, ROWLOCK)
+                    WHERE [Status] = 'Queued'
+                      AND [JobType] = {0}
+                      AND [AttemptCount] < {1}
+                    ORDER BY [CreatedAtUtc] ASC
+                )
+                UPDATE NextJob
+                SET [Status] = 'Running',
+                    [AttemptCount] = [AttemptCount] + 1,
+                    [UpdatedAtUtc] = {2}
+                OUTPUT INSERTED.*;
+                """,
+                jobType,
+                maxJobAttempts,
+                now)
+            .AsNoTracking()
+            .ToListAsync(ct);
+
+        return rows.FirstOrDefault();
+    }
+
+    public async Task<bool> TryHeartbeatVideoJobAsync(
+        Guid jobId,
+        int attemptNumber,
+        CancellationToken ct = default)
+    {
+        var now = timeProvider.GetUtcNow();
+        var affected = await db.ResourceJobs
+            .Where(j => j.Id == jobId &&
+                        j.Status == ResourceJobStatus.Running &&
+                        j.AttemptCount == attemptNumber)
+            .ExecuteUpdateAsync(s => s.SetProperty(j => j.UpdatedAtUtc, now), ct);
+
+        return affected == 1;
+    }
+
+    public async Task<StaleRecoverySummary> RecoverStaleVideoJobsAsync(
+        string jobType,
+        TimeSpan staleThreshold,
+        int maxJobAttempts,
+        IReadOnlyCollection<Guid> activeLocalJobIds,
+        CancellationToken ct = default)
+    {
+        var now = timeProvider.GetUtcNow();
+        var cutoff = now - staleThreshold;
+
+        var staleCandidates = await db.ResourceJobs
+            .AsNoTracking()
+            .Where(j => j.JobType == jobType &&
+                        j.Status == ResourceJobStatus.Running &&
+                        j.UpdatedAtUtc < cutoff)
+            .Select(j => new { j.Id, j.ResourceId, j.AttemptCount, j.WorkspacePath })
+            .ToListAsync(ct);
+
+        var requeued = 0;
+        var terminalFailed = new List<StaleRecoveryItem>();
+
+        foreach (var item in staleCandidates)
+        {
+            if (activeLocalJobIds.Contains(item.Id))
+            {
+                continue;
+            }
+
+            if (item.AttemptCount < maxJobAttempts)
+            {
+                var updated = await db.ResourceJobs
+                    .Where(j => j.Id == item.Id &&
+                                j.Status == ResourceJobStatus.Running &&
+                                j.AttemptCount == item.AttemptCount &&
+                                j.UpdatedAtUtc < cutoff)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(j => j.Status, ResourceJobStatus.Queued)
+                        .SetProperty(j => j.LastError, "StaleLeaseRecovered")
+                        .SetProperty(j => j.UpdatedAtUtc, now), ct);
+
+                if (updated == 1)
+                {
+                    requeued++;
+                }
+            }
+            else
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(ct);
+                var updated = await db.ResourceJobs
+                    .Where(j => j.Id == item.Id &&
+                                j.Status == ResourceJobStatus.Running &&
+                                j.AttemptCount == item.AttemptCount)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(j => j.Status, ResourceJobStatus.Failed)
+                        .SetProperty(j => j.LastError, "MaxAttemptsExceeded")
+                        .SetProperty(j => j.UpdatedAtUtc, now), ct);
+
+                if (updated == 1)
+                {
+                    if (item.ResourceId.HasValue)
+                    {
+                        await db.Resources
+                            .Where(r => r.Id == item.ResourceId.Value && r.Status == ResourceStatus.Pending)
+                            .ExecuteUpdateAsync(s => s
+                                .SetProperty(r => r.Status, ResourceStatus.Failed)
+                                .SetProperty(r => r.UpdatedAtUtc, now), ct);
+                    }
+
+                    await tx.CommitAsync(ct);
+                    terminalFailed.Add(new StaleRecoveryItem(item.Id, item.WorkspacePath));
+                }
+                else
+                {
+                    await tx.RollbackAsync(ct);
+                }
+            }
+        }
+
+        return new StaleRecoverySummary(requeued, terminalFailed);
+    }
+
+    public async Task<(bool IsConsistent, string? MismatchDetail)> PrepareVideoExpectedObjectsAsync(
+        Guid resourceId,
+        IReadOnlyList<ExpectedResourceObject> expectedObjects,
+        CancellationToken ct = default)
+    {
+        var existing = await db.ResourceObjects
+            .Where(o => o.ResourceId == resourceId)
+            .ToListAsync(ct);
+
+        var expectedByKey = expectedObjects.ToDictionary(x => x.ObjectKey, StringComparer.Ordinal);
+        var unexpectedKeys = existing
+            .Where(e => !expectedByKey.ContainsKey(e.ObjectKey))
+            .Select(e => e.ObjectKey)
+            .ToList();
+
+        if (unexpectedKeys.Count > 0)
+        {
+            return (false, $"InventoryKeySetMismatch: existing inventory contains {unexpectedKeys.Count} key(s) absent from current attempt (e.g. '{unexpectedKeys[0]}').");
+        }
+
+        var existingByKey = existing.ToDictionary(x => x.ObjectKey, StringComparer.Ordinal);
+        var now = timeProvider.GetUtcNow();
+
+        foreach (var item in expectedObjects)
+        {
+            if (existingByKey.TryGetValue(item.ObjectKey, out var row))
+            {
+                // REV-4C-02: Never inherit Verified status from a failed/previous attempt.
+                row.Role = item.Role;
+                row.ContentType = item.ContentType;
+                row.IsRequired = item.IsRequired;
+                row.Width = item.Width;
+                row.Height = item.Height;
+                row.SizeBytes = 0;
+                row.OutputHash = null;
+                row.Status = ResourceObjectStatus.Expected;
+            }
+            else
+            {
+                db.ResourceObjects.Add(new ResourceObject
+                {
+                    Id = Guid.NewGuid(),
+                    ResourceId = resourceId,
+                    ObjectKey = item.ObjectKey,
+                    Role = item.Role,
+                    ContentType = item.ContentType,
+                    IsRequired = item.IsRequired,
+                    ImageRoles = item.ImageRoles,
+                    Width = item.Width,
+                    Height = item.Height,
+                    Status = ResourceObjectStatus.Expected,
+                    CreatedAtUtc = now
+                });
+            }
+        }
+
+        await db.SaveChangesAsync(ct);
+        return (true, null);
+    }
+
+    public async Task BatchUpdateObjectStatusesAsync(
+        Guid resourceId,
+        IReadOnlyList<(string ObjectKey, long SizeBytes, string OutputHash, ResourceObjectStatus Status)> updates,
+        CancellationToken ct = default)
+    {
+        if (updates.Count == 0)
+        {
+            return;
+        }
+
+        var updateMap = updates.ToDictionary(u => u.ObjectKey, StringComparer.Ordinal);
+        var rows = await db.ResourceObjects
+            .Where(o => o.ResourceId == resourceId && updateMap.Keys.Contains(o.ObjectKey))
+            .ToListAsync(ct);
+
+        foreach (var row in rows)
+        {
+            if (updateMap.TryGetValue(row.ObjectKey, out var u))
+            {
+                row.SizeBytes = u.SizeBytes;
+                row.OutputHash = u.OutputHash;
+                row.Status = u.Status;
+            }
+        }
+
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task<Guid> CompleteVideoJobReadyAsync(
+        Guid jobId,
+        int attemptNumber,
+        int expectedRequiredCount,
+        CancellationToken ct = default)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        var job = await db.ResourceJobs.FirstOrDefaultAsync(j => j.Id == jobId, ct)
+            ?? throw new InvalidOperationException($"ResourceJob '{jobId}' not found.");
+
+        if (job.Status != ResourceJobStatus.Running || job.AttemptCount != attemptNumber)
+        {
+            throw new InvalidOperationException(
+                $"Cannot complete job '{jobId}' (status={job.Status}, attempt={job.AttemptCount}, expectedAttempt={attemptNumber}).");
+        }
+
+        if (!job.ResourceId.HasValue)
+        {
+            throw new InvalidOperationException($"ResourceJob '{jobId}' has no ResourceId.");
+        }
+
+        var resource = await db.Resources.FirstOrDefaultAsync(r => r.Id == job.ResourceId.Value, ct)
+            ?? throw new InvalidOperationException($"Resource '{job.ResourceId}' not found.");
+
+        if (resource.Status != ResourceStatus.Pending)
+        {
+            throw new InvalidOperationException($"Cannot mark Resource '{resource.Id}' Ready from status '{resource.Status}'.");
+        }
+
+        var allObjects = await db.ResourceObjects
+            .Where(o => o.ResourceId == resource.Id)
+            .Select(o => new { o.IsRequired, o.Status })
+            .ToListAsync(ct);
+
+        if (allObjects.Count != expectedRequiredCount ||
+            allObjects.Any(o => !o.IsRequired || o.Status != ResourceObjectStatus.Verified))
+        {
+            throw new InvalidOperationException(
+                $"Cannot complete job '{jobId}': expected {expectedRequiredCount} Verified required objects, found {allObjects.Count} ({allObjects.Count(o => o.Status == ResourceObjectStatus.Verified)} Verified).");
+        }
+
+        var now = timeProvider.GetUtcNow();
+        resource.Status = ResourceStatus.Ready;
+        resource.UpdatedAtUtc = now;
+
+        var attachment = new ResourceAttachment
+        {
+            Id = Guid.NewGuid(),
+            ContextId = string.IsNullOrWhiteSpace(job.ContextId) ? "video-job" : job.ContextId,
+            ContextUnit = string.IsNullOrWhiteSpace(job.ContextUnit) ? resource.OwnerScope : job.ContextUnit,
+            ResourceId = resource.Id,
+            FileName = string.IsNullOrWhiteSpace(job.FileName) ? "video.mp4" : job.FileName,
+            Status = ResourceAttachmentStatus.Active,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        };
+
+        db.Attachments.Add(attachment);
+
+        job.Status = ResourceJobStatus.Succeeded;
+        job.AttachmentId = attachment.Id;
+        job.LastError = null;
+        job.UpdatedAtUtc = now;
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        return attachment.Id;
+    }
+
+    public async Task<bool> RequeueVideoJobAsync(
+        Guid jobId,
+        int attemptNumber,
+        string errorCode,
+        CancellationToken ct = default)
+    {
+        var now = timeProvider.GetUtcNow();
+        var affected = await db.ResourceJobs
+            .Where(j => j.Id == jobId &&
+                        j.Status == ResourceJobStatus.Running &&
+                        j.AttemptCount == attemptNumber)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(j => j.Status, ResourceJobStatus.Queued)
+                .SetProperty(j => j.LastError, errorCode)
+                .SetProperty(j => j.UpdatedAtUtc, now), ct);
+
+        return affected == 1;
+    }
+
+    public async Task<bool> FailVideoJobTerminalAsync(
+        Guid jobId,
+        int attemptNumber,
+        string errorCode,
+        CancellationToken ct = default)
+    {
+        var now = timeProvider.GetUtcNow();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        var job = await db.ResourceJobs.FirstOrDefaultAsync(j => j.Id == jobId, ct);
+        if (job is null || job.Status != ResourceJobStatus.Running || job.AttemptCount != attemptNumber)
+        {
+            await tx.RollbackAsync(ct);
+            return false;
+        }
+
+        job.Status = ResourceJobStatus.Failed;
+        job.LastError = errorCode;
+        job.UpdatedAtUtc = now;
+
+        if (job.ResourceId.HasValue)
+        {
+            var resource = await db.Resources.FirstOrDefaultAsync(r => r.Id == job.ResourceId.Value, ct);
+            if (resource is not null && resource.Status == ResourceStatus.Pending)
+            {
+                resource.Status = ResourceStatus.Failed;
+                resource.UpdatedAtUtc = now;
+            }
+        }
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return true;
+    }
 
     public async Task RecordExpectedObjectsAsync(
         Guid resourceId,
@@ -465,8 +831,8 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
 
     // 4C Carry-over: Handle race where duplicate reservation reads Resource.Status == Pending right as the
     // background worker commits Job -> Succeeded & Resource -> Ready (or Failed), so AlreadyPending is never
-    // returned with JobId == null (re-read Resource / attach if Ready, or retry reservation if Failed).
-    private async Task<ReserveAsyncJobResult> HandleExistingActiveAsyncJobResourceAsync(
+    // returned with JobId == null (re-read Resource / attach if Ready, or return null so caller retries reservation).
+    private async Task<ReserveAsyncJobResult?> HandleExistingActiveAsyncJobResourceAsync(
         Resource existing,
         ReserveResourceRequest request,
         CancellationToken ct)
@@ -481,12 +847,42 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
                 .Select(j => (Guid?)j.Id)
                 .FirstOrDefaultAsync(ct);
 
-            return new ReserveAsyncJobResult(
-                ReservationOutcome.AlreadyPending,
-                existing.Id,
-                AttachmentId: null,
-                JobId: activeJobId,
-                ResourceStatus.Pending);
+            if (activeJobId.HasValue)
+            {
+                return new ReserveAsyncJobResult(
+                    ReservationOutcome.AlreadyPending,
+                    existing.Id,
+                    AttachmentId: null,
+                    JobId: activeJobId,
+                    ResourceStatus.Pending);
+            }
+
+            // Worker completed or failed between reads -> reload fresh Resource state
+            await db.Entry(existing).ReloadAsync(ct);
+            if (existing.Status == ResourceStatus.Pending)
+            {
+                var latestJobId = await db.ResourceJobs
+                    .AsNoTracking()
+                    .Where(j => j.ResourceId == existing.Id)
+                    .OrderByDescending(j => j.CreatedAtUtc)
+                    .Select(j => (Guid?)j.Id)
+                    .FirstOrDefaultAsync(ct);
+
+                if (latestJobId.HasValue)
+                {
+                    return new ReserveAsyncJobResult(
+                        ReservationOutcome.AlreadyPending,
+                        existing.Id,
+                        AttachmentId: null,
+                        JobId: latestJobId,
+                        ResourceStatus.Pending);
+                }
+            }
+
+            if (existing.Status is ResourceStatus.Failed or ResourceStatus.Deleted or ResourceStatus.Deleting or ResourceStatus.Unavailable)
+            {
+                return null;
+            }
         }
 
         var reused = await HandleExistingActiveResourceAsync(existing, request, ct);

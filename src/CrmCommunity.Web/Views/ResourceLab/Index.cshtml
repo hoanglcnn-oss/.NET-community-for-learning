@@ -244,6 +244,9 @@
                     </div>
                 </form>
                 <pre id="videoUploadResult" class="mt-3 p-3 bg-light border rounded small mb-0 d-none"></pre>
+                <div id="videoPollResumeWrap" class="mt-2 d-none">
+                    <button type="button" id="videoResumePollBtn" class="btn btn-sm btn-outline-warning">Resume Polling</button>
+                </div>
             </div>
         </div>
 
@@ -361,7 +364,7 @@
         statusEl.textContent = `Presigned OK (HTTP ${objResp.status}, TTL ${data.expiresInSeconds}s)`;
     }
 
-    let activeHls = null;
+    window.activeHls = null;
 
     function playHlsVideo(attachmentId, masterUrl, posterUrl, title) {
         const card = document.getElementById('hlsPlayerCard');
@@ -377,9 +380,9 @@
         statusEl.textContent = `Loading ${masterUrl}...`;
         selectEl.innerHTML = '<option value="-1">Auto (ABR)</option>';
 
-        if (activeHls) {
-            activeHls.destroy();
-            activeHls = null;
+        if (window.activeHls) {
+            window.activeHls.destroy();
+            window.activeHls = null;
         }
 
         if (window.Hls && Hls.isSupported()) {
@@ -388,13 +391,14 @@
                     xhr.withCredentials = true;
                 }
             });
-            activeHls = hls;
+            window.activeHls = hls;
 
             hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
                 data.levels.forEach((lvl, idx) => {
                     const opt = document.createElement('option');
                     opt.value = String(idx);
-                    opt.textContent = `${lvl.height}p (${lvl.width}x${lvl.height})`;
+                    const shortSide = Math.min(lvl.width || 0, lvl.height || 0);
+                    opt.textContent = `${shortSide}p (${lvl.width}x${lvl.height})`;
                     selectEl.appendChild(opt);
                 });
                 badgeEl.textContent = `Level: Auto (${data.levels.length} rungs)`;
@@ -404,7 +408,9 @@
 
             hls.on(Hls.Events.LEVEL_SWITCHED, (_, data) => {
                 const lvl = hls.levels[data.level];
-                const label = lvl ? `${lvl.height}p (${lvl.width}x${lvl.height})` : `#${data.level}`;
+                const label = lvl
+                    ? `${Math.min(lvl.width || 0, lvl.height || 0)}p (${lvl.width}x${lvl.height})`
+                    : `#${data.level}`;
                 const mode = hls.autoLevelEnabled ? 'Auto' : 'Manual';
                 badgeEl.textContent = `Level (${mode}): ${label}`;
             });
@@ -471,11 +477,19 @@
     });
 
     async function pollVideoJobUntilTerminal(jobId, outEl, retryFormDataOnSuccess) {
+        const resumeWrap = document.getElementById('videoPollResumeWrap');
+        const resumeBtn = document.getElementById('videoResumePollBtn');
+        resumeWrap?.classList.add('d-none');
+
         for (let i = 0; i < 180; i++) {
             await new Promise(r => setTimeout(r, 2000));
             const resp = await fetch(`/resourcelab/videos/jobs/${jobId}`, { cache: 'no-store' });
             if (!resp.ok) {
-                outEl.textContent = `Job status poll failed: HTTP ${resp.status}`;
+                outEl.textContent = `UI status polling failed (HTTP ${resp.status}) — job ${jobId} may still be running.`;
+                if (resumeWrap && resumeBtn) {
+                    resumeWrap.classList.remove('d-none');
+                    resumeBtn.onclick = () => pollVideoJobUntilTerminal(jobId, outEl, retryFormDataOnSuccess);
+                }
                 return;
             }
             const job = await resp.json();
@@ -497,7 +511,11 @@
             outEl.textContent = `Job Failed (${job.status}): ${job.errorSummary || 'Video processing failed.'}`;
             return;
         }
-        outEl.textContent = `Polling timed out for JobId ${jobId}.`;
+        outEl.textContent = `UI status polling timed out for JobId ${jobId} — the background job may still be running (not a processing failure).`;
+        if (resumeWrap && resumeBtn) {
+            resumeWrap.classList.remove('d-none');
+            resumeBtn.onclick = () => pollVideoJobUntilTerminal(jobId, outEl, retryFormDataOnSuccess);
+        }
     }
 </script>
 }

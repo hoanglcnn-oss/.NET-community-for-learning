@@ -50,7 +50,7 @@ public sealed class VideoDeliveryService(
             return [];
         }
 
-        var rows = await db.Attachments
+        var attachments = await db.Attachments
             .AsNoTracking()
             .Where(a => a.Status == ResourceAttachmentStatus.Active &&
                         a.Resource.Status == ResourceStatus.Ready &&
@@ -68,26 +68,56 @@ public sealed class VideoDeliveryService(
                 a.Resource.ProfileId,
                 a.Resource.ProfileVersion,
                 a.Resource.SourceSizeBytes,
-                a.CreatedAtUtc,
-                Objects = a.Resource.Objects
-                    .Where(o => o.Status == ResourceObjectStatus.Verified)
-                    .Select(o => new { o.Role, o.SizeBytes, o.Width, o.Height })
-                    .ToList()
+                a.CreatedAtUtc
             })
             .ToListAsync(ct);
 
-        var result = new List<VideoMetaDto>(rows.Count);
-        foreach (var row in rows)
+        if (attachments.Count == 0)
         {
-            var hasMaster = row.Objects.Any(o => string.Equals(o.Role, "hls-master", StringComparison.Ordinal));
-            var hasPoster = row.Objects.Any(o => string.Equals(o.Role, "poster", StringComparison.Ordinal));
+            return [];
+        }
+
+        var resourceIds = attachments.Select(a => a.ResourceId).Distinct().ToList();
+
+        // REV-4D-01: Aggregate segment counts and sizes in SQL instead of materializing all segment rows.
+        var roleStats = await db.ResourceObjects
+            .AsNoTracking()
+            .Where(o => resourceIds.Contains(o.ResourceId) && o.Status == ResourceObjectStatus.Verified)
+            .GroupBy(o => new { o.ResourceId, o.Role })
+            .Select(g => new
+            {
+                g.Key.ResourceId,
+                g.Key.Role,
+                Count = g.Count(),
+                TotalBytes = g.Sum(o => o.SizeBytes),
+                Width = g.Max(o => o.Width),
+                Height = g.Max(o => o.Height)
+            })
+            .ToListAsync(ct);
+
+        var statsByResource = roleStats
+            .GroupBy(s => s.ResourceId)
+            .ToDictionary(
+                g => g.Key,
+                g => g.Select(x => (x.Role, x.Count, x.TotalBytes, x.Width, x.Height)).ToList());
+
+        var result = new List<VideoMetaDto>(attachments.Count);
+        foreach (var row in attachments)
+        {
+            if (!statsByResource.TryGetValue(row.ResourceId, out var roles))
+            {
+                continue;
+            }
+
+            var hasMaster = roles.Any(r => string.Equals(r.Role, "hls-master", StringComparison.Ordinal) && r.Count > 0);
+            var hasPoster = roles.Any(r => string.Equals(r.Role, "poster", StringComparison.Ordinal) && r.Count > 0);
             if (!hasMaster || !hasPoster)
             {
                 continue;
             }
 
-            var renditions = BuildRenditionSummary(row.Objects.Select(o => (o.Role, o.SizeBytes, o.Width, o.Height)));
-            var totalStored = row.Objects.Sum(o => o.SizeBytes);
+            var renditions = BuildRenditionSummary(roles);
+            var totalStored = roles.Sum(r => r.TotalBytes);
 
             result.Add(new VideoMetaDto(
                 AttachmentId: row.Id,
@@ -128,11 +158,7 @@ public sealed class VideoDeliveryService(
                 a.Resource.ProfileId,
                 a.Resource.ProfileVersion,
                 a.Resource.SourceSizeBytes,
-                a.CreatedAtUtc,
-                Objects = a.Resource.Objects
-                    .Where(o => o.Status == ResourceObjectStatus.Verified)
-                    .Select(o => new { o.Role, o.SizeBytes, o.Width, o.Height })
-                    .ToList()
+                a.CreatedAtUtc
             })
             .FirstOrDefaultAsync(ct);
 
@@ -146,8 +172,23 @@ public sealed class VideoDeliveryService(
             return new DeliveryResult<VideoMetaDto>(DeliveryStatus.Forbidden);
         }
 
-        var renditions = BuildRenditionSummary(row.Objects.Select(o => (o.Role, o.SizeBytes, o.Width, o.Height)));
-        var totalStored = row.Objects.Sum(o => o.SizeBytes);
+        var roles = await db.ResourceObjects
+            .AsNoTracking()
+            .Where(o => o.ResourceId == row.ResourceId && o.Status == ResourceObjectStatus.Verified)
+            .GroupBy(o => o.Role)
+            .Select(g => new
+            {
+                Role = g.Key,
+                Count = g.Count(),
+                TotalBytes = g.Sum(o => o.SizeBytes),
+                Width = g.Max(o => o.Width),
+                Height = g.Max(o => o.Height)
+            })
+            .ToListAsync(ct);
+
+        var roleTuples = roles.Select(x => (x.Role, x.Count, x.TotalBytes, x.Width, x.Height)).ToList();
+        var renditions = BuildRenditionSummary(roleTuples);
+        var totalStored = roleTuples.Sum(r => r.TotalBytes);
 
         var dto = new VideoMetaDto(
             AttachmentId: row.Id,
@@ -338,11 +379,11 @@ public sealed class VideoDeliveryService(
     }
 
     private static List<VideoRenditionMetaDto> BuildRenditionSummary(
-        IEnumerable<(string Role, long SizeBytes, int? Width, int? Height)> objects)
+        IEnumerable<(string Role, int Count, long TotalBytes, int? Width, int? Height)> roleAggregates)
     {
         var byRung = new Dictionary<string, (int? Width, int? Height, int SegCount, long TotalBytes)>(StringComparer.Ordinal);
 
-        foreach (var (role, sizeBytes, width, height) in objects)
+        foreach (var (role, count, totalBytes, width, height) in roleAggregates)
         {
             string? rungName = null;
             var isSeg = false;
@@ -366,13 +407,13 @@ public sealed class VideoDeliveryService(
             byRung[rungName] = (
                 Width: acc.Width ?? width,
                 Height: acc.Height ?? height,
-                SegCount: acc.SegCount + (isSeg ? 1 : 0),
-                TotalBytes: acc.TotalBytes + sizeBytes);
+                SegCount: acc.SegCount + (isSeg ? count : 0),
+                TotalBytes: acc.TotalBytes + totalBytes);
         }
 
         return byRung
             .Select(kv => new VideoRenditionMetaDto(kv.Key, kv.Value.Width, kv.Value.Height, kv.Value.SegCount, kv.Value.TotalBytes))
-            .OrderByDescending(r => r.Height ?? 0)
+            .OrderByDescending(r => Math.Min(r.Width ?? 0, r.Height ?? 0))
             .ToList();
     }
 }

@@ -254,6 +254,8 @@ public sealed partial class LifecycleEndpointsAndUiTests
 
             var (html, token) = await FetchPageAndAntiForgeryTokenAsync(client);
             Assert.Contains("id=\"lifecycle-tab\"", html);
+            Assert.Contains("id=\"lifecycleAttachmentsBody\"", html);
+            Assert.Contains("refreshLifecycleOverview", html);
             Assert.Contains("System-Wide Batch Scope:", html);
             Assert.Contains("DRY-RUN ONLY — READ-ONLY (NO S3 DELETE)", html);
 
@@ -265,7 +267,11 @@ public sealed partial class LifecycleEndpointsAndUiTests
             Assert.Equal(HttpStatusCode.OK,
                 (await PostFormAsync(client, $"/resourcelab/lifecycle/attachments/{attId}/soft-delete", token)).StatusCode);
 
-            // Hold & Verify Availability
+            // Hold & Verify Availability (REV-5D-02: missing/invalid isOnHold must return 400 BadRequest)
+            Assert.Equal(HttpStatusCode.BadRequest,
+                (await PostFormAsync(client, $"/resourcelab/lifecycle/resources/{resId}/hold", token)).StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest,
+                (await PostFormAsync(client, $"/resourcelab/lifecycle/resources/{resId}/hold", token, ("isOnHold", "notabool"))).StatusCode);
             Assert.Equal(HttpStatusCode.OK,
                 (await PostFormAsync(client, $"/resourcelab/lifecycle/resources/{resId}/hold", token, ("isOnHold", "true"), ("reason", "5D UI"))).StatusCode);
 

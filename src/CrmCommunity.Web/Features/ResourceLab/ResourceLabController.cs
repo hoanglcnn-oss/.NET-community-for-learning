@@ -627,7 +627,7 @@ public sealed class ResourceLabController(
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> SetResourceHold(
         Guid resourceId,
-        [FromForm] bool isOnHold,
+        [FromForm] bool? isOnHold,
         [FromForm] DateTimeOffset? holdUntilUtc = null,
         [FromForm] string? reason = null,
         CancellationToken ct = default)
@@ -638,7 +638,12 @@ public sealed class ResourceLabController(
             return StatusCode(StatusCodes.Status403Forbidden);
         }
 
-        var result = await lifecycleService.SetResourceHoldAsync(resourceId, isOnHold, holdUntilUtc, reason, ct);
+        if (!ModelState.IsValid || !isOnHold.HasValue)
+        {
+            return BadRequest(new { error = "Valid boolean 'isOnHold' is required." });
+        }
+
+        var result = await lifecycleService.SetResourceHoldAsync(resourceId, isOnHold.Value, holdUntilUtc, reason, ct);
         if (!result.Found)
         {
             return NotFound();

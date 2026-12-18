@@ -340,7 +340,7 @@
                                     <th>Actions</th>
                                 </tr>
                             </thead>
-                            <tbody>
+                            <tbody id="lifecycleAttachmentsBody">
                                 @foreach (var item in lifecycleOverview.Attachments)
                                 {
                                     <tr>
@@ -462,7 +462,7 @@
                                         <th>Actions</th>
                                     </tr>
                                 </thead>
-                                <tbody>
+                                <tbody id="lifecycleResourcesBody">
                                     @foreach (var res in lifecycleOverview.Resources)
                                     {
                                         <tr>
@@ -725,7 +725,163 @@
         return document.querySelector('#lifecycleAntiForgeryForm input[name="__RequestVerificationToken"]')?.value || '';
     }
 
-    async function lifecyclePost(url, fields = {}) {
+    async function refreshLifecycleOverview() {
+        const resp = await fetch('/resourcelab/lifecycle/overview', { cache: 'no-store' });
+        if (!resp.ok) {
+            return;
+        }
+
+        const data = await resp.json();
+        const attBody = document.getElementById('lifecycleAttachmentsBody');
+        if (attBody) {
+            attBody.replaceChildren();
+            for (const item of (data.attachments || [])) {
+                const tr = document.createElement('tr');
+
+                const tdFile = document.createElement('td');
+                const divName = document.createElement('div');
+                divName.className = 'fw-semibold';
+                divName.textContent = item.fileName || '';
+                const divAttId = document.createElement('div');
+                divAttId.className = 'text-muted small font-monospace';
+                divAttId.textContent = item.attachmentId || '';
+                tdFile.append(divName, divAttId);
+
+                const tdUnit = document.createElement('td');
+                tdUnit.className = 'small';
+                const divUnit = document.createElement('div');
+                divUnit.textContent = item.contextUnit || '';
+                const divCtx = document.createElement('div');
+                divCtx.className = 'text-muted';
+                divCtx.textContent = item.contextId || '';
+                tdUnit.append(divUnit, divCtx);
+
+                const tdAttStatus = document.createElement('td');
+                const badge = document.createElement('span');
+                badge.className = 'badge bg-secondary';
+                badge.textContent = String(item.attachmentStatus ?? '');
+                tdAttStatus.append(badge);
+
+                const tdRes = document.createElement('td');
+                tdRes.className = 'small';
+                const divResStatus = document.createElement('div');
+                divResStatus.textContent = `${item.resourceType ?? ''} — ${item.resourceStatus ?? ''}`;
+                const divResId = document.createElement('div');
+                divResId.className = 'text-muted font-monospace';
+                divResId.textContent = item.resourceId || '';
+                tdRes.append(divResStatus, divResId);
+
+                const tdRetain = document.createElement('td');
+                tdRetain.className = 'small';
+                tdRetain.textContent = item.retainUntilUtc ? new Date(item.retainUntilUtc).toISOString() : '-';
+
+                const tdActions = document.createElement('td');
+                const wrap = document.createElement('div');
+                wrap.className = 'd-flex gap-1 flex-wrap';
+
+                const btnSoft = document.createElement('button');
+                btnSoft.type = 'button';
+                btnSoft.className = 'btn btn-sm btn-outline-warning';
+                btnSoft.textContent = 'Soft Delete';
+                btnSoft.onclick = () => lifecyclePost(`/resourcelab/lifecycle/attachments/${item.attachmentId}/soft-delete`);
+
+                const btnRestore = document.createElement('button');
+                btnRestore.type = 'button';
+                btnRestore.className = 'btn btn-sm btn-outline-success';
+                btnRestore.textContent = 'Restore';
+                btnRestore.onclick = () => lifecyclePost(`/resourcelab/lifecycle/attachments/${item.attachmentId}/restore`);
+
+                wrap.append(btnSoft, btnRestore);
+
+                if (data.isLifecycleAdmin) {
+                    const btnRelease = document.createElement('button');
+                    btnRelease.type = 'button';
+                    btnRelease.className = 'btn btn-sm btn-outline-danger';
+                    btnRelease.textContent = 'Release Early';
+                    btnRelease.onclick = () => lifecycleReleaseEarly(item.attachmentId);
+                    wrap.append(btnRelease);
+                }
+
+                tdActions.append(wrap);
+                tr.append(tdFile, tdUnit, tdAttStatus, tdRes, tdRetain, tdActions);
+                attBody.append(tr);
+            }
+        }
+
+        const resBody = document.getElementById('lifecycleResourcesBody');
+        if (resBody && data.isLifecycleAdmin) {
+            resBody.replaceChildren();
+            for (const res of (data.resources || [])) {
+                const tr = document.createElement('tr');
+
+                const tdRes = document.createElement('td');
+                tdRes.className = 'small';
+                const divType = document.createElement('div');
+                const strong = document.createElement('strong');
+                strong.textContent = String(res.resourceType ?? '');
+                divType.append(strong);
+                const divId = document.createElement('div');
+                divId.className = 'text-muted font-monospace';
+                divId.textContent = res.resourceId || '';
+                tdRes.append(divType, divId);
+
+                const tdScope = document.createElement('td');
+                tdScope.className = 'small';
+                tdScope.textContent = `${res.ownerModule || ''}/${res.ownerScope || ''}`;
+
+                const tdStatus = document.createElement('td');
+                tdStatus.className = 'small';
+                const badge = document.createElement('span');
+                badge.className = 'badge bg-dark';
+                badge.textContent = String(res.status ?? '');
+                tdStatus.append(badge);
+                if (res.lastDeleteError) {
+                    const errDiv = document.createElement('div');
+                    errDiv.className = 'text-danger small';
+                    errDiv.textContent = res.lastDeleteError;
+                    tdStatus.append(errDiv);
+                }
+
+                const tdRefs = document.createElement('td');
+                tdRefs.className = 'small';
+                tdRefs.textContent = `${res.activeAttachmentCount ?? 0} / ${res.retainedSoftDeletedCount ?? 0}`;
+
+                const tdObjs = document.createElement('td');
+                tdObjs.className = 'small';
+                tdObjs.textContent = `${res.totalObjectCount ?? 0} / ${res.deletePendingObjectCount ?? 0} / ${res.deletedObjectCount ?? 0}`;
+
+                const tdHold = document.createElement('td');
+                tdHold.className = 'small';
+                tdHold.textContent = res.isOnHold ? 'ON HOLD' : '-';
+
+                const tdActions = document.createElement('td');
+                const wrap = document.createElement('div');
+                wrap.className = 'd-flex gap-1 flex-wrap';
+
+                const btnHold = document.createElement('button');
+                btnHold.type = 'button';
+                btnHold.className = 'btn btn-sm btn-outline-secondary';
+                btnHold.textContent = res.isOnHold ? 'Unhold' : 'Hold';
+                btnHold.onclick = () => lifecyclePost(`/resourcelab/lifecycle/resources/${res.resourceId}/hold`, {
+                    isOnHold: res.isOnHold ? 'false' : 'true',
+                    reason: 'PoC UI toggle'
+                });
+
+                const btnVerify = document.createElement('button');
+                btnVerify.type = 'button';
+                btnVerify.className = 'btn btn-sm btn-outline-primary';
+                btnVerify.textContent = 'Verify HEAD';
+                btnVerify.onclick = () => lifecyclePost(`/resourcelab/lifecycle/resources/${res.resourceId}/verify-availability`);
+
+                wrap.append(btnHold, btnVerify);
+                tdActions.append(wrap);
+                tr.append(tdRes, tdScope, tdStatus, tdRefs, tdObjs, tdHold, tdActions);
+                resBody.append(tr);
+            }
+        }
+    }
+
+    async function lifecyclePost(url, fields = {}, refreshAfter = true) {
         const out = document.getElementById('lifecycleOutput');
         if (out) {
             out.classList.remove('d-none');
@@ -751,6 +907,9 @@
         const text = await resp.text();
         if (out) {
             out.textContent = `HTTP ${resp.status}\n` + text;
+        }
+        if (resp.ok && refreshAfter) {
+            await refreshLifecycleOverview();
         }
         return resp;
     }
@@ -778,7 +937,7 @@
 
     async function lifecycleOrphanDryRun() {
         const subPrefix = document.getElementById('orphanSubPrefix')?.value || '';
-        await lifecyclePost('/resourcelab/lifecycle/orphan/dry-run', { subPrefix });
+        await lifecyclePost('/resourcelab/lifecycle/orphan/dry-run', { subPrefix }, false);
     }
 </script>
 }

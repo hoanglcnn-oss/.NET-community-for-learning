@@ -10,13 +10,76 @@ Mạng xã hội nội bộ chạy độc lập xây dựng bằng `.NET 10` (AS
    ```
 2. Tạo file cấu hình development local từ file mẫu (không bao giờ commit thông tin mật lên git):
    ```powershell
-   Copy-Item src/CrmCommunity.Web/appsettings.Development.json.example src/CrmCommunity.Web/appsettings.Development.json
+   Copy-Item src/CrmCommunity.Web/appsettings.Local.json.example src/CrmCommunity.Web/appsettings.Local.json
    ```
-3. Chạy ứng dụng web (tự động chạy migration và seed tài khoản/nhóm demo khi ở chế độ `Development`):
+3. Chạy ứng dụng web (tự động chạy migration và seed tài khoản/nhóm demo khi `Database:AutoMigrateAndSeed = true`):
    ```powershell
    dotnet run --project src/CrmCommunity.Web
    ```
 4. Truy cập trình duyệt tại `http://localhost:5200` và kiểm tra endpoint health tại `GET /health`.
+
+### Hướng Dẫn Setup Demo ResourceLab (Local)
+
+1. **SQL Server 2022 (Docker)**
+   - Chạy `docker compose up -d` tại thư mục `crm-community/`.
+   - Container lắng nghe ở `localhost,14333`, database demo mặc định là `ResourceLabDb` (cấu hình trong `appsettings.Local.json` với `Database:AutoMigrateAndSeed = true` để tự migrate và seed dữ liệu mẫu khi chạy local).
+   - Xác nhận container khỏe mạnh bằng `docker ps`.
+
+2. **ClamAV (Docker)**
+   - Khởi động daemon ClamAV local ở port `3310`:
+     ```powershell
+     docker run -d --name resourcelab-clamav -p 3310:3310 clamav/clamav:stable
+     ```
+   - Chờ container chuyển sang trạng thái `healthy` (`docker ps`).
+   - Mặc định `MalwareScanner:FailClosed = true`, nên các thao tác upload ảnh/PDF/video sẽ bị từ chối nếu ClamAV chưa sẵn sàng.
+
+3. **VNPT S3 & User Secrets / `appsettings.Local.json`**
+   - Copy `src/CrmCommunity.Web/appsettings.Local.json.example` sang `src/CrmCommunity.Web/appsettings.Local.json` (đã được `.gitignore`).
+   - Khuyến nghị lưu credentials S3 bằng .NET User Secrets (`UserSecretsId = resourcelab-web-poc` đã khai báo sẵn trong `CrmCommunity.Web.csproj`):
+     ```powershell
+     dotnet user-secrets --project src/CrmCommunity.Web set "ObjectStorage:AccessKey" "<YOUR_ACCESS_KEY>"
+     dotnet user-secrets --project src/CrmCommunity.Web set "ObjectStorage:SecretKey" "<YOUR_SECRET_KEY>"
+     ```
+     (Hoặc điền vào `appsettings.Local.json` cục bộ — tuyệt đối không commit credentials thật lên git.)
+   - Các flag an toàn mặc định:
+     - `ObjectStorage:BasePrefix = "poc_lab/"` (prefix cô lập cho PoC).
+     - `ObjectStorage:WriteEnabled = true` trong `appsettings.Local.json` để bật upload khi demo.
+     - `ObjectStorage:DeleteEnabled = false` và `Lifecycle:PhysicalDeleteEnabled = false` (xóa vật lý mặc định luôn tắt).
+
+4. **CLI Tools (`qpdf`, Ghostscript, FFmpeg / FFprobe)**
+   - Cài đặt và đảm bảo các lệnh có trong `PATH` (hoặc cấu hình đường dẫn tường minh qua `DocumentProcessing:QpdfExecutablePath`, `DocumentProcessing:GhostscriptExecutablePath`, `VideoProcessing:FfmpegExecutablePath`, `VideoProcessing:FfprobeExecutablePath`):
+     - `qpdf` (dùng cho PDF Lossless/structural validation)
+     - Ghostscript: `gswin64c` trên Windows hoặc `gs` trên Linux (dùng cho profile Balanced)
+     - `ffmpeg` và `ffprobe` (dùng cho kiểm tra và transcode HLS video)
+   - Kiểm tra nhanh:
+     ```powershell
+     qpdf --version
+     gswin64c --version
+     ffmpeg -version
+     ffprobe -version
+     ```
+
+5. **Video Worker (Opt-in)**
+   - Mặc định `VideoProcessing:WorkerEnabled = false`.
+   - Để chạy background worker xử lý hàng đợi video HLS khi demo `/ResourceLab`, bật trong `appsettings.Local.json`:
+     ```json
+     "VideoProcessing": {
+       "WorkerEnabled": true
+     }
+     ```
+     hoặc đặt biến môi trường trước khi chạy:
+     ```powershell
+     $env:VideoProcessing__WorkerEnabled="true"
+     ```
+
+6. **Khởi Động & Kiểm Tra**
+   - Chạy ứng dụng:
+     ```powershell
+     dotnet run --project src/CrmCommunity.Web
+     ```
+   - Kiểm tra health: `http://localhost:5200/health`
+   - Mở giao diện demo: `http://localhost:5200/ResourceLab`
+   - Đăng nhập bằng cụm nút **DEV** hoặc các tài khoản demo được seed ở môi trường `Development`.
 
 ### Tài Khoản Demo Đã Seed Sẵn (Chỉ Dùng Ở `Development`)
 

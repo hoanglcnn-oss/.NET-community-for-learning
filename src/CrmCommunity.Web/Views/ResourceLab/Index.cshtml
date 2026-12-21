@@ -9,6 +9,10 @@
     var videos = ViewData["Videos"] as IReadOnlyList<VideoMetaDto> ?? [];
     var isLifecycleAdmin = ViewData["IsLifecycleAdmin"] as bool? ?? false;
     var lifecycleOverview = ViewData["LifecycleOverview"] as LifecycleOverviewDto;
+    var defaultGcBatchLimit = ViewData["DefaultGcBatchLimit"] as int? ?? 20;
+    var hasLifecycleAttachments = lifecycleOverview is not null && lifecycleOverview.Attachments.Count > 0;
+    var hasLifecycleResources = lifecycleOverview is not null && lifecycleOverview.Resources.Count > 0;
+    var nowUtc = DateTimeOffset.UtcNow;
 }
 
 <div class="d-flex justify-content-between align-items-center mb-3">
@@ -74,12 +78,14 @@
                     </div>
                 </form>
 
+                <div id="uploadStatusAlert" class="alert d-none mt-3 mb-0 py-2 small" role="alert"></div>
                 <pre id="uploadResult" class="mt-3 p-3 bg-light border rounded small mb-0 d-none"></pre>
             </div>
         </div>
     </div>
 
     <div class="tab-pane fade" id="delivery-pane" role="tabpanel">
+        <div id="deliveryListContainer">
         @if (Model.Count == 0)
         {
             <div class="alert alert-secondary">Chưa có ảnh Ready nào trong phạm vi quyền của tài khoản hiện tại.</div>
@@ -139,7 +145,7 @@
                                     <a class="btn btn-sm btn-outline-primary" href="@fullUrl" target="_blank" rel="noopener">Full View</a>
                                     <button type="button"
                                             class="btn btn-sm btn-outline-secondary"
-                                            onclick="testPresigned('@item.AttachmentId')">
+                                            onclick="testPresigned('@item.AttachmentId', this)">
                                         Test Presigned
                                     </button>
                                 </div>
@@ -150,6 +156,7 @@
                 }
             </div>
         }
+        </div>
     </div>
 
     <div class="tab-pane fade" id="documents-pane" role="tabpanel">
@@ -184,10 +191,12 @@
                         <button class="btn btn-primary w-100" type="submit">Upload PDF</button>
                     </div>
                 </form>
+                <div id="docUploadStatusAlert" class="alert d-none mt-3 mb-0 py-2 small" role="alert"></div>
                 <pre id="docUploadResult" class="mt-3 p-3 bg-light border rounded small mb-0 d-none"></pre>
             </div>
         </div>
 
+        <div id="documentsListContainer">
         @if (documents.Count == 0)
         {
             <div class="alert alert-secondary">Chưa có tài liệu PDF Ready nào trong phạm vi quyền của tài khoản hiện tại.</div>
@@ -214,7 +223,7 @@
                                     <a class="btn btn-sm btn-outline-dark" href="@metaUrl" target="_blank" rel="noopener">Meta</a>
                                     <button type="button"
                                             class="btn btn-sm btn-outline-secondary"
-                                            onclick="testDocPresigned('@doc.AttachmentId')">
+                                            onclick="testDocPresigned('@doc.AttachmentId', this)">
                                         Test Presigned (PoC)
                                     </button>
                                 </div>
@@ -225,6 +234,7 @@
                 }
             </div>
         }
+        </div>
     </div>
 
     <div class="tab-pane fade" id="videos-pane" role="tabpanel">
@@ -251,6 +261,7 @@
                         <button class="btn btn-primary w-100" type="submit">Upload Video</button>
                     </div>
                 </form>
+                <div id="videoUploadStatusAlert" class="alert d-none mt-3 mb-0 py-2 small" role="alert"></div>
                 <pre id="videoUploadResult" class="mt-3 p-3 bg-light border rounded small mb-0 d-none"></pre>
                 <div id="videoPollResumeWrap" class="mt-2 d-none">
                     <button type="button" id="videoResumePollBtn" class="btn btn-sm btn-outline-warning">Resume Polling</button>
@@ -274,6 +285,7 @@
             </div>
         </div>
 
+        <div id="videosListContainer">
         @if (videos.Count == 0)
         {
             <div class="alert alert-secondary">Chưa có video Ready nào trong phạm vi quyền của tài khoản hiện tại.</div>
@@ -309,6 +321,7 @@
                 }
             </div>
         }
+        </div>
     </div>
 
     <div class="tab-pane fade" id="lifecycle-pane" role="tabpanel">
@@ -322,25 +335,22 @@
                     <h6 class="card-title mb-0">Attachments &amp; References (Allowed Units Only)</h6>
                     <span class="text-muted small">Soft delete keeps 7-day retention; Released cannot be restored directly.</span>
                 </div>
-                @if (lifecycleOverview is null || lifecycleOverview.Attachments.Count == 0)
-                {
-                    <div class="alert alert-secondary mb-0">Chưa có attachment nào trong phạm vi quyền của tài khoản hiện tại.</div>
-                }
-                else
-                {
-                    <div class="table-responsive">
-                        <table class="table table-sm align-middle mb-0">
-                            <thead>
-                                <tr>
-                                    <th>File</th>
-                                    <th>Unit / Context</th>
-                                    <th>Attachment</th>
-                                    <th>Resource</th>
-                                    <th>Retain Until (UTC)</th>
-                                    <th>Actions</th>
-                                </tr>
-                            </thead>
-                            <tbody id="lifecycleAttachmentsBody">
+                <div id="lifecycleAttachmentsEmpty" class="alert alert-secondary mb-0 @(hasLifecycleAttachments ? "d-none" : "")">Chưa có attachment nào trong phạm vi quyền của tài khoản hiện tại.</div>
+                <div id="lifecycleAttachmentsTableWrap" class="table-responsive @(hasLifecycleAttachments ? "" : "d-none")">
+                    <table class="table table-sm align-middle mb-0">
+                        <thead>
+                            <tr>
+                                <th>File</th>
+                                <th>Unit / Context</th>
+                                <th>Attachment</th>
+                                <th>Resource</th>
+                                <th>Retain Until (UTC)</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="lifecycleAttachmentsBody">
+                            @if (lifecycleOverview is not null)
+                            {
                                 @foreach (var item in lifecycleOverview.Attachments)
                                 {
                                     <tr>
@@ -361,17 +371,17 @@
                                         <td>
                                             <div class="d-flex gap-1 flex-wrap">
                                                 <button type="button" class="btn btn-sm btn-outline-warning"
-                                                        onclick="lifecyclePost('/resourcelab/lifecycle/attachments/@item.AttachmentId/soft-delete')">
+                                                        onclick="lifecyclePost('/resourcelab/lifecycle/attachments/@item.AttachmentId/soft-delete', {}, true, this, 'Soft deleting...')">
                                                     Soft Delete
                                                 </button>
                                                 <button type="button" class="btn btn-sm btn-outline-success"
-                                                        onclick="lifecyclePost('/resourcelab/lifecycle/attachments/@item.AttachmentId/restore')">
+                                                        onclick="lifecyclePost('/resourcelab/lifecycle/attachments/@item.AttachmentId/restore', {}, true, this, 'Restoring...')">
                                                     Restore
                                                 </button>
                                                 @if (isLifecycleAdmin)
                                                 {
                                                     <button type="button" class="btn btn-sm btn-outline-danger"
-                                                            onclick="lifecycleReleaseEarly('@item.AttachmentId')">
+                                                            onclick="lifecycleReleaseEarly('@item.AttachmentId', this)">
                                                         Release Early
                                                     </button>
                                                 }
@@ -379,10 +389,10 @@
                                         </td>
                                     </tr>
                                 }
-                            </tbody>
-                        </table>
-                    </div>
-                }
+                            }
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </div>
 
@@ -402,17 +412,26 @@
                                 <code>Lifecycle:PhysicalDeleteEnabled=@(lifecycleOverview?.PhysicalDeleteEnabled == true ? "true" : "false")</code>,
                                 <code>ObjectStorage:DeleteEnabled=@(lifecycleOverview?.StorageDeleteEnabled == true ? "true" : "false")</code>
                             </div>
-                            <div class="d-flex gap-2 flex-wrap">
-                                <button type="button" class="btn btn-sm btn-outline-primary"
-                                        onclick="lifecyclePost('/resourcelab/lifecycle/gc/dry-run')">
+                            <div class="small text-muted mb-2">
+                                Default Batch Limit: <code>@defaultGcBatchLimit</code> (supported range: <code>1–500</code>)
+                            </div>
+                            <div class="input-group input-group-sm mb-2">
+                                <span class="input-group-text">maxCount</span>
+                                <input type="number" class="form-control" id="gcDryRunMaxCount" min="1" max="500"
+                                       value="@defaultGcBatchLimit" placeholder="@defaultGcBatchLimit"
+                                       aria-label="GC Dry-Run maxCount (1-500)" />
+                                <button type="button" class="btn btn-outline-primary"
+                                        onclick="lifecycleGcDryRun(this)">
                                     GC Dry-Run (Read-Only)
                                 </button>
+                            </div>
+                            <div class="d-flex gap-2 flex-wrap">
                                 <button type="button" class="btn btn-sm btn-danger"
-                                        onclick="lifecycleExecuteGc()">
+                                        onclick="lifecycleExecuteGc(this)">
                                     Execute GC (System-Wide Batch)
                                 </button>
                                 <button type="button" class="btn btn-sm btn-outline-danger"
-                                        onclick="lifecycleRetryDeleting()">
+                                        onclick="lifecycleRetryDeleting(this)">
                                     Retry Deleting
                                 </button>
                             </div>
@@ -431,7 +450,7 @@
                             </p>
                             <div class="input-group input-group-sm">
                                 <input type="text" class="form-control" id="orphanSubPrefix" placeholder="Optional subPrefix (e.g. mxh/LAB00002/)" />
-                                <button type="button" class="btn btn-outline-info" onclick="lifecycleOrphanDryRun()">
+                                <button type="button" class="btn btn-outline-info" onclick="lifecycleOrphanDryRun(this)">
                                     Run Orphan Dry-Run
                                 </button>
                             </div>
@@ -443,28 +462,26 @@
             <div class="card mb-3">
                 <div class="card-body">
                     <h6 class="card-title">Resources &amp; Inventory (Owner-Only)</h6>
-                    @if (lifecycleOverview is null || lifecycleOverview.Resources.Count == 0)
-                    {
-                        <div class="alert alert-secondary mb-0">Chưa có Resource nào trong registry.</div>
-                    }
-                    else
-                    {
-                        <div class="table-responsive">
-                            <table class="table table-sm align-middle mb-0">
-                                <thead>
-                                    <tr>
-                                        <th>Resource</th>
-                                        <th>Scope</th>
-                                        <th>Status</th>
-                                        <th>Refs (Active / Retained)</th>
-                                        <th>Objects (Total / DelPend / Del)</th>
-                                        <th>Hold</th>
-                                        <th>Actions</th>
-                                    </tr>
-                                </thead>
-                                <tbody id="lifecycleResourcesBody">
+                    <div id="lifecycleResourcesEmpty" class="alert alert-secondary mb-0 @(hasLifecycleResources ? "d-none" : "")">Chưa có Resource nào trong registry.</div>
+                    <div id="lifecycleResourcesTableWrap" class="table-responsive @(hasLifecycleResources ? "" : "d-none")">
+                        <table class="table table-sm align-middle mb-0">
+                            <thead>
+                                <tr>
+                                    <th>Resource</th>
+                                    <th>Scope</th>
+                                    <th>Status</th>
+                                    <th>Refs (Active / Retained)</th>
+                                    <th>Objects (Total / DelPend / Del)</th>
+                                    <th>Hold</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="lifecycleResourcesBody">
+                                @if (lifecycleOverview is not null)
+                                {
                                     @foreach (var res in lifecycleOverview.Resources)
                                     {
+                                        var isHoldExpired = res.IsOnHold && res.HoldUntilUtc.HasValue && res.HoldUntilUtc.Value <= nowUtc;
                                         <tr>
                                             <td class="small">
                                                 <div><strong>@res.ResourceType</strong></div>
@@ -480,91 +497,540 @@
                                             </td>
                                             <td class="small">@res.ActiveAttachmentCount / @res.RetainedSoftDeletedCount</td>
                                             <td class="small">@res.TotalObjectCount / @res.DeletePendingObjectCount / @res.DeletedObjectCount</td>
-                                            <td class="small">@(res.IsOnHold ? "ON HOLD" : "-")</td>
+                                            <td class="small">
+                                                @if (!res.IsOnHold)
+                                                {
+                                                    <span>-</span>
+                                                }
+                                                else if (isHoldExpired)
+                                                {
+                                                    <span class="badge bg-secondary">HOLD EXPIRED</span>
+                                                    <div class="text-muted small">@res.HoldUntilUtc!.Value.ToString("u")</div>
+                                                }
+                                                else
+                                                {
+                                                    <span class="badge bg-warning text-dark">ON HOLD</span>
+                                                    @if (res.HoldUntilUtc.HasValue)
+                                                    {
+                                                        <div class="text-muted small">until @res.HoldUntilUtc.Value.ToString("u")</div>
+                                                    }
+                                                }
+                                            </td>
                                             <td>
                                                 <div class="d-flex gap-1 flex-wrap">
                                                     <button type="button" class="btn btn-sm btn-outline-secondary"
-                                                            onclick="lifecyclePost('/resourcelab/lifecycle/resources/@res.ResourceId/hold', { isOnHold: '@(!res.IsOnHold ? "true" : "false")', reason: 'PoC UI toggle' })">
+                                                            onclick="lifecyclePost('/resourcelab/lifecycle/resources/@res.ResourceId/hold', { isOnHold: '@(!res.IsOnHold ? "true" : "false")', reason: 'PoC UI toggle' }, true, this, '@(!res.IsOnHold ? "Holding..." : "Unholding...")')">
                                                         @(res.IsOnHold ? "Unhold" : "Hold")
                                                     </button>
                                                     <button type="button" class="btn btn-sm btn-outline-primary"
-                                                            onclick="lifecyclePost('/resourcelab/lifecycle/resources/@res.ResourceId/verify-availability')">
+                                                            onclick="lifecyclePost('/resourcelab/lifecycle/resources/@res.ResourceId/verify-availability', {}, true, this, 'Verifying...')">
                                                         Verify HEAD
                                                     </button>
                                                 </div>
                                             </td>
                                         </tr>
                                     }
-                                </tbody>
-                            </table>
-                        </div>
-                    }
+                                }
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
             </div>
         }
 
-        <pre id="lifecycleOutput" class="p-3 bg-light border rounded small mb-0 d-none"></pre>
+        <div id="lifecycleStatusAlert" class="alert d-none mb-3 py-2 small" role="alert"></div>
+        <div id="lifecycleSummaryContainer" class="mb-3 d-none"></div>
+        <details id="lifecycleRawJsonDetails" class="d-none">
+            <summary class="small text-muted fw-semibold" style="cursor: pointer;">Raw JSON (Debug)</summary>
+            <pre id="lifecycleOutput" class="mt-2 p-3 bg-light border rounded small mb-0"></pre>
+        </details>
     </div>
 </div>
 
 @section Scripts {
 <script src="~/lib/hls/hls.min.js"></script>
 <script>
+    const RESOURCE_TYPES = ['Images', 'Documents', 'Videos'];
+    const RESOURCE_STATUSES = ['Pending', 'Ready', 'Failed', 'PendingDeletion', 'Deleting', 'Deleted', 'Unavailable'];
+    const GC_BLOCK_REASONS = ['None', 'NotFound', 'StatusNotEligible', 'HasActiveReferences', 'HasRetainedReferences', 'OnHold', 'HasConflictingJob', 'FailedGracePeriodNotElapsed'];
+    const ORPHAN_CLASSIFICATIONS = ['ConfirmedTracked', 'ProtectedInFlightOrGrace', 'ExistingResourceMissingInventory', 'UnparseableOrForeignKey', 'CandidateOrphan'];
+
+    function enumLabel(value, names) {
+        if (typeof value === 'number' && value >= 0 && value < names.length) {
+            return names[value];
+        }
+        return String(value ?? '');
+    }
+
+    function formatBytes(bytes) {
+        const num = Number(bytes || 0);
+        if (!Number.isFinite(num) || num <= 0) {
+            return '0 B';
+        }
+        const units = ['B', 'KB', 'MB', 'GB'];
+        let val = num;
+        let idx = 0;
+        while (val >= 1024 && idx < units.length - 1) {
+            val /= 1024;
+            idx++;
+        }
+        return idx === 0 ? `${num} B` : `${val.toFixed(2)} ${units[idx]}`;
+    }
+
+    function setStatusAlert(elId, level, message) {
+        const el = document.getElementById(elId);
+        if (!el) return;
+        const levelClass = {
+            info: 'alert-info',
+            success: 'alert-success',
+            warning: 'alert-warning',
+            danger: 'alert-danger'
+        }[level] || 'alert-secondary';
+        el.className = `alert ${levelClass} mt-3 mb-0 py-2 small`;
+        if (elId === 'lifecycleStatusAlert') {
+            el.className = `alert ${levelClass} mb-3 py-2 small`;
+        }
+        el.textContent = message;
+    }
+
+    function extractErrorMessage(rawText, status) {
+        try {
+            const parsed = JSON.parse(rawText);
+            if (parsed?.error) return parsed.error;
+            if (parsed?.detail) return parsed.detail;
+            if (parsed?.title) return parsed.title;
+        } catch { }
+        return status ? `HTTP ${status}` : (rawText || 'Request failed.');
+    }
+
+    function prettyJsonOrRaw(rawText) {
+        try {
+            return JSON.stringify(JSON.parse(rawText), null, 2);
+        } catch {
+            return rawText;
+        }
+    }
+
+    async function withButtonBusy(btn, busyLabel, fn) {
+        if (!btn) {
+            return await fn();
+        }
+        if (btn.disabled) {
+            return undefined;
+        }
+        const originalNodes = Array.from(btn.childNodes).map(n => n.cloneNode(true));
+        btn.disabled = true;
+        const spinner = document.createElement('span');
+        spinner.className = 'spinner-border spinner-border-sm me-1';
+        spinner.setAttribute('role', 'status');
+        spinner.setAttribute('aria-hidden', 'true');
+        btn.replaceChildren(spinner, document.createTextNode(busyLabel || 'Processing...'));
+        try {
+            return await fn();
+        } finally {
+            if (btn.isConnected) {
+                btn.disabled = false;
+                btn.replaceChildren(...originalNodes);
+            }
+        }
+    }
+
+    async function refreshMediaTabsFromServer() {
+        const resp = await fetch('/ResourceLab', { cache: 'no-store' });
+        if (!resp.ok) {
+            throw new Error(`Refresh failed (HTTP ${resp.status})`);
+        }
+        const html = await resp.text();
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+
+        for (const containerId of ['deliveryListContainer', 'documentsListContainer', 'videosListContainer']) {
+            const nextEl = doc.getElementById(containerId);
+            const currEl = document.getElementById(containerId);
+            if (nextEl && currEl) {
+                currEl.replaceChildren(...Array.from(nextEl.childNodes).map(n => document.importNode(n, true)));
+            }
+        }
+
+        for (const tabId of ['delivery-tab', 'documents-tab', 'videos-tab', 'lifecycle-tab']) {
+            const nextTab = doc.getElementById(tabId);
+            const currTab = document.getElementById(tabId);
+            if (nextTab && currTab) {
+                currTab.textContent = nextTab.textContent;
+            }
+        }
+    }
+
+    async function syncAllTabs() {
+        const results = await Promise.allSettled([
+            refreshLifecycleOverview(),
+            refreshMediaTabsFromServer()
+        ]);
+        return results.every(r => r.status === 'fulfilled');
+    }
+
+    function showRawJson(status, rawText, openByDefault = false) {
+        const details = document.getElementById('lifecycleRawJsonDetails');
+        const out = document.getElementById('lifecycleOutput');
+        if (!details || !out) return;
+        details.classList.remove('d-none');
+        details.open = openByDefault;
+        const header = status ? `HTTP ${status}\n` : '';
+        out.textContent = header + prettyJsonOrRaw(rawText);
+    }
+
+    function hideLifecycleSummary() {
+        const container = document.getElementById('lifecycleSummaryContainer');
+        if (!container) return;
+        container.classList.add('d-none');
+        container.replaceChildren();
+    }
+
+    function makeMetricBox(label, value, subtext = null, highlightClass = '') {
+        const col = document.createElement('div');
+        col.className = 'col-6 col-lg-3';
+        const box = document.createElement('div');
+        box.className = `border rounded p-2 h-100 bg-white ${highlightClass}`;
+        const lbl = document.createElement('div');
+        lbl.className = 'text-muted small';
+        lbl.textContent = label;
+        const val = document.createElement('div');
+        val.className = 'fw-semibold';
+        val.textContent = String(value);
+        box.append(lbl, val);
+        if (subtext) {
+            const sub = document.createElement('div');
+            sub.className = 'text-muted small';
+            sub.textContent = subtext;
+            box.append(sub);
+        }
+        col.append(box);
+        return col;
+    }
+
+    function renderGcDryRunSummary(report) {
+        const container = document.getElementById('lifecycleSummaryContainer');
+        if (!container || !report) return;
+        container.replaceChildren();
+        container.classList.remove('d-none');
+
+        const eligible = report.eligible || [];
+        const blocked = report.blocked || [];
+        const logicalBytes = Number(report.totalLogicalReclaimableBytes || 0);
+        const physicalClaimed = Boolean(report.physicalReclamationClaimed);
+
+        const card = document.createElement('div');
+        card.className = 'card border-primary';
+        const body = document.createElement('div');
+        body.className = 'card-body';
+
+        const header = document.createElement('div');
+        header.className = 'd-flex justify-content-between align-items-center flex-wrap gap-2 mb-2';
+        const title = document.createElement('h6');
+        title.className = 'mb-0';
+        title.textContent = 'GC Dry-Run Summary (Read-Only)';
+        const ts = document.createElement('span');
+        ts.className = 'text-muted small';
+        ts.textContent = report.evaluatedAtUtc ? `Evaluated: ${new Date(report.evaluatedAtUtc).toISOString()}` : '';
+        header.append(title, ts);
+
+        const metrics = document.createElement('div');
+        metrics.className = 'row g-2 mb-3';
+        metrics.append(
+            makeMetricBox('Eligible Resources', eligible.length),
+            makeMetricBox('Blocked Resources', blocked.length),
+            makeMetricBox(
+                'Logical Reclaimable',
+                formatBytes(logicalBytes),
+                `${logicalBytes} B (tracked metadata)`
+            ),
+            makeMetricBox(
+                'Physical Reclaimed',
+                physicalClaimed ? 'Claimed' : 'Not claimed (Dry-Run)',
+                `physicalReclamationClaimed = ${physicalClaimed}`,
+                'border-warning'
+            )
+        );
+
+        body.append(header, metrics);
+
+        if (eligible.length > 0) {
+            const h = document.createElement('div');
+            h.className = 'small fw-semibold mb-1';
+            h.textContent = `Eligible Candidates (${eligible.length})`;
+            const wrap = document.createElement('div');
+            wrap.className = 'table-responsive mb-3';
+            const table = document.createElement('table');
+            table.className = 'table table-sm table-bordered small mb-0';
+            table.innerHTML = '<thead><tr><th>ResourceId</th><th>Scope</th><th>Type</th><th>Status</th><th>Objects (Stored / Exp)</th><th>Logical Reclaimable</th></tr></thead>';
+            const tbody = document.createElement('tbody');
+            for (const item of eligible) {
+                const tr = document.createElement('tr');
+                const cells = [
+                    item.resourceId || '',
+                    `${item.ownerModule || ''}/${item.ownerScope || ''}`,
+                    enumLabel(item.resourceType, RESOURCE_TYPES),
+                    enumLabel(item.currentStatus, RESOURCE_STATUSES),
+                    `${item.storedOrVerifiedObjectCount ?? 0} / ${item.expectedObjectCount ?? 0}`,
+                    `${formatBytes(item.logicalReclaimableBytes)} (${item.logicalReclaimableBytes ?? 0} B)`
+                ];
+                cells.forEach((text, i) => {
+                    const td = document.createElement('td');
+                    if (i === 0) td.className = 'font-monospace';
+                    td.textContent = text;
+                    tr.append(td);
+                });
+                tbody.append(tr);
+            }
+            table.append(tbody);
+            wrap.append(table);
+            body.append(h, wrap);
+        }
+
+        if (blocked.length > 0) {
+            const h = document.createElement('div');
+            h.className = 'small fw-semibold mb-1';
+            h.textContent = `Blocked Resources (${blocked.length})`;
+            const wrap = document.createElement('div');
+            wrap.className = 'table-responsive mb-0';
+            const table = document.createElement('table');
+            table.className = 'table table-sm table-bordered small mb-0';
+            table.innerHTML = '<thead><tr><th>ResourceId</th><th>Status</th><th>Block Reason</th><th>Eligible After (UTC)</th></tr></thead>';
+            const tbody = document.createElement('tbody');
+            for (const item of blocked) {
+                const tr = document.createElement('tr');
+                const cells = [
+                    item.resourceId || '',
+                    enumLabel(item.currentStatus, RESOURCE_STATUSES),
+                    enumLabel(item.blockReason, GC_BLOCK_REASONS),
+                    item.eligibleAfterUtc ? new Date(item.eligibleAfterUtc).toISOString() : '-'
+                ];
+                cells.forEach((text, i) => {
+                    const td = document.createElement('td');
+                    if (i === 0) td.className = 'font-monospace';
+                    td.textContent = text;
+                    tr.append(td);
+                });
+                tbody.append(tr);
+            }
+            table.append(tbody);
+            wrap.append(table);
+            body.append(h, wrap);
+        }
+
+        if (eligible.length === 0 && blocked.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'text-muted small';
+            empty.textContent = 'Không có resource PendingDeletion/Failed nào trong phạm vi dry-run hiện tại.';
+            body.append(empty);
+        }
+
+        card.append(body);
+        container.append(card);
+    }
+
+    function renderOrphanDiscoverySummary(report) {
+        const container = document.getElementById('lifecycleSummaryContainer');
+        if (!container || !report) return;
+        container.replaceChildren();
+        container.classList.remove('d-none');
+
+        const isIncomplete = Boolean(report.isIncomplete || !report.isFullPrefixScan);
+        const candidateBytes = Number(report.candidateOrphanTotalBytes || 0);
+
+        const card = document.createElement('div');
+        card.className = `card ${isIncomplete ? 'border-warning' : 'border-info'}`;
+        const body = document.createElement('div');
+        body.className = 'card-body';
+
+        const header = document.createElement('div');
+        header.className = 'd-flex justify-content-between align-items-center flex-wrap gap-2 mb-2';
+        const title = document.createElement('h6');
+        title.className = 'mb-0';
+        title.textContent = 'Orphan Discovery Summary (Read-Only Dry-Run)';
+        const badge = document.createElement('span');
+        badge.className = `badge ${isIncomplete ? 'bg-warning text-dark' : 'bg-success'}`;
+        badge.textContent = isIncomplete ? 'Incomplete Scan' : 'Full Prefix Scan';
+        header.append(title, badge);
+
+        const meta = document.createElement('div');
+        meta.className = 'small text-muted mb-2';
+        meta.textContent = `Prefix: ${report.effectivePrefix || '-'} | Pass 1: ${report.pass1Count ?? 0} | Pass 2: ${report.pass2Count ?? 0}`;
+        body.append(header, meta);
+
+        if (isIncomplete && report.incompleteReason) {
+            const warn = document.createElement('div');
+            warn.className = 'alert alert-warning py-1 px-2 small mb-2';
+            warn.textContent = report.incompleteReason;
+            body.append(warn);
+        }
+
+        const metrics = document.createElement('div');
+        metrics.className = 'row g-2 mb-2';
+        metrics.append(
+            makeMetricBox('Confirmed Tracked', report.confirmedTrackedCount ?? 0),
+            makeMetricBox('Protected (In-Flight / Grace)', report.protectedCount ?? 0),
+            makeMetricBox('Missing Inventory / Foreign', `${report.existingResourceMissingInventoryCount ?? 0} / ${report.unparseableKeyCount ?? 0}`),
+            makeMetricBox('Candidate Orphans', report.candidateOrphanCount ?? 0)
+        );
+
+        const storageRow = document.createElement('div');
+        storageRow.className = 'row g-2 mb-3';
+        storageRow.append(
+            makeMetricBox(
+                'Candidate Orphan Logical Size',
+                formatBytes(candidateBytes),
+                `${candidateBytes} B (S3 object listing size)`
+            ),
+            makeMetricBox(
+                'Physical Reclaimed',
+                '0 B — Read-Only Dry-Run',
+                `dryRunOnly=${report.dryRunOnly}, autoDeletePerformed=${report.autoDeletePerformed}`,
+                'border-warning'
+            )
+        );
+        body.append(metrics, storageRow);
+
+        const interestingItems = (report.items || []).filter(i =>
+            enumLabel(i.classification, ORPHAN_CLASSIFICATIONS) !== 'ConfirmedTracked');
+        if (interestingItems.length > 0) {
+            const displayItems = interestingItems.slice(0, 50);
+            const h = document.createElement('div');
+            h.className = 'small fw-semibold mb-1';
+            h.textContent = `Non-Tracked / Candidate Items (${displayItems.length}${interestingItems.length > 50 ? ` of ${interestingItems.length}; see Raw JSON for all` : ''})`;
+            const wrap = document.createElement('div');
+            wrap.className = 'table-responsive mb-0';
+            const table = document.createElement('table');
+            table.className = 'table table-sm table-bordered small mb-0';
+            table.innerHTML = '<thead><tr><th>Object Key</th><th>Classification</th><th>Size</th><th>Reason</th></tr></thead>';
+            const tbody = document.createElement('tbody');
+            for (const item of displayItems) {
+                const tr = document.createElement('tr');
+                const cells = [
+                    item.objectKey || '',
+                    enumLabel(item.classification, ORPHAN_CLASSIFICATIONS),
+                    formatBytes(item.sizeBytes),
+                    item.reason || ''
+                ];
+                cells.forEach((text, i) => {
+                    const td = document.createElement('td');
+                    if (i === 0) td.className = 'font-monospace';
+                    td.textContent = text;
+                    tr.append(td);
+                });
+                tbody.append(tr);
+            }
+            table.append(tbody);
+            wrap.append(table);
+            body.append(h, wrap);
+        }
+
+        card.append(body);
+        container.append(card);
+    }
+
     document.getElementById('imageUploadForm')?.addEventListener('submit', async (e) => {
         e.preventDefault();
+        const btn = e.target.querySelector('button[type="submit"]');
         const out = document.getElementById('uploadResult');
-        out.classList.remove('d-none');
-        out.textContent = 'Uploading...';
-        const formData = new FormData(e.target);
-        const resp = await fetch('/resourcelab/images/upload', { method: 'POST', body: formData });
-        const text = await resp.text();
-        out.textContent = `HTTP ${resp.status}\n` + text;
+        await withButtonBusy(btn, 'Uploading...', async () => {
+            setStatusAlert('uploadStatusAlert', 'info', 'Đang upload và xử lý ảnh...');
+            out.classList.remove('d-none');
+            out.textContent = 'Uploading...';
+            try {
+                const formData = new FormData(e.target);
+                const resp = await fetch('/resourcelab/images/upload', { method: 'POST', body: formData });
+                const text = await resp.text();
+                out.textContent = `HTTP ${resp.status}\n` + prettyJsonOrRaw(text);
+                if (!resp.ok) {
+                    setStatusAlert('uploadStatusAlert', 'danger', `Upload ảnh thất bại: ${extractErrorMessage(text, resp.status)}`);
+                    return;
+                }
+                const synced = await syncAllTabs();
+                setStatusAlert('uploadStatusAlert', synced ? 'success' : 'warning',
+                    synced ? `Upload ảnh thành công (HTTP ${resp.status}). Các tab đã được đồng bộ.`
+                           : `Upload ảnh thành công (HTTP ${resp.status}), nhưng chưa đồng bộ được một số tab.`);
+            } catch (err) {
+                const msg = err?.message || 'Network error';
+                out.textContent = `Connection error: ${msg}`;
+                setStatusAlert('uploadStatusAlert', 'danger', `Lỗi kết nối khi upload ảnh: ${msg}`);
+            }
+        });
     });
 
-    async function testPresigned(attachmentId) {
+    async function testPresigned(attachmentId, btn = null) {
         const statusEl = document.getElementById(`presign-${attachmentId}`);
-        statusEl.textContent = 'Requesting presigned URL...';
-        const metaResp = await fetch(`/resourcelab/attachments/${attachmentId}/variants/feed?mode=presigned`);
-        if (!metaResp.ok) {
-            statusEl.textContent = `Presign rejected: HTTP ${metaResp.status}`;
-            return;
-        }
-        const data = await metaResp.json();
-        const objResp = await fetch(data.url);
-        // VNPT S3 returns 403 or 500 for expired/invalid presigned URLs (1A-W4 quirk)
-        if (objResp.status === 403 || objResp.status === 500) {
-            statusEl.textContent = `Presigned rejected/expired (HTTP ${objResp.status})`;
-            return;
-        }
-        statusEl.textContent = `Presigned OK (HTTP ${objResp.status}, TTL ${data.expiresInSeconds}s)`;
+        await withButtonBusy(btn, 'Checking...', async () => {
+            if (statusEl) statusEl.textContent = 'Requesting presigned URL...';
+            try {
+                const metaResp = await fetch(`/resourcelab/attachments/${attachmentId}/variants/feed?mode=presigned`);
+                if (!metaResp.ok) {
+                    if (statusEl) statusEl.textContent = `Presign rejected: HTTP ${metaResp.status}`;
+                    return;
+                }
+                const data = await metaResp.json();
+                const objResp = await fetch(data.url);
+                // VNPT S3 returns 403 or 500 for expired/invalid presigned URLs (1A-W4 quirk)
+                if (objResp.status === 403 || objResp.status === 500) {
+                    if (statusEl) statusEl.textContent = `Presigned rejected/expired (HTTP ${objResp.status})`;
+                    return;
+                }
+                if (statusEl) statusEl.textContent = `Presigned OK (HTTP ${objResp.status}, TTL ${data.expiresInSeconds}s)`;
+            } catch (err) {
+                if (statusEl) statusEl.textContent = `Presign connection error: ${err?.message || 'Network error'}`;
+            }
+        });
     }
 
     document.getElementById('documentUploadForm')?.addEventListener('submit', async (e) => {
         e.preventDefault();
+        const btn = e.target.querySelector('button[type="submit"]');
         const out = document.getElementById('docUploadResult');
-        out.classList.remove('d-none');
-        out.textContent = 'Uploading PDF...';
-        const formData = new FormData(e.target);
-        const resp = await fetch('/resourcelab/documents/upload', { method: 'POST', body: formData });
-        const text = await resp.text();
-        out.textContent = `HTTP ${resp.status}\n` + text;
+        await withButtonBusy(btn, 'Uploading PDF...', async () => {
+            setStatusAlert('docUploadStatusAlert', 'info', 'Đang upload và xử lý PDF...');
+            out.classList.remove('d-none');
+            out.textContent = 'Uploading PDF...';
+            try {
+                const formData = new FormData(e.target);
+                const resp = await fetch('/resourcelab/documents/upload', { method: 'POST', body: formData });
+                const text = await resp.text();
+                out.textContent = `HTTP ${resp.status}\n` + prettyJsonOrRaw(text);
+                if (!resp.ok) {
+                    setStatusAlert('docUploadStatusAlert', 'danger', `Upload PDF thất bại: ${extractErrorMessage(text, resp.status)}`);
+                    return;
+                }
+                const synced = await syncAllTabs();
+                setStatusAlert('docUploadStatusAlert', synced ? 'success' : 'warning',
+                    synced ? `Upload PDF thành công (HTTP ${resp.status}). Các tab đã được đồng bộ.`
+                           : `Upload PDF thành công (HTTP ${resp.status}), nhưng chưa đồng bộ được một số tab.`);
+            } catch (err) {
+                const msg = err?.message || 'Network error';
+                out.textContent = `Connection error: ${msg}`;
+                setStatusAlert('docUploadStatusAlert', 'danger', `Lỗi kết nối khi upload PDF: ${msg}`);
+            }
+        });
     });
 
-    async function testDocPresigned(attachmentId) {
+    async function testDocPresigned(attachmentId, btn = null) {
         const statusEl = document.getElementById(`doc-presign-${attachmentId}`);
-        statusEl.textContent = 'Requesting presigned URL...';
-        const metaResp = await fetch(`/resourcelab/documents/${attachmentId}/content?mode=presigned`);
-        if (!metaResp.ok) {
-            statusEl.textContent = `Presign rejected: HTTP ${metaResp.status}`;
-            return;
-        }
-        const data = await metaResp.json();
-        const objResp = await fetch(data.url);
-        if (objResp.status === 403 || objResp.status === 500) {
-            statusEl.textContent = `Presigned rejected/expired (HTTP ${objResp.status})`;
-            return;
-        }
-        statusEl.textContent = `Presigned OK (HTTP ${objResp.status}, TTL ${data.expiresInSeconds}s)`;
+        await withButtonBusy(btn, 'Checking...', async () => {
+            if (statusEl) statusEl.textContent = 'Requesting presigned URL...';
+            try {
+                const metaResp = await fetch(`/resourcelab/documents/${attachmentId}/content?mode=presigned`);
+                if (!metaResp.ok) {
+                    if (statusEl) statusEl.textContent = `Presign rejected: HTTP ${metaResp.status}`;
+                    return;
+                }
+                const data = await metaResp.json();
+                const objResp = await fetch(data.url);
+                if (objResp.status === 403 || objResp.status === 500) {
+                    if (statusEl) statusEl.textContent = `Presigned rejected/expired (HTTP ${objResp.status})`;
+                    return;
+                }
+                if (statusEl) statusEl.textContent = `Presigned OK (HTTP ${objResp.status}, TTL ${data.expiresInSeconds}s)`;
+            } catch (err) {
+                if (statusEl) statusEl.textContent = `Presign connection error: ${err?.message || 'Network error'}`;
+            }
+        });
     }
 
     window.activeHls = null;
@@ -644,39 +1110,57 @@
     document.getElementById('videoUploadForm')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const form = e.target;
+        const btn = form.querySelector('button[type="submit"]');
         const out = document.getElementById('videoUploadResult');
-        out.classList.remove('d-none');
-        out.textContent = 'Uploading video...';
+        await withButtonBusy(btn, 'Uploading...', async () => {
+            setStatusAlert('videoUploadStatusAlert', 'info', 'Đang upload video...');
+            out.classList.remove('d-none');
+            out.textContent = 'Uploading video...';
 
-        const formData = new FormData(form);
-        const resp = await fetch('/resourcelab/videos/upload', { method: 'POST', body: formData });
-        const raw = await resp.text();
-        let data = null;
-        try { data = JSON.parse(raw); } catch { }
+            try {
+                const formData = new FormData(form);
+                const resp = await fetch('/resourcelab/videos/upload', { method: 'POST', body: formData });
+                const raw = await resp.text();
+                let data = null;
+                try { data = JSON.parse(raw); } catch { }
 
-        if (!resp.ok || !data) {
-            out.textContent = `Upload failed (HTTP ${resp.status})\n` + raw;
-            return;
-        }
+                if (!resp.ok || !data) {
+                    out.textContent = `Upload failed (HTTP ${resp.status})\n` + prettyJsonOrRaw(raw);
+                    setStatusAlert('videoUploadStatusAlert', 'danger', `Upload video thất bại: ${extractErrorMessage(raw, resp.status)}`);
+                    return;
+                }
 
-        if (data.outcome === 'ReusedReady' || data.outcome === 'RestoredFromPendingDeletion') {
-            out.textContent = `Outcome: ${data.outcome}\nAttachmentId: ${data.attachmentId}\nReload page to view in Ready Videos list.`;
-            return;
-        }
+                if (data.outcome === 'ReusedReady' || data.outcome === 'RestoredFromPendingDeletion') {
+                    const synced = await syncAllTabs();
+                    out.textContent = `Outcome: ${data.outcome}\nAttachmentId: ${data.attachmentId}\n${synced ? 'Các tab đã được đồng bộ.' : 'Chưa đồng bộ được một số tab.'}`;
+                    setStatusAlert('videoUploadStatusAlert', synced ? 'success' : 'warning',
+                        synced ? `Video ${data.outcome}. Các tab đã được đồng bộ.`
+                               : `Video ${data.outcome}, nhưng chưa đồng bộ được một số tab.`);
+                    return;
+                }
 
-        if (data.outcome === 'QueuedNew' && data.jobId) {
-            out.textContent = `Outcome: QueuedNew\nJobId: ${data.jobId}\nPolling job status...`;
-            await pollVideoJobUntilTerminal(data.jobId, out, null);
-            return;
-        }
+                if (data.outcome === 'QueuedNew' && data.jobId) {
+                    out.textContent = `Outcome: QueuedNew\nJobId: ${data.jobId}\nPolling job status...`;
+                    setStatusAlert('videoUploadStatusAlert', 'info', `Đã đưa vào hàng đợi xử lý (Job ${data.jobId})...`);
+                    await pollVideoJobUntilTerminal(data.jobId, out, null);
+                    return;
+                }
 
-        if (data.outcome === 'AlreadyPending' && data.jobId) {
-            out.textContent = `Outcome: AlreadyPending (another upload is processing Job ${data.jobId}). Waiting for completion before retrying original upload...`;
-            await pollVideoJobUntilTerminal(data.jobId, out, formData);
-            return;
-        }
+                if (data.outcome === 'AlreadyPending' && data.jobId) {
+                    out.textContent = `Outcome: AlreadyPending (another upload is processing Job ${data.jobId}). Waiting for completion before retrying original upload...`;
+                    setStatusAlert('videoUploadStatusAlert', 'info', `Đang chờ Job ${data.jobId} hoàn tất để thử lại...`);
+                    await pollVideoJobUntilTerminal(data.jobId, out, formData);
+                    return;
+                }
 
-        out.textContent = `HTTP ${resp.status}\n` + raw;
+                out.textContent = `HTTP ${resp.status}\n` + prettyJsonOrRaw(raw);
+                setStatusAlert('videoUploadStatusAlert', 'info', `Hoàn tất upload video (HTTP ${resp.status}).`);
+            } catch (err) {
+                const msg = err?.message || 'Network error';
+                out.textContent = `Connection error: ${msg}`;
+                setStatusAlert('videoUploadStatusAlert', 'danger', `Lỗi kết nối khi upload video: ${msg}`);
+            }
+        });
     });
 
     async function pollVideoJobUntilTerminal(jobId, outEl, retryFormDataOnSuccess) {
@@ -686,38 +1170,72 @@
 
         for (let i = 0; i < 180; i++) {
             await new Promise(r => setTimeout(r, 2000));
-            const resp = await fetch(`/resourcelab/videos/jobs/${jobId}`, { cache: 'no-store' });
-            if (!resp.ok) {
-                outEl.textContent = `UI status polling failed (HTTP ${resp.status}) — job ${jobId} may still be running.`;
+            let resp;
+            try {
+                resp = await fetch(`/resourcelab/videos/jobs/${jobId}`, { cache: 'no-store' });
+            } catch (err) {
+                const msg = err?.message || 'Network error';
+                outEl.textContent = `UI status polling connection error (${msg}) — job ${jobId} may still be running.`;
+                setStatusAlert('videoUploadStatusAlert', 'danger', `Lỗi kết nối khi polling Job ${jobId}: ${msg}`);
                 if (resumeWrap && resumeBtn) {
                     resumeWrap.classList.remove('d-none');
-                    resumeBtn.onclick = () => pollVideoJobUntilTerminal(jobId, outEl, retryFormDataOnSuccess);
+                    resumeBtn.onclick = () => withButtonBusy(resumeBtn, 'Polling...', () => pollVideoJobUntilTerminal(jobId, outEl, retryFormDataOnSuccess));
+                }
+                return;
+            }
+            if (!resp.ok) {
+                outEl.textContent = `UI status polling failed (HTTP ${resp.status}) — job ${jobId} may still be running.`;
+                setStatusAlert('videoUploadStatusAlert', 'danger', `Polling Job ${jobId} lỗi HTTP ${resp.status}.`);
+                if (resumeWrap && resumeBtn) {
+                    resumeWrap.classList.remove('d-none');
+                    resumeBtn.onclick = () => withButtonBusy(resumeBtn, 'Polling...', () => pollVideoJobUntilTerminal(jobId, outEl, retryFormDataOnSuccess));
                 }
                 return;
             }
             const job = await resp.json();
             if (job.status === 'Queued' || job.status === 'Running') {
                 outEl.textContent = `JobId: ${jobId}\nStatus: ${job.status} (poll #${i + 1})...`;
+                setStatusAlert('videoUploadStatusAlert', 'info', `Đang xử lý video Job ${jobId}: ${job.status} (poll #${i + 1})...`);
                 continue;
             }
             if (job.status === 'Succeeded') {
                 if (retryFormDataOnSuccess) {
                     outEl.textContent = `Original job ${jobId} succeeded. Retrying upload to create your attachment...`;
-                    const retryResp = await fetch('/resourcelab/videos/upload', { method: 'POST', body: retryFormDataOnSuccess });
-                    const retryText = await retryResp.text();
-                    outEl.textContent = `Retry upload HTTP ${retryResp.status}:\n` + retryText;
+                    try {
+                        const retryResp = await fetch('/resourcelab/videos/upload', { method: 'POST', body: retryFormDataOnSuccess });
+                        const retryText = await retryResp.text();
+                        outEl.textContent = `Retry upload HTTP ${retryResp.status}:\n` + prettyJsonOrRaw(retryText);
+                        if (retryResp.ok) {
+                            const synced = await syncAllTabs();
+                            setStatusAlert('videoUploadStatusAlert', synced ? 'success' : 'warning',
+                                synced ? 'Video xử lý và đồng bộ thành công.'
+                                       : 'Video xử lý thành công, nhưng chưa đồng bộ được một số tab.');
+                        } else {
+                            setStatusAlert('videoUploadStatusAlert', 'danger', `Retry upload thất bại: ${extractErrorMessage(retryText, retryResp.status)}`);
+                        }
+                    } catch (err) {
+                        const msg = err?.message || 'Network error';
+                        outEl.textContent = `Retry upload connection error: ${msg}`;
+                        setStatusAlert('videoUploadStatusAlert', 'danger', `Lỗi kết nối khi retry upload: ${msg}`);
+                    }
                 } else {
-                    outEl.textContent = `Job Succeeded!\nAttachmentId: ${job.attachmentId}\nReload page to play HLS.`;
+                    const synced = await syncAllTabs();
+                    outEl.textContent = `Job Succeeded!\nAttachmentId: ${job.attachmentId}\n${synced ? 'Danh sách video đã được đồng bộ.' : 'Chưa đồng bộ được một số tab.'}`;
+                    setStatusAlert('videoUploadStatusAlert', synced ? 'success' : 'warning',
+                        synced ? 'Video xử lý thành công. Các tab đã được đồng bộ.'
+                               : 'Video xử lý thành công, nhưng chưa đồng bộ được một số tab.');
                 }
                 return;
             }
             outEl.textContent = `Job Failed (${job.status}): ${job.errorSummary || 'Video processing failed.'}`;
+            setStatusAlert('videoUploadStatusAlert', 'danger', `Xử lý video thất bại (${job.status}): ${job.errorSummary || 'Video processing failed.'}`);
             return;
         }
         outEl.textContent = `UI status polling timed out for JobId ${jobId} — the background job may still be running (not a processing failure).`;
+        setStatusAlert('videoUploadStatusAlert', 'warning', `Hết thời gian polling cho Job ${jobId}. Nhấn Resume Polling để tiếp tục kiểm tra.`);
         if (resumeWrap && resumeBtn) {
             resumeWrap.classList.remove('d-none');
-            resumeBtn.onclick = () => pollVideoJobUntilTerminal(jobId, outEl, retryFormDataOnSuccess);
+            resumeBtn.onclick = () => withButtonBusy(resumeBtn, 'Polling...', () => pollVideoJobUntilTerminal(jobId, outEl, retryFormDataOnSuccess));
         }
     }
 
@@ -728,14 +1246,29 @@
     async function refreshLifecycleOverview() {
         const resp = await fetch('/resourcelab/lifecycle/overview', { cache: 'no-store' });
         if (!resp.ok) {
-            return;
+            throw new Error(`Lifecycle overview refresh failed (HTTP ${resp.status})`);
         }
 
         const data = await resp.json();
+        const attachments = data.attachments || [];
+        const resources = data.resources || [];
+
+        const lifecycleTab = document.getElementById('lifecycle-tab');
+        if (lifecycleTab) {
+            lifecycleTab.textContent = `Lifecycle (${attachments.length})`;
+        }
+
+        const attEmpty = document.getElementById('lifecycleAttachmentsEmpty');
+        const attWrap = document.getElementById('lifecycleAttachmentsTableWrap');
+        if (attEmpty && attWrap) {
+            attEmpty.classList.toggle('d-none', attachments.length > 0);
+            attWrap.classList.toggle('d-none', attachments.length === 0);
+        }
+
         const attBody = document.getElementById('lifecycleAttachmentsBody');
         if (attBody) {
             attBody.replaceChildren();
-            for (const item of (data.attachments || [])) {
+            for (const item of attachments) {
                 const tr = document.createElement('tr');
 
                 const tdFile = document.createElement('td');
@@ -783,13 +1316,13 @@
                 btnSoft.type = 'button';
                 btnSoft.className = 'btn btn-sm btn-outline-warning';
                 btnSoft.textContent = 'Soft Delete';
-                btnSoft.onclick = () => lifecyclePost(`/resourcelab/lifecycle/attachments/${item.attachmentId}/soft-delete`);
+                btnSoft.onclick = () => lifecyclePost(`/resourcelab/lifecycle/attachments/${item.attachmentId}/soft-delete`, {}, true, btnSoft, 'Soft deleting...');
 
                 const btnRestore = document.createElement('button');
                 btnRestore.type = 'button';
                 btnRestore.className = 'btn btn-sm btn-outline-success';
                 btnRestore.textContent = 'Restore';
-                btnRestore.onclick = () => lifecyclePost(`/resourcelab/lifecycle/attachments/${item.attachmentId}/restore`);
+                btnRestore.onclick = () => lifecyclePost(`/resourcelab/lifecycle/attachments/${item.attachmentId}/restore`, {}, true, btnRestore, 'Restoring...');
 
                 wrap.append(btnSoft, btnRestore);
 
@@ -798,7 +1331,7 @@
                     btnRelease.type = 'button';
                     btnRelease.className = 'btn btn-sm btn-outline-danger';
                     btnRelease.textContent = 'Release Early';
-                    btnRelease.onclick = () => lifecycleReleaseEarly(item.attachmentId);
+                    btnRelease.onclick = () => lifecycleReleaseEarly(item.attachmentId, btnRelease);
                     wrap.append(btnRelease);
                 }
 
@@ -808,10 +1341,18 @@
             }
         }
 
+        const resEmpty = document.getElementById('lifecycleResourcesEmpty');
+        const resWrap = document.getElementById('lifecycleResourcesTableWrap');
+        if (resEmpty && resWrap && data.isLifecycleAdmin) {
+            resEmpty.classList.toggle('d-none', resources.length > 0);
+            resWrap.classList.toggle('d-none', resources.length === 0);
+        }
+
         const resBody = document.getElementById('lifecycleResourcesBody');
         if (resBody && data.isLifecycleAdmin) {
             resBody.replaceChildren();
-            for (const res of (data.resources || [])) {
+            const nowMs = Date.now();
+            for (const res of resources) {
                 const tr = document.createElement('tr');
 
                 const tdRes = document.createElement('td');
@@ -852,7 +1393,22 @@
 
                 const tdHold = document.createElement('td');
                 tdHold.className = 'small';
-                tdHold.textContent = res.isOnHold ? 'ON HOLD' : '-';
+                if (!res.isOnHold) {
+                    tdHold.textContent = '-';
+                } else {
+                    const holdUntilMs = res.holdUntilUtc ? Date.parse(res.holdUntilUtc) : NaN;
+                    const isExpired = Number.isFinite(holdUntilMs) && holdUntilMs <= nowMs;
+                    const holdBadge = document.createElement('span');
+                    holdBadge.className = isExpired ? 'badge bg-secondary' : 'badge bg-warning text-dark';
+                    holdBadge.textContent = isExpired ? 'HOLD EXPIRED' : 'ON HOLD';
+                    tdHold.append(holdBadge);
+                    if (res.holdUntilUtc) {
+                        const holdTime = document.createElement('div');
+                        holdTime.className = 'text-muted small';
+                        holdTime.textContent = `${isExpired ? '' : 'until '}${new Date(res.holdUntilUtc).toISOString()}`;
+                        tdHold.append(holdTime);
+                    }
+                }
 
                 const tdActions = document.createElement('td');
                 const wrap = document.createElement('div');
@@ -862,16 +1418,25 @@
                 btnHold.type = 'button';
                 btnHold.className = 'btn btn-sm btn-outline-secondary';
                 btnHold.textContent = res.isOnHold ? 'Unhold' : 'Hold';
-                btnHold.onclick = () => lifecyclePost(`/resourcelab/lifecycle/resources/${res.resourceId}/hold`, {
-                    isOnHold: res.isOnHold ? 'false' : 'true',
-                    reason: 'PoC UI toggle'
-                });
+                btnHold.onclick = () => lifecyclePost(
+                    `/resourcelab/lifecycle/resources/${res.resourceId}/hold`,
+                    { isOnHold: res.isOnHold ? 'false' : 'true', reason: 'PoC UI toggle' },
+                    true,
+                    btnHold,
+                    res.isOnHold ? 'Unholding...' : 'Holding...'
+                );
 
                 const btnVerify = document.createElement('button');
                 btnVerify.type = 'button';
                 btnVerify.className = 'btn btn-sm btn-outline-primary';
                 btnVerify.textContent = 'Verify HEAD';
-                btnVerify.onclick = () => lifecyclePost(`/resourcelab/lifecycle/resources/${res.resourceId}/verify-availability`);
+                btnVerify.onclick = () => lifecyclePost(
+                    `/resourcelab/lifecycle/resources/${res.resourceId}/verify-availability`,
+                    {},
+                    true,
+                    btnVerify,
+                    'Verifying...'
+                );
 
                 wrap.append(btnHold, btnVerify);
                 tdActions.append(wrap);
@@ -881,63 +1446,116 @@
         }
     }
 
-    async function lifecyclePost(url, fields = {}, refreshAfter = true) {
-        const out = document.getElementById('lifecycleOutput');
-        if (out) {
-            out.classList.remove('d-none');
-            out.textContent = `Calling ${url}...`;
-        }
+    async function lifecyclePost(url, fields = {}, refreshAfter = true, btn = null, busyLabel = 'Processing...', summaryKind = null) {
+        return await withButtonBusy(btn, busyLabel, async () => {
+            setStatusAlert('lifecycleStatusAlert', 'info', `Đang xử lý yêu cầu: ${url}...`);
+            hideLifecycleSummary();
+            showRawJson(null, `Calling ${url}...`, false);
 
-        const body = new URLSearchParams();
-        for (const [k, v] of Object.entries(fields)) {
-            if (v !== undefined && v !== null && v !== '') {
-                body.append(k, String(v));
+            const body = new URLSearchParams();
+            for (const [k, v] of Object.entries(fields)) {
+                if (v !== undefined && v !== null && v !== '') {
+                    body.append(k, String(v));
+                }
             }
-        }
 
-        const resp = await fetch(url, {
-            method: 'POST',
-            headers: {
-                'RequestVerificationToken': getLifecycleAntiForgeryToken(),
-                'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'
-            },
-            body: body.toString()
+            let resp;
+            let text = '';
+            try {
+                resp = await fetch(url, {
+                    method: 'POST',
+                    headers: {
+                        'RequestVerificationToken': getLifecycleAntiForgeryToken(),
+                        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'
+                    },
+                    body: body.toString()
+                });
+                text = await resp.text();
+            } catch (err) {
+                const msg = err?.message || 'Network error';
+                setStatusAlert('lifecycleStatusAlert', 'danger', `Lỗi kết nối: ${msg}`);
+                showRawJson(null, `Connection error: ${msg}`, true);
+                return null;
+            }
+
+            if (!resp.ok) {
+                const errMsg = extractErrorMessage(text, resp.status);
+                setStatusAlert('lifecycleStatusAlert', 'danger', `Thao tác thất bại (HTTP ${resp.status}): ${errMsg}`);
+                showRawJson(resp.status, text, true);
+                return resp;
+            }
+
+            let parsed = null;
+            try { parsed = JSON.parse(text); } catch { }
+
+            if (summaryKind === 'gc-dry-run' && parsed) {
+                renderGcDryRunSummary(parsed);
+                showRawJson(resp.status, text, false);
+                setStatusAlert('lifecycleStatusAlert', 'success', `GC Dry-Run hoàn tất (read-only): ${(parsed.eligible || []).length} eligible, ${(parsed.blocked || []).length} blocked.`);
+            } else if (summaryKind === 'orphan-dry-run' && parsed) {
+                renderOrphanDiscoverySummary(parsed);
+                showRawJson(resp.status, text, false);
+                const level = parsed.isIncomplete ? 'warning' : 'success';
+                setStatusAlert('lifecycleStatusAlert', level,
+                    `Orphan Dry-Run hoàn tất (read-only): ${parsed.candidateOrphanCount ?? 0} candidate(s)${parsed.isIncomplete ? ' — scan chưa đầy đủ.' : '.'}`);
+            } else {
+                showRawJson(resp.status, text, false);
+                setStatusAlert('lifecycleStatusAlert', 'success', `Thao tác thành công (HTTP ${resp.status}).`);
+            }
+
+            if (refreshAfter) {
+                const synced = await syncAllTabs();
+                if (!synced) {
+                    setStatusAlert('lifecycleStatusAlert', 'warning', `Thao tác thành công (HTTP ${resp.status}), nhưng chưa đồng bộ được một số tab.`);
+                }
+            }
+            return resp;
         });
-
-        const text = await resp.text();
-        if (out) {
-            out.textContent = `HTTP ${resp.status}\n` + text;
-        }
-        if (resp.ok && refreshAfter) {
-            await refreshLifecycleOverview();
-        }
-        return resp;
     }
 
-    async function lifecycleReleaseEarly(attachmentId) {
+    async function lifecycleReleaseEarly(attachmentId, btn = null) {
         if (!window.confirm('Release Early bỏ qua thời hạn giữ 7 ngày (không thể restore trực tiếp). Tiếp tục?')) {
             return;
         }
-        await lifecyclePost(`/resourcelab/lifecycle/attachments/${attachmentId}/release`, { confirmEarlyRelease: 'true' });
+        await lifecyclePost(`/resourcelab/lifecycle/attachments/${attachmentId}/release`, { confirmEarlyRelease: 'true' }, true, btn, 'Releasing...');
     }
 
-    async function lifecycleExecuteGc() {
+    async function lifecycleGcDryRun(btn = null) {
+        const input = document.getElementById('gcDryRunMaxCount');
+        const rawVal = input?.value?.trim() || '';
+        const fields = {};
+        if (rawVal !== '') {
+            if (!/^\d+$/.test(rawVal)) {
+                setStatusAlert('lifecycleStatusAlert', 'danger', 'maxCount phải là số nguyên trong khoảng 1–500.');
+                return;
+            }
+            const parsed = Number(rawVal);
+            if (parsed < 1 || parsed > 500) {
+                setStatusAlert('lifecycleStatusAlert', 'danger', 'maxCount phải nằm trong khoảng 1–500.');
+                return;
+            }
+            fields.maxCount = String(parsed);
+        }
+        await lifecyclePost('/resourcelab/lifecycle/gc/dry-run', fields, false, btn, 'Running Dry-Run...', 'gc-dry-run');
+    }
+
+    async function lifecycleExecuteGc(btn = null) {
         if (!window.confirm('Xác nhận chạy Execute GC? Thao tác này xóa vật lý các resource đủ điều kiện trên TOÀN HỆ THỐNG (nếu server cho phép).')) {
             return;
         }
-        await lifecyclePost('/resourcelab/lifecycle/gc/execute', { confirmPhysicalDelete: 'true' });
+        await lifecyclePost('/resourcelab/lifecycle/gc/execute', { confirmPhysicalDelete: 'true' }, true, btn, 'Executing GC...');
     }
 
-    async function lifecycleRetryDeleting() {
+    async function lifecycleRetryDeleting(btn = null) {
         if (!window.confirm('Xác nhận chạy Retry Deleting trên TOÀN HỆ THỐNG?')) {
             return;
         }
-        await lifecyclePost('/resourcelab/lifecycle/gc/retry-deleting', { confirmPhysicalDelete: 'true' });
+        await lifecyclePost('/resourcelab/lifecycle/gc/retry-deleting', { confirmPhysicalDelete: 'true' }, true, btn, 'Retrying...');
     }
 
-    async function lifecycleOrphanDryRun() {
+    async function lifecycleOrphanDryRun(btn = null) {
         const subPrefix = document.getElementById('orphanSubPrefix')?.value || '';
-        await lifecyclePost('/resourcelab/lifecycle/orphan/dry-run', { subPrefix }, false);
+        await lifecyclePost('/resourcelab/lifecycle/orphan/dry-run', { subPrefix }, false, btn, 'Scanning...', 'orphan-dry-run');
     }
 </script>
 }

@@ -256,6 +256,13 @@ public sealed partial class LifecycleEndpointsAndUiTests
             Assert.Contains("id=\"lifecycle-tab\"", html);
             Assert.Contains("id=\"lifecycleAttachmentsBody\"", html);
             Assert.Contains("refreshLifecycleOverview", html);
+            Assert.Contains("syncAllTabs", html);
+            Assert.Contains("id=\"deliveryListContainer\"", html);
+            Assert.Contains("id=\"documentsListContainer\"", html);
+            Assert.Contains("id=\"videosListContainer\"", html);
+            Assert.Contains("id=\"gcDryRunMaxCount\"", html);
+            Assert.Contains("id=\"lifecycleSummaryContainer\"", html);
+            Assert.Contains("id=\"lifecycleRawJsonDetails\"", html);
             Assert.Contains("System-Wide Batch Scope:", html);
             Assert.Contains("DRY-RUN ONLY — READ-ONLY (NO S3 DELETE)", html);
 
@@ -281,9 +288,16 @@ public sealed partial class LifecycleEndpointsAndUiTests
             Assert.Equal(HttpStatusCode.OK,
                 (await PostFormAsync(client, $"/resourcelab/lifecycle/attachments/{attId}/release", token, ("confirmEarlyRelease", "true"))).StatusCode);
 
-            // GC Dry-Run -> 200 OK (read-only)
-            var gcDryResp = await PostFormAsync(client, "/resourcelab/lifecycle/gc/dry-run", token);
+            // GC Dry-Run -> 200 OK (read-only), including explicit maxCount override
+            var gcDryResp = await PostFormAsync(client, "/resourcelab/lifecycle/gc/dry-run", token, ("maxCount", "5"));
             Assert.Equal(HttpStatusCode.OK, gcDryResp.StatusCode);
+            using (var gcDryDoc = JsonDocument.Parse(await gcDryResp.Content.ReadAsStringAsync()))
+            {
+                Assert.True(gcDryDoc.RootElement.TryGetProperty("eligible", out var eligibleProp) && eligibleProp.ValueKind == JsonValueKind.Array);
+                Assert.True(gcDryDoc.RootElement.TryGetProperty("blocked", out var blockedProp) && blockedProp.ValueKind == JsonValueKind.Array);
+                Assert.True(gcDryDoc.RootElement.TryGetProperty("totalLogicalReclaimableBytes", out _));
+                Assert.False(gcDryDoc.RootElement.GetProperty("physicalReclamationClaimed").GetBoolean());
+            }
 
             // GC Execute without confirmation -> 400 BadRequest; with confirmation while PhysicalDeleteEnabled=false -> 409 Conflict
             Assert.Equal(HttpStatusCode.BadRequest,

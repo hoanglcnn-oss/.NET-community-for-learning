@@ -35,6 +35,7 @@ public sealed class ResourceLabController(
     {
         ViewData["AllowedUnits"] = accessPolicy.GetAllowedUnits(User);
         ViewData["IsLifecycleAdmin"] = accessPolicy.IsLifecycleAdmin(User);
+        ViewData["DefaultGcBatchLimit"] = lifecycleOptions.Value.DeleteBatchSize;
         ViewData["LifecycleOverview"] = await lifecycleQueryService.GetOverviewAsync(User, ct);
         var attachments = await deliveryService.ListAccessibleAttachmentsAsync(User, ct);
         ViewData["Documents"] = await documentDeliveryService.ListAccessibleDocumentsAsync(User, ct);

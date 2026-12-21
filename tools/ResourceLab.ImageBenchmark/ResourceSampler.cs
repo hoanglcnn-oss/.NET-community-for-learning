@@ -150,4 +150,10 @@ public sealed class CountingObjectStorageAdapter(IObjectStorageAdapter inner) : 
 
     public Task<IReadOnlyList<string>> ListKeysAsync(string? subPrefix = null, int maxKeys = 100, CancellationToken ct = default)
         => inner.ListKeysAsync(subPrefix, maxKeys, ct);
+
+    public Task<StorageObjectPage> ListObjectsPageAsync(string? subPrefix = null, int pageSize = 1000, string? continuationToken = null, CancellationToken ct = default)
+        => inner.ListObjectsPageAsync(subPrefix, pageSize, continuationToken, ct);
+
+    public Task<StorageObjectListResult> ListAllObjectsAsync(string? subPrefix = null, int pageSize = 1000, int maxObjects = 10_000, CancellationToken ct = default)
+        => inner.ListAllObjectsAsync(subPrefix, pageSize, maxObjects, ct);
 }

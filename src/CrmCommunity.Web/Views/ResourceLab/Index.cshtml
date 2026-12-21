@@ -1107,11 +1107,26 @@
         }
     }
 
+    const MAX_VIDEO_UPLOAD_BYTES = 100 * 1024 * 1024;
+
     document.getElementById('videoUploadForm')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const form = e.target;
         const btn = form.querySelector('button[type="submit"]');
         const out = document.getElementById('videoUploadResult');
+        const fileInput = document.getElementById('videoFileInput');
+        const file = fileInput?.files?.[0];
+
+        if (file && file.size > MAX_VIDEO_UPLOAD_BYTES) {
+            out?.classList.add('d-none');
+            setStatusAlert(
+                'videoUploadStatusAlert',
+                'danger',
+                `File video vượt quá giới hạn cho phép: ${formatBytes(file.size)} (${file.size.toLocaleString()} B) > 100 MiB (${MAX_VIDEO_UPLOAD_BYTES.toLocaleString()} B). Không gửi request.`
+            );
+            return;
+        }
+
         await withButtonBusy(btn, 'Uploading...', async () => {
             setStatusAlert('videoUploadStatusAlert', 'info', 'Đang upload video...');
             out.classList.remove('d-none');

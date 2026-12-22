@@ -17,9 +17,10 @@ public sealed class ResourceLabDbContext(DbContextOptions<ResourceLabDbContext> 
         base.OnModelCreating(builder);
         builder.HasDefaultSchema(Schema);
 
+        // Tài nguyên logic được quản lý theo scope,
+        // source hash và processing profile.
         builder.Entity<Resource>(entity =>
         {
-            ///Đại diện cho tài nguyên logic được quản lý
             entity.ToTable("Resources");
             entity.HasKey(x => x.Id);
 
@@ -34,6 +35,9 @@ public sealed class ResourceLabDbContext(DbContextOptions<ResourceLabDbContext> 
             entity.Property(x => x.LastDeleteError).HasMaxLength(2000);
             entity.Property(x => x.UnavailableReason).HasMaxLength(500);
 
+            // Chỉ cho phép một Resource đang hoạt động
+            // cho cùng ownership scope, source hash và processing profile.
+            // Resource đã rời khỏi nhóm trạng thái này không chặn lần tạo mới.
             entity.HasIndex(x => new { x.OwnerModule, x.OwnerScope, x.SourceHash, x.ProfileId, x.ProfileVersion })
                 .IsUnique()
                 .HasDatabaseName("UX_Resources_ActiveIdentity")
@@ -43,7 +47,7 @@ public sealed class ResourceLabDbContext(DbContextOptions<ResourceLabDbContext> 
                 .HasDatabaseName("IX_Resources_Status_UpdatedAtUtc");
         });
 
-        ///Đại diện cho một tham chiếu sử dụng tài nguyên
+        // Tham chiếu sử dụng Resource trong một business context.
         builder.Entity<ResourceAttachment>(entity =>
         {
             entity.ToTable("Attachments");
@@ -65,7 +69,7 @@ public sealed class ResourceLabDbContext(DbContextOptions<ResourceLabDbContext> 
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
-        ///Đại diện cho object vật lý được lưu trữ
+        // Metadata của object vật lý được lưu trong Object Storage.
         builder.Entity<ResourceObject>(entity =>
         {
             entity.ToTable("ResourceObjects");
@@ -87,7 +91,7 @@ public sealed class ResourceLabDbContext(DbContextOptions<ResourceLabDbContext> 
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
-        ///Quản lý công việc xử lý bất đồng bộ
+        // Bản ghi công việc xử lý tài nguyên bất đồng bộ.
         builder.Entity<ResourceJob>(entity =>
         {
             entity.ToTable("ResourceJobs");

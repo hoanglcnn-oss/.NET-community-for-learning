@@ -27,7 +27,6 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        ///"Can this image be processed"
         if (string.IsNullOrWhiteSpace(sourceFilePath) || !File.Exists(sourceFilePath))
         {
             return Task.FromResult(ImageProcessingResult.Failure("Source image file does not exist."));
@@ -38,29 +37,29 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
             return Task.FromResult(ImageProcessingResult.Failure("Output directory must not be empty."));
         }
 
-        ///"Tại sao đã kiểm tra File Signature mà vẫn cần Codec?"
+        // File signature chỉ nhận diện định dạng dự kiến.
+        // Codec đọc image header để xác định thông tin ảnh trước khi decode toàn bộ pixel.
         using var stream = File.OpenRead(sourceFilePath);
-        ///ở đây hệ thống chưa tạo bitmap chứa toàn bộ pixel, nó chỉ đọc metadata.
         using var codec = SKCodec.Create(stream);
         if (codec is null)
         {
             return Task.FromResult(ImageProcessingResult.Failure("Unable to decode image header (unsupported or corrupt file)."));
         }
 
-        ///Thông qua rawInfo, hệ thống đã có thể biết chiều rộng, chiều cao và thông tin alpha của ảnh.
         var rawInfo = codec.Info;
-        ///-> kiểm tra giới hạn trước khi cấp phát bitmap lớn.
         if (rawInfo.Width <= 0 || rawInfo.Height <= 0)
         {
             return Task.FromResult(ImageProcessingResult.Failure("Image has invalid dimensions."));
         }
 
-        ///"can source bytes be retained?"
+        // Xác định kích thước hiển thị thực tế sau khi xét orientation.
         var origin = codec.EncodedOrigin;
         var swapDimensions = IsOrientationSwappingDimensions(origin);
         var orientedWidth = swapDimensions ? rawInfo.Height : rawInfo.Width;
         var orientedHeight = swapDimensions ? rawInfo.Width : rawInfo.Height;
 
+        // Kiểm tra dimension và pixel count trước khi cấp phát bitmap
+        // để từ chối ảnh vượt giới hạn xử lý.
         if (orientedWidth > _options.MaxDimension || orientedHeight > _options.MaxDimension)
         {
             return Task.FromResult(ImageProcessingResult.Failure(
@@ -87,10 +86,9 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
             return Task.FromResult(ImageProcessingResult.Failure($"Corrupt or truncated image payload ({decodeResult})."));
         }
 
-        /*  Đoạn này xác định source có đủ điều kiện để được cân nhắc giữ nguyên hay không.
-            - Phải sử dụng Adaptive Strategy.
-            - Không cần biến đổi orientation.
-        */
+        // Chỉ Adaptive Strategy mới cho phép cân nhắc giữ nguyên source.
+        // Source không được yêu cầu orientation transform và phải vượt qua
+        // Conservative Preserve Inspection.
         var preserveCheck = strategy == ImageProcessingStrategy.Adaptive && origin == SKEncodedOrigin.TopLeft
             ? ConservativePreserveInspector.Inspect(sourceFilePath, codec)
             : new PreserveInspectionResult(
@@ -99,7 +97,6 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
                 null,
                 null);
 
-        ///"which outputs need to be created?"
         var plan = BuildPlan(strategy, orientedWidth, orientedHeight, origin, preserveCheck);
 
         SKBitmap? ownedOrientedBitmap = null;
@@ -122,8 +119,8 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
 
             var sourceFileLength = new FileInfo(sourceFilePath).Length;
 
-            ///"Execute each planned slot"
-            /// resize/encode/preserve
+            // Thực thi từng physical output slot đã lập kế hoạch:
+            // resize, encode và lựa chọn preserve khi đủ điều kiện.
             foreach (var slot in plan.Slots)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -151,15 +148,15 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
                         preserveCheck,
                         outputDirectory,
                         decodeAlphaType);
-                    if (encodedOnce) encoderInvocations++; //số lần thực hiện encode.
-                    if (discarded) discardedCandidates++; //số candidate đã encode nhưng không được chọn.
-                    if (preserved) preservedCount++; //số output giữ nguyên source.
+                    // Candidate bị loại vẫn tính là một lần encode vì đã tốn CPU để tạo.
+                    if (encodedOnce) encoderInvocations++;
+                    if (discarded) discardedCandidates++;
+                    if (preserved) preservedCount++;
                     createdFiles.Add(variant.LocalFilePath);
                     variants.Add(variant);
                 }
             }
 
-            ///"are all logical roles covered?"
             ValidateActualOutputsMatchPlan(plan, variants);
 
             return Task.FromResult(new ImageProcessingResult(
@@ -200,13 +197,8 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
         }
     }
 
-    /*  Parameter	            Ý nghĩa
-        strategy	      Fixed hay Adaptive
-        orientedWidth     Chiều rộng sau khi xét orientation
-        orientedHeight	  Chiều cao sau khi xét orientation
-        origin	          Hướng lưu trữ ảnh nguồn
-        preserveCheck     Kết quả kiểm tra khả năng giữ nguyên source
-    */
+    // Chuyển yêu cầu của các logical role thành kế hoạch tạo physical output.
+    // Bước này chưa thực hiện resize hoặc encode.
     private ImageProcessingPlan BuildPlan(
         ImageProcessingStrategy strategy,
         int orientedWidth,
@@ -217,11 +209,12 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
         var specs = _options.GetVariants();
         var targets = specs.Select(spec =>
         {
-            //rule 1: không upscale
+            // Không upscale: chỉ giảm kích thước khi ảnh vượt MaxWidth,
+            // đồng thời giữ nguyên tỷ lệ khung hình.
             var w = orientedWidth;
             var h = orientedHeight;
             if (orientedWidth > spec.MaxWidth)
-            {   //Giữ nguyên tỷ lệ ảnh
+            {
                 w = spec.MaxWidth;
                 h = Math.Max(1, (int)Math.Round(orientedHeight * ((double)spec.MaxWidth / orientedWidth)));
             }
@@ -230,7 +223,7 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
             return new { spec.Role, RoleFlag = roleFlag, spec.Quality, spec.IsRequired, Width = w, Height = h };
         }).ToList();
 
-        //Fixed Strategy
+        // Fixed: mỗi logical role có một output riêng, kể cả khi trùng kích thước.
         if (strategy == ImageProcessingStrategy.Fixed)
         {
             var fixedSlots = targets.Select(t => new PlannedImageSlot(
@@ -254,7 +247,8 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
                 Slots: fixedSlots);
         }
 
-        //Adaptive Strategy – GroupBy
+        // Adaptive: gộp các logical role có cùng kích thước thực tế
+        // để giảm số object và số lần encode.
         var groups = targets
             .GroupBy(t => (t.Width, t.Height))
             .OrderBy(g => g.Key.Width)
@@ -262,16 +256,18 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
 
         var adaptiveSlots = new List<PlannedImageSlot>(groups.Count);
         foreach (var g in groups)
-        {   //CoveredRoles – Giữ lại các vai trò nghiệp vụ
+        {
+            // Giữ toàn bộ role coverage khi gộp nhiều role vào một output.
             var covered = ImageRoleFlags.None;
             foreach (var item in g)
             {
                 covered |= item.RoleFlag;
             }
 
+            // Chọn quality cao nhất trong nhóm để không hạ mức quality đã yêu cầu.
             var highest = g.OrderByDescending(x => x.Quality).First();
-            // isCanonical trả lời một câu hỏi khác: 
-            // kích thước của slot có bằng kích thước ảnh nguồn hay không?
+            // Canonical size là kích thước bằng ảnh nguồn sau orientation,
+            // không đồng nghĩa với việc giữ nguyên source bytes.
             var isCanonical = g.Key.Width == orientedWidth && g.Key.Height == orientedHeight;
             var reason = g.Count() > 1
                 ? $"Collapsed {g.Count()} logical roles ({covered}) sharing {g.Key.Width}x{g.Key.Height} at Q{highest.Quality}."
@@ -287,15 +283,8 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
                 IsRequired: g.Any(x => x.IsRequired),
                 Reason: reason));
 
-            /*  minh họa với nhóm Feed và Full của ảnh 800x600:
-                CanonicalRole: Full
-                CoveredRoles: Feed | Full
-                TargetWidth: 800
-                TargetHeight: 600
-                TargetQuality: 90
-                IsCanonicalSize: true
-                IsRequired: true
-            */
+            // Ví dụ với profile mặc định: ảnh 800x600 khiến Feed và Full
+            // có cùng kích thước output, nên một slot 800x600 Q90 phục vụ cả hai role.
         }
 
         var allowedFormats = preserveCheck.IsEligible && preserveCheck.VerifiedMimeType is not null
@@ -313,14 +302,8 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
             Slots: adaptiveSlots);
     }
 
-    /*  Parameter	                Vai trò
-        orientedBitmap	    Pixel đã decode và chuẩn hóa hướng
-        slot	            Kế hoạch output từ BuildPlan
-        sourceFilePath	    File nguồn nếu cần preserve
-        sourceFileLength	Dung lượng nguồn để so sánh
-        preserveCheck	    Source có đủ điều kiện preserve không
-        outputDirectory	    Nơi ghi output vật lý
-    */
+    // Thực thi một adaptive output slot và lựa chọn giữa WebP candidate
+    // với source nếu đủ điều kiện preserve.
     private static (ImageVariantOutput Output, bool EncodedOnce, bool Discarded, bool Preserved) ProcessAdaptiveSlot(
         SKBitmap orientedBitmap,
         PlannedImageSlot slot,
@@ -329,7 +312,7 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
         PreserveInspectionResult preserveCheck,
         string outputDirectory,
         SKAlphaType alphaType)
-    {   //Resize nếu cần
+    {
         SKBitmap? resizedBitmap = null;
         var bitmapToEncode = orientedBitmap;
 
@@ -342,20 +325,18 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
         }
 
         try
-        {   //Encode WebP Candidate
+        {
+            // Encode candidate trước để có dung lượng thực tế làm cơ sở so sánh.
             using var image = SKImage.FromBitmap(bitmapToEncode);
             using var encoded = image.Encode(SKEncodedImageFormat.Webp, slot.TargetQuality)
                 ?? throw new InvalidOperationException($"Failed to encode WebP variant for role '{slot.CanonicalRole}'.");
 
             var encodedBytes = encoded.ToArray();
 
-            /*  Quyết định Preserve hay Transform
-                - Source phải đáp ứng kích thước output yêu cầu
-                - Source phải đáp ứng chính sách bảo toàn
-                - Giữ nguồn không tốn thêm dung lượng so với candidate
-            */
+            // Chỉ preserve khi output không cần thay đổi kích thước,
+            // source đáp ứng chính sách bảo toàn và không lớn hơn WebP candidate.
             if (slot.IsCanonicalSize && preserveCheck.IsEligible && encodedBytes.LongLength >= sourceFileLength)
-            {   //nếu Preserve
+            {
                 var ext = preserveCheck.VerifiedExtension ?? Path.GetExtension(sourceFilePath).ToLowerInvariant();
                 var mime = preserveCheck.VerifiedMimeType ?? WebpContentType;
                 var objectPath = $"{slot.CanonicalRole}{ext}";
@@ -381,7 +362,6 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
 
                 return (preservedVariant, true, true, true);
             }
-            //nếu Transform
             var webpObjectPath = $"{slot.CanonicalRole}.webp";
             var webpOutputPath = Path.Combine(outputDirectory, webpObjectPath);
             File.WriteAllBytes(webpOutputPath, encodedBytes);
@@ -414,7 +394,8 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
         }
     }
 
-    //Kiểm tra tính nhất quán
+    // Số output phải khớp số slot; mỗi logical role phải được phục vụ
+    // bởi đúng một output, không thiếu hoặc trùng lặp role coverage.
     private static void ValidateActualOutputsMatchPlan(ImageProcessingPlan plan, IReadOnlyList<ImageVariantOutput> variants)
     {
         if (variants.Count != plan.Slots.Count)

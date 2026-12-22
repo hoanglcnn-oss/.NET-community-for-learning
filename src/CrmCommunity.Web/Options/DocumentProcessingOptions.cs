@@ -10,9 +10,9 @@ public enum DocumentProcessingPolicy
 public sealed class DocumentProcessingOptions
 {
     public const string SectionName = "DocumentProcessing";
-    public const string PreserveProfileId = "doc-pdf-preserve-v1";
-    public const string LosslessProfileId = "doc-pdf-lossless-v1";
-    public const string BalancedProfileId = "doc-pdf-balanced-v1";
+    public const string PreserveProfileId = "doc-pdf-preserve";
+    public const string LosslessProfileId = "doc-pdf-lossless";
+    public const string BalancedProfileId = "doc-pdf-balanced";
     public const string DefaultProfileVersion = "1";
 
     public string ProfileId { get; set; } = LosslessProfileId;

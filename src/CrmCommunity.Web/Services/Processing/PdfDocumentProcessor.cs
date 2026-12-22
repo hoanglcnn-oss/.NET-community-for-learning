@@ -57,7 +57,7 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
     private async Task<PdfStructuralInspection> InspectCoreAsync(
         string sourceFilePath,
         CancellationToken cancellationToken)
-    {
+    {   //tương đương qpdf --check source.pdf trong terminal 
         var check = await RunProcessAsync(
             _options.QpdfExecutablePath,
             ["--check", sourceFilePath],
@@ -116,6 +116,9 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
             workspaceMonitorDir: null,
             sourceBytesForWorkspace: 0,
             cancellationToken);
+        // --check: PDF có vượt qua kiểm tra cấu trúc không?
+        // --json: PDF chứa những object và đặc điểm nào?
+        // --json-stream-data=none:Không lấy dữ liệu trong stream để giảm dung lượng output
 
         if (jsonRun.TimedOut)
         {
@@ -135,7 +138,9 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
         }
 
         return ParseQpdfJson(jsonRun.StdOut, check.ExitCode);
-    }
+    }   // -> không tự xây dựng một PDF Parser hoàn chỉnh bằng C#.
+        //Nó sử dụng qpdf để đọc cấu trúc,
+        //sau đó xử lý dữ liệu JSON theo chính sách nghiệp vụ của mình.
 
     public async Task<DocumentProcessingResult> ProcessAsync(
         string sourceFilePath,
@@ -216,6 +221,7 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
                 File.Copy(sourceFilePath, finalPath, overwrite: true);
                 createdFiles.Add(finalPath);
 
+                //add reason, then return preserved output.
                 var reason = isMandatoryPreserve
                     ? $"Mandatory Preserve ({inspection.Classification}): optimization subprocess skipped to protect document integrity."
                     : "Preserve policy requested; source bytes retained as canonical.";
@@ -234,7 +240,8 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
                     OutputHashSha256: sourceHash,
                     ContentType: PdfContentType,
                     DecisionReason: reason,
-                    Inspection: inspection);
+                    Inspection: inspection
+                    );
             }
 
             var candidatePath = Path.Combine(outputDirectory, "candidate.pdf");
@@ -242,20 +249,24 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
 
             ProcessRunResult optRun;
             if (policy == DocumentProcessingPolicy.Lossless)
-            {
-                optRun = await RunProcessAsync(
+            {/* --object-streams=generate: Tổ chức các object phù hợp thành object stream
+                --recompress-flate: Nén lại các stream sử dụng Flate
+                --compression-level=9: Sử dụng mức nén Flate cao
+            */  optRun = await RunProcessAsync(
                     _options.QpdfExecutablePath,
                     ["--object-streams=generate", "--recompress-flate", "--compression-level=9", sourceFilePath, candidatePath],
+                    // Các tham số giới hạn xử lý.
                     TimeSpan.FromSeconds(_options.QpdfTimeoutSeconds),
                     maxStdOutBytes: _options.MaxSubprocessLogBytes,
                     maxStdErrBytes: _options.MaxSubprocessLogBytes,
                     workspaceMonitorDir: outputDirectory,
                     sourceBytesForWorkspace: sourceLength,
                     cancellationToken);
-            }
+            }   //lệnh tương đương: qpdf --object-streams=generate --recompress-flate --compression-level=9 source.pdf candidate.pdf
             else
-            {
-                // Balanced (Experimental Ghostscript, -dSAFER mandatory)
+            {   // Balanced (Ghostscript với tham số /ebook và -dSAFER bắt buộc)
+                /* Ghostscript tạo ra mức giảm dung lượng lớn hơn, 
+                nhưng cũng có thể thay đổi chất lượng hình ảnh hoặc những đặc điểm khác của tài liệu.*/
                 optRun = await RunProcessAsync(
                     _options.GhostscriptExecutablePath,
                     [
@@ -298,7 +309,7 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
                 fallbackReason = $"{policy} optimization failed (exit {optRun.ExitCode}); falling back to preserved source.";
             }
             else
-            {
+            {   // Kiểm tra lợi ích thực tế
                 candidateSize = new FileInfo(candidatePath).Length;
                 if (sourceLength + candidateSize > _options.MaxTempWorkspaceBytes)
                 {
@@ -308,9 +319,17 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
                 {
                     fallbackReason = $"Optimized candidate ({candidateSize} B) did not reduce size vs source ({sourceLength} B); preserved source.";
                 }
+                /* Đảm bảo:
+                    - Quá trình xử lý không vượt quá ngân sách temporary workspace khi kiểm tra.
+                    - Candidate thực sự mang lại lợi ích về dung lượng.
+                    VD: Source = 10MB, Candidate = 11MB -> không lí do gì phải chọn Candidate.
+                */
                 else
-                {
-                    var candInspection = await InspectCoreAsync(candidatePath, cancellationToken);
+                {   /* Kiểm tra tính hợp lệ của candidate: 3 nhóm yêu cầu
+                    - Validity: PDF đầu ra hợp lệ và không vi phạm chính sách.
+                    - Page Count: Không thay đổi số lượng trang.
+                    - Page Geometry: Các đặc điểm hình học của từng trang tương đương.
+                */  var candInspection = await InspectCoreAsync(candidatePath, cancellationToken);
                     if (!candInspection.IsValid || candInspection.PageCount != inspection.PageCount)
                     {
                         fallbackReason = $"Optimized candidate failed structural/page-count verification (valid={candInspection.IsValid}, pages={candInspection.PageCount}/{inspection.PageCount}); preserved source.";
@@ -323,12 +342,16 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
                     {
                         candidateValid = true;
                     }
+                    // Nếu một hợp đồng 10 trang được tối ưu thành 9 trang, việc giảm dung lượng không còn ý nghĩa.
                 }
             }
 
-            if (candidateValid)
+            // Quyết định cuối cùng
+            if (candidateValid) // chọn file ok
             {
                 File.Move(candidatePath, finalPath, overwrite: true);
+
+                // Calculate output hash and return optimized result.
                 createdFiles.Add(finalPath);
                 var candHash = await ComputeSha256Async(finalPath, cancellationToken);
 
@@ -349,10 +372,12 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
                     Inspection: inspection);
             }
 
+            // không chọn file
             TryDeleteFile(candidatePath);
             File.Copy(sourceFilePath, finalPath, overwrite: true);
-            createdFiles.Add(finalPath);
 
+            // Return preserved source result.
+            createdFiles.Add(finalPath);
             return new DocumentProcessingResult(
                 IsSuccess: true,
                 FailureReason: null,
@@ -408,15 +433,15 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
                 Detail: "Encrypted PDF is rejected by PoC policy because full structural/content inspection cannot be guaranteed.",
                 PageGeometries: []);
         }
-
+        // trả lời "Tài liệu có bao nhiêu trang?"
         var pageCount = root.TryGetProperty("pages", out var pagesEl) && pagesEl.ValueKind == JsonValueKind.Array
             ? pagesEl.GetArrayLength()
             : 0;
-
+        // trả lời "Có chứa file đính kèm bên trong PDF không?"
         var hasEmbeddedFiles = root.TryGetProperty("attachments", out var attEl) &&
                                attEl.ValueKind == JsonValueKind.Object &&
                                attEl.EnumerateObject().Any();
-
+        // trả lời "Có chứa interactive form không?"
         var hasAcroForm = root.TryGetProperty("acroform", out var acroEl) &&
                           acroEl.TryGetProperty("hasacroform", out var hasAfEl) &&
                           hasAfEl.GetBoolean();
@@ -427,6 +452,7 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
         var unsafeDetail = (string?)null;
         var pageGeometries = new List<PdfPageGeometry>();
 
+        // duyệt object dictionary và cả stream dictionary mà qpdf xuất ra.
         if (root.TryGetProperty("qpdf", out var qpdfArr) &&
             qpdfArr.ValueKind == JsonValueKind.Array &&
             qpdfArr.GetArrayLength() >= 2 &&
@@ -480,7 +506,7 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
         }
 
         if (hasEmbeddedFiles || hasUnsafeActions)
-        {
+        {   // Return invalid inspection.
             return new PdfStructuralInspection(
                 IsValid: false,
                 Classification: PdfClassification.UnsafeActionOrEmbeddedFile,
@@ -495,7 +521,12 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
                 Detail: unsafeDetail ?? "PDF contains embedded files or active/unsafe content rejected by PoC policy.",
                 PageGeometries: pageGeometries);
         }
-
+        //valid inspection
+        /*  1. Có trường chữ ký đã chứa dữ liệu → Signed.
+            2. Nếu không, có trường chữ ký trống → EmptySignatureField.
+            3. Nếu không, có interactive form → UnsignedInteractiveForm.
+            4. Nếu không có các đặc điểm trên → Ordinary.
+        */
         var classification = hasPopulatedSig
             ? PdfClassification.Signed
             : hasEmptySig
@@ -521,9 +552,9 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
 
     private static PdfPageGeometry ExtractEffectivePageGeometry(int pageNumber, string pageRef, JsonElement objMap)
     {
-        double[]? mediaBox = null;
-        double[]? cropBox = null;
-        int? rotation = null;
+        double[]? mediaBox = null;  // ranh giới kích thước trang.
+        double[]? cropBox = null;   // vùng trang được sử dụng để hiển thị.
+        int? rotation = null;       // hướng xoay của trang.
 
         var currentRef = pageRef;
         for (var depth = 0; depth < 32 && !string.IsNullOrWhiteSpace(currentRef); depth++)

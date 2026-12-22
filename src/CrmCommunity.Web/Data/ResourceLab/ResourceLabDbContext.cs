@@ -19,6 +19,7 @@ public sealed class ResourceLabDbContext(DbContextOptions<ResourceLabDbContext> 
 
         builder.Entity<Resource>(entity =>
         {
+            ///Đại diện cho tài nguyên logic được quản lý
             entity.ToTable("Resources");
             entity.HasKey(x => x.Id);
 
@@ -42,6 +43,7 @@ public sealed class ResourceLabDbContext(DbContextOptions<ResourceLabDbContext> 
                 .HasDatabaseName("IX_Resources_Status_UpdatedAtUtc");
         });
 
+        ///Đại diện cho một tham chiếu sử dụng tài nguyên
         builder.Entity<ResourceAttachment>(entity =>
         {
             entity.ToTable("Attachments");
@@ -63,6 +65,7 @@ public sealed class ResourceLabDbContext(DbContextOptions<ResourceLabDbContext> 
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
+        ///Đại diện cho object vật lý được lưu trữ
         builder.Entity<ResourceObject>(entity =>
         {
             entity.ToTable("ResourceObjects");
@@ -84,6 +87,7 @@ public sealed class ResourceLabDbContext(DbContextOptions<ResourceLabDbContext> 
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
+        ///Quản lý công việc xử lý bất đồng bộ
         builder.Entity<ResourceJob>(entity =>
         {
             entity.ToTable("ResourceJobs");

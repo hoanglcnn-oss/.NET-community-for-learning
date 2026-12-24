@@ -6,6 +6,17 @@ using SkiaSharp;
 
 namespace CrmCommunity.Web.Services.Processing;
 
+// Bộ xử lý ảnh bằng SkiaSharp: biến 1 file ảnh nguồn thành các biến thể WebP (hoặc giữ nguyên
+// PNG/WebP gốc sạch khi chạy Adaptive và đủ điều kiện preserve).
+//
+// PSEUDOCODE TỔNG QUAN:
+//   1. Kiểm tra file tồn tại, outputDirectory hợp lệ -> đọc header bằng SKCodec (chưa decode pixel).
+//   2. Tính kích thước sau xoay (orientation) -> chặn sớm nếu vượt MaxDimension / MaxPixels.
+//   3. Decode toàn bộ pixel sang Rgba8888 (bảo toàn alpha nếu có).
+//   4. Chỉ khi Strategy == Adaptive VÀ origin == TopLeft -> gọi ImagePreserveInspector.Inspect.
+//   5. BuildPlan(): Fixed (mỗi role 1 output) hoặc Adaptive (gộp role trùng kích thước, giữ quality cao nhất).
+//   6. Áp dụng orientation transform nếu cần -> thực thi từng slot (resize/encode/so sánh preserve).
+//   7. ValidateActualOutputsMatchPlan(): đủ và không trùng lặp role coverage. Lỗi -> best-effort xóa file dở.
 public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options) : IImageProcessor
 {
     private const string WebpContentType = "image/webp";
@@ -88,9 +99,9 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
 
         // Chỉ Adaptive Strategy mới cho phép cân nhắc giữ nguyên source.
         // Source không được yêu cầu orientation transform và phải vượt qua
-        // Conservative Preserve Inspection.
+        // ImagePreserveInspector (kiểm tra allowlist chunk, CRC và EOF).
         var preserveCheck = strategy == ImageProcessingStrategy.Adaptive && origin == SKEncodedOrigin.TopLeft
-            ? ConservativePreserveInspector.Inspect(sourceFilePath, codec)
+            ? ImagePreserveInspector.Inspect(sourceFilePath, codec)
             : new PreserveInspectionResult(
                 false,
                 strategy == ImageProcessingStrategy.Fixed ? "Fixed profile always encodes WebP." : $"Orientation transform required ({origin}).",
@@ -219,7 +230,7 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
                 h = Math.Max(1, (int)Math.Round(orientedHeight * ((double)spec.MaxWidth / orientedWidth)));
             }
 
-            ImageRoleFlagsExtensions.TryParseLogicalRole(spec.Role, out var roleFlag);
+            _ = ImageRoleFlagsExtensions.TryParseLogicalRole(spec.Role, out var roleFlag);
             return new { spec.Role, RoleFlag = roleFlag, spec.Quality, spec.IsRequired, Width = w, Height = h };
         }).ToList();
 
@@ -419,6 +430,7 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
         }
     }
 
+    // Resize (không upscale) và encode 1 variant WebP cho profile Fixed.
     private static ImageVariantOutput EncodeVariant(
         SKBitmap source,
         ImageVariantSpec spec,
@@ -478,12 +490,14 @@ public sealed class SkiaImageProcessor(IOptions<ImageProcessingOptions> options)
         }
     }
 
+    // Kiểm tra mã EXIF orientation có làm hoán đổi chiều rộng/cao (xoay 90° / 270°) hay không.
     private static bool IsOrientationSwappingDimensions(SKEncodedOrigin origin) =>
         origin is SKEncodedOrigin.LeftTop
             or SKEncodedOrigin.RightTop
             or SKEncodedOrigin.RightBottom
             or SKEncodedOrigin.LeftBottom;
 
+    // Vẽ lại bitmap theo đúng EXIF orientation về trạng thái hiển thị chuẩn (TopLeft).
     private static SKBitmap ApplyOrientation(SKBitmap raw, SKEncodedOrigin origin, SKAlphaType alphaType)
     {
         var w = raw.Width;

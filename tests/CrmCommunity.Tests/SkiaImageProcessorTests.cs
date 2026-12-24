@@ -314,7 +314,7 @@ public sealed class SkiaImageProcessorTests : IDisposable
         Assert.True(cleanRes.IsSuccess, cleanRes.FailureReason);
         Assert.True(cleanRes.Plan!.CanonicalPreserveEligible);
 
-        // Inject tEXt chunk into PNG -> ConservativePreserveInspector must reject preservation and fall back to WebP transform
+        // Inject tEXt chunk into PNG -> ImagePreserveInspector must reject preservation and fall back to WebP transform
         var pngWithText = Path.Combine(_tempRoot, "meta-text.png");
         InjectPngTextChunkBeforeIend(cleanTinyPng, pngWithText, "Comment", "secret-meta");
         var metaRes = await processor.ProcessAsync(pngWithText, Path.Combine(_tempRoot, "out-meta-png"), ImageProcessingStrategy.Adaptive);
@@ -331,7 +331,7 @@ public sealed class SkiaImageProcessorTests : IDisposable
         Assert.False(trailRes.Plan!.CanonicalPreserveEligible);
         Assert.Equal("image/webp", Assert.Single(trailRes.Variants).ContentType);
 
-        // Corrupt PNG chunk CRC -> ConservativePreserveInspector rejects preservation and SKCodec rejects corrupt CRC
+        // Corrupt PNG chunk CRC -> ImagePreserveInspector rejects preservation and SKCodec rejects corrupt CRC
         var pngBadCrc = Path.Combine(_tempRoot, "badcrc.png");
         var badCrcBytes = (byte[])origBytes.Clone();
         badCrcBytes[^2] ^= 0xFF; // flip byte inside 4-byte IEND CRC-32
@@ -339,7 +339,7 @@ public sealed class SkiaImageProcessorTests : IDisposable
         using (var badCrcCodec = SKCodec.Create(pngBadCrc))
         {
             Assert.NotNull(badCrcCodec);
-            var badCrcCheck = ConservativePreserveInspector.Inspect(pngBadCrc, badCrcCodec!);
+            var badCrcCheck = ImagePreserveInspector.Inspect(pngBadCrc, badCrcCodec!);
             Assert.False(badCrcCheck.IsEligible);
             Assert.Contains("CRC-32", badCrcCheck.Reason, StringComparison.Ordinal);
         }

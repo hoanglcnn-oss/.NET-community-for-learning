@@ -2,6 +2,7 @@ using CrmCommunity.Web.Options;
 
 namespace CrmCommunity.Web.Services.Processing;
 
+// Phân loại cấu trúc PDF để quyết định cho phép tối ưu hay bắt buộc giữ nguyên bản gốc/từ chối.
 public enum PdfClassification
 {
     Ordinary = 0,
@@ -13,12 +14,14 @@ public enum PdfClassification
     InvalidOrCorrupt = 6
 }
 
+// Thông tin hình học của 1 trang PDF (MediaBox, CropBox, góc xoay Rotation).
 public sealed record PdfPageGeometry(
     int PageNumber,
     double[] MediaBox,
     double[] CropBox,
     int Rotation);
 
+// Kết quả kiểm tra cấu trúc & bảo mật PDF (mã hóa, form, chữ ký, action nguy hiểm, file nhúng, exit code qpdf).
 public sealed record PdfStructuralInspection(
     bool IsValid,
     PdfClassification Classification,
@@ -33,6 +36,7 @@ public sealed record PdfStructuralInspection(
     string? Detail,
     IReadOnlyList<PdfPageGeometry>? PageGeometries = null);
 
+// Kết quả xử lý PDF theo DocumentProcessingPolicy (có giữ nguyên bản gốc hay đã chạy subprocess tối ưu, file output & hash).
 public sealed record DocumentProcessingResult(
     bool IsSuccess,
     string? FailureReason,
@@ -72,12 +76,15 @@ public sealed record DocumentProcessingResult(
             Inspection: inspection);
 }
 
+// Hợp đồng bộ xử lý tài liệu PDF: tách riêng bước kiểm tra cấu trúc (chỉ-đọc) và bước xử lý theo policy.
 public interface IDocumentProcessor
 {
+    // Kiểm tra cấu trúc & an toàn PDF (chỉ-đọc, không tạo file output).
     Task<PdfStructuralInspection> InspectAsync(
         string sourceFilePath,
         CancellationToken cancellationToken = default);
 
+    // Xử lý PDF theo DocumentProcessingPolicy (giữ nguyên bản gốc hoặc tối ưu tùy kết quả phân loại).
     Task<DocumentProcessingResult> ProcessAsync(
         string sourceFilePath,
         string outputDirectory,

@@ -1,5 +1,6 @@
 namespace CrmCommunity.Web.Services.Processing;
 
+// Kế hoạch encode cho 1 mức chất lượng video (độ phân giải, bitrate video/audio, target FPS).
 public sealed record VideoRenditionPlan(
     string Name,
     int Width,
@@ -9,11 +10,13 @@ public sealed record VideoRenditionPlan(
     int? AudioBitrateKbps,
     double TargetFps);
 
+// Thông tin 1 segment HLS đã xuất ra (đường dẫn tương đối, dung lượng byte, thời lượng giây).
 public sealed record VideoHlsSegment(
     string RelativePath,
     long SizeBytes,
     double DurationSeconds);
 
+// Kết quả 1 rendition HLS hoàn chỉnh (playlist con + danh sách segment + tổng thời lượng).
 public sealed record VideoHlsRenditionOutput(
     string Name,
     int Width,
@@ -25,6 +28,7 @@ public sealed record VideoHlsRenditionOutput(
     IReadOnlyList<VideoHlsSegment> Segments,
     double TotalDurationSeconds);
 
+// Tổng kết 1 lần transcode video (poster, master playlist, danh sách rendition HLS, tổng byte và thời gian chạy).
 public sealed record VideoProcessingResult(
     bool IsSuccess,
     string? FailureCode,
@@ -65,8 +69,10 @@ public sealed record VideoProcessingResult(
             ElapsedMs: elapsedMs);
 }
 
+// Hợp đồng bộ xử lý video: nhận file nguồn + thư mục đích -> xuất poster + master/rendition HLS playlist & segments.
 public interface IVideoProcessor
 {
+    // Transcode video; truyền sẵn existingInspection nếu đã inspect trước đó để tránh probe lặp lại.
     Task<VideoProcessingResult> ProcessAsync(
         string sourceFilePath,
         string outputDirectory,

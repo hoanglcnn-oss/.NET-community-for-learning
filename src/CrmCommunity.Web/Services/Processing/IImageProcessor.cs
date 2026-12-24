@@ -3,6 +3,7 @@ using CrmCommunity.Web.Options;
 
 namespace CrmCommunity.Web.Services.Processing;
 
+// Mô tả 1 slot output dự kiến trong kế hoạch xử lý ảnh (role chính, các role gộp chung, kích thước/quality đích).
 public sealed record PlannedImageSlot(
     string CanonicalRole,
     ImageRoleFlags CoveredRoles,
@@ -13,6 +14,7 @@ public sealed record PlannedImageSlot(
     bool IsRequired,
     string Reason);
 
+// Kế hoạch xử lý ảnh trước khi encode: kích thước sau xoay, quyền giữ nguyên bản gốc và danh sách slot output.
 public sealed record ImageProcessingPlan(
     ImageProcessingStrategy Strategy,
     int OrientedWidth,
@@ -23,6 +25,7 @@ public sealed record ImageProcessingPlan(
     IReadOnlyList<string> AllowedOutputFormats,
     IReadOnlyList<PlannedImageSlot> Slots);
 
+// Kết quả 1 file biến thể ảnh đã xuất ra đĩa (đường dẫn, kích thước, hash SHA-256, role được phủ).
 public sealed record ImageVariantOutput(
     string Role,
     string ObjectPath,
@@ -37,6 +40,7 @@ public sealed record ImageVariantOutput(
     string SelectionKind = "TransformedVariant",
     string? DecisionReason = null);
 
+// Tổng kết 1 lần xử lý ảnh (thành công/thất bại, thông tin ảnh gốc, danh sách variant và thống kê số lần encode).
 public sealed record ImageProcessingResult(
     bool IsSuccess,
     string? FailureReason,
@@ -54,13 +58,16 @@ public sealed record ImageProcessingResult(
         new(false, reason, 0, 0, false, null, []);
 }
 
+// Hợp đồng bộ xử lý ảnh: nhận file nguồn + thư mục đích -> xuất các biến thể ảnh theo chiến lược.
 public interface IImageProcessor
 {
+    // Xử lý ảnh theo chiến lược mặc định (Fixed).
     Task<ImageProcessingResult> ProcessAsync(
         string sourceFilePath,
         string outputDirectory,
         CancellationToken cancellationToken = default);
 
+    // Xử lý ảnh theo strategy chỉ định (mặc định chỉ hỗ trợ Fixed; strategy khác phải override hoặc sẽ throw NotSupportedException).
     Task<ImageProcessingResult> ProcessAsync(
         string sourceFilePath,
         string outputDirectory,

@@ -16,6 +16,10 @@ public sealed class FfprobeVideoInspector : IVideoInspector
         _options = options.Value;
     }
 
+    /*  - Kiểm tra file tồn tại, không rỗng và không vượt giới hạn dung lượng.
+        - Gọi ffprobe để đọc thông tin video.
+        - Kiểm soát timeout và lỗi subprocess.
+        - Chuyển JSON thu được cho ParseFfprobeJson().*/
     public async Task<VideoInspectionResult> InspectAsync(string sourceFilePath, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(sourceFilePath) || !File.Exists(sourceFilePath))

@@ -70,6 +70,19 @@ public sealed record RetentionExpirySummary(
     int AttachmentsReleased,
     int ResourcesMovedToPendingDeletion);
 
+/*  Quản lý vòng đời logic trong Database — tuyệt đối KHÔNG xóa file vật lý trên S3.
+
+    Vòng đời trạng thái:
+    - Attachment : Active <-> SoftDeleted (trong RecoveryPeriod) -> Released
+    - Resource   : Ready <-> PendingDeletion
+                    (hết Active -> PendingDeletion; Restore -> quay lại Ready;
+                    Deleting / Deleted / Unavailable -> chặn mọi mutation)
+
+    Mẫu xử lý bất biến (Shared Pattern cho các hàm mutate / đánh giá dưới lock):
+    1. Mở transaction ReadCommitted & lock Resource (LockResourceByIdAsync).
+    2. Load lại danh sách Attachment mới nhất (detach bản cũ trong ChangeTracker — REV-5A-01).
+    3. Lazy-materialize mọi Attachment SoftDeleted đã quá RetainUntilUtc -> Released.
+    4. CommitIfDirtyAsync: kể cả khi thao tác chính bị từ chối, các bản ghi vừa hết hạn vẫn được commit.*/
 public sealed class ResourceLifecycleService(
     ResourceLabDbContext db,
     ResourceRegistryService registry,
@@ -78,6 +91,14 @@ public sealed class ResourceLifecycleService(
 {
     private readonly LifecycleOptions _options = options.Value;
 
+    // Xóa mềm Attachment + thiết lập thời hạn khôi phục (RecoveryPeriod).
+    // PSEUDOCODE:
+    //   Tìm Resource -> lock Resource -> materialize các SoftDeleted đã hết hạn
+    //   Chặn nếu Resource Deleting/Deleted/Unavailable; bỏ qua nếu target đã Released/SoftDeleted
+    //   IF RecoveryPeriod == 0 -> chuyển thẳng Released
+    //   ELSE                   -> chuyển SoftDeleted, RetainUntilUtc = now + RecoveryPeriod
+    //   IF Resource đang Ready và không còn Attachment Active -> Resource = PendingDeletion
+    //   Commit & trả kết quả.
     public async Task<AttachmentMutationResult> SoftDeleteAttachmentAsync(
         Guid attachmentId,
         CancellationToken ct = default)
@@ -203,6 +224,14 @@ public sealed class ResourceLifecycleService(
             target.RetainUntilUtc);
     }
 
+    // Khôi phục Attachment từ SoftDeleted về Active.
+    // PSEUDOCODE:
+    //   Tìm Resource -> lock Resource -> materialize các SoftDeleted đã hết hạn
+    //   Chặn nếu Resource Deleting/Deleted/Unavailable (ResourceNotRestorable)
+    //   IF target == Released -> phân biệt ExpiredAndReleased (vừa hết hạn ở lần chạy này) vs CannotRestoreReleased
+    //   IF target == Active   -> AlreadyActive
+    //   ELSE -> chuyển Active (xóa SoftDeletedAtUtc/RetainUntilUtc); nếu Resource đang PendingDeletion -> kéo về Ready
+    //   Commit & trả kết quả.
     public async Task<AttachmentMutationResult> RestoreAttachmentAsync(
         Guid attachmentId,
         CancellationToken ct = default)
@@ -300,7 +329,14 @@ public sealed class ResourceLifecycleService(
             target.Status,
             resource.Status);
     }
-
+    // Giải phóng reference, từ bỏ khả năng khôi phục trực tiếp (hỗ trợ bỏ qua retention bằng allowEarlyRelease).
+    // PSEUDOCODE:
+    //   Tìm Resource -> lock Resource -> materialize các SoftDeleted đã hết hạn
+    //   Chặn nếu Resource Deleting/Deleted/Unavailable
+    //   IF target đã Released -> vẫn kiểm tra kéo Ready -> PendingDeletion, CommitIfDirtyAsync
+    //   IF !allowEarlyRelease -> trả EarlyReleaseForbidden (yêu cầu quyền owner)
+    //   ELSE -> chuyển Released (RetainUntilUtc = null, ReleasedAtUtc = now)
+    //           + kiểm tra kéo Ready -> PendingDeletion -> Commit & trả Released.
     public async Task<AttachmentMutationResult> ReleaseAttachmentAsync(
         Guid attachmentId,
         bool allowEarlyRelease,
@@ -404,6 +440,11 @@ public sealed class ResourceLifecycleService(
             resource.Status);
     }
 
+    // Bật/tắt Hold trên Resource để bảo vệ khỏi GC.
+    // PSEUDOCODE:
+    //   Lock Resource trong transaction ReadCommitted
+    //   IF không tồn tại -> NotFound; IF Deleting/Deleted -> Rollback & từ chối sửa Hold
+    //   Cập nhật IsOnHold, HoldUntilUtc (null nếu tắt), HoldReason (trim hoặc null) -> Commit & trả kết quả.
     public async Task<ResourceHoldResult> SetResourceHoldAsync(
         Guid resourceId,
         bool isOnHold,
@@ -450,6 +491,13 @@ public sealed class ResourceLifecycleService(
             resource.HoldUntilUtc);
     }
 
+    // Batch quét và kết thúc retention cho các Attachment SoftDeleted đã quá hạn (để Resource có thể được GC).
+    // PSEUDOCODE:
+    //   Tìm distinct ResourceId có Attachment SoftDeleted và RetainUntilUtc <= now (AsNoTracking)
+    //   Với mỗi ResourceId:
+    //     Lock Resource -> load fresh attachments -> materialize SoftDeleted quá hạn
+    //     -> kiểm tra kéo Ready -> PendingDeletion
+    //     -> có thay đổi thì Commit & cộng dồn summary, không thì Rollback.
     public async Task<RetentionExpirySummary> ExpireRetainedAttachmentsAsync(CancellationToken ct = default)
     {
         var now = timeProvider.GetUtcNow();
@@ -500,6 +548,12 @@ public sealed class ResourceLifecycleService(
         return new RetentionExpirySummary(resourcesScanned, attachmentsReleased, movedToPendingDeletion);
     }
 
+    // Đánh giá Resource có đủ điều kiện để đưa vào GC hay không (trả về GcBlockReason đầu tiên chặn lại).
+    // PSEUDOCODE:
+    //   Lock Resource -> load fresh attachments -> materialize SoftDeleted quá hạn
+    //   -> kiểm tra kéo Ready -> PendingDeletion -> CommitIfDirtyAsync
+    //   Tính: activeCount, retainedSoftDeleted, activeJobCount (Queued/Running), hasActiveHold
+    //   Duyệt theo thứ tự ưu tiên 6 guard bên dưới -> không vướng guard nào thì Eligible.
     public async Task<GcEligibilityResult> EvaluateGcEligibilityAsync(
         Guid resourceId,
         CancellationToken ct = default)
@@ -532,6 +586,7 @@ public sealed class ResourceLifecycleService(
         var hasActiveHold = resource.IsOnHold &&
                             (!resource.HoldUntilUtc.HasValue || resource.HoldUntilUtc.Value > now);
 
+        // IF Status không phải PendingDeletion hoặc Failed -> StatusNotEligible
         if (resource.Status is not (ResourceStatus.PendingDeletion or ResourceStatus.Failed))
         {
             return new GcEligibilityResult(
@@ -544,6 +599,7 @@ public sealed class ResourceLifecycleService(
                 hasActiveHold);
         }
 
+        // IF còn Attachment đang Active -> HasActiveReferences
         if (activeCount > 0)
         {
             return new GcEligibilityResult(
@@ -556,6 +612,7 @@ public sealed class ResourceLifecycleService(
                 hasActiveHold);
         }
 
+        // IF còn Attachment SoftDeleted chưa hết hạn retention -> HasRetainedReferences (kèm mốc max RetainUntilUtc)
         if (retainedSoftDeleted.Count > 0)
         {
             var maxRetainUntil = retainedSoftDeleted.Max(a => a.RetainUntilUtc);
@@ -570,6 +627,7 @@ public sealed class ResourceLifecycleService(
                 maxRetainUntil);
         }
 
+        // IF Resource đang bị Hold còn hiệu lực -> OnHold (kèm HoldUntilUtc)
         if (hasActiveHold)
         {
             return new GcEligibilityResult(
@@ -583,6 +641,7 @@ public sealed class ResourceLifecycleService(
                 resource.HoldUntilUtc);
         }
 
+        // IF còn job Queued/Running liên quan tới Resource -> HasConflictingJob
         if (activeJobCount > 0)
         {
             return new GcEligibilityResult(
@@ -595,6 +654,7 @@ public sealed class ResourceLifecycleService(
                 hasActiveHold);
         }
 
+        // IF Resource ở trạng thái Failed nhưng chưa đủ FailedGracePeriod -> FailedGracePeriodNotElapsed
         if (resource.Status == ResourceStatus.Failed)
         {
             var eligibleAfter = resource.UpdatedAtUtc + _options.FailedGracePeriod;
@@ -612,6 +672,7 @@ public sealed class ResourceLifecycleService(
             }
         }
 
+        // ELSE: vượt qua toàn bộ 6 guard -> đủ điều kiện GC (IsEligible = true)
         return new GcEligibilityResult(
             true,
             GcBlockReason.None,
@@ -622,6 +683,7 @@ public sealed class ResourceLifecycleService(
             hasActiveHold);
     }
 
+    // Tra ResourceId của Attachment (AsNoTracking, trả null nếu không tồn tại).
     private Task<Guid?> FindResourceIdForAttachmentAsync(Guid attachmentId, CancellationToken ct) =>
         db.Attachments
             .AsNoTracking()
@@ -629,6 +691,7 @@ public sealed class ResourceLifecycleService(
             .Select(a => (Guid?)a.ResourceId)
             .FirstOrDefaultAsync(ct);
 
+    // Detach các ResourceAttachment cũ trong ChangeTracker rồi load lại bản mới nhất dưới lock (tránh đọc stale state).
     private async Task<List<ResourceAttachment>> LoadFreshAttachmentsLockedAsync(
         Guid resourceId,
         CancellationToken ct)
@@ -646,6 +709,7 @@ public sealed class ResourceLifecycleService(
             .ToListAsync(ct);
     }
 
+    // Chuyển tại chỗ mọi Attachment SoftDeleted đã quá RetainUntilUtc sang Released và trả về số lượng + tập ID đã đổi.
     private static (int ReleasedCount, HashSet<Guid> ReleasedIds) MaterializeExpiredSoftDeleted(
         Resource resource,
         List<ResourceAttachment> attachments,
@@ -669,6 +733,7 @@ public sealed class ResourceLifecycleService(
         return (releasedIds.Count, releasedIds);
     }
 
+    // Nếu Resource đang Ready và không còn Attachment Active nào -> chuyển sang PendingDeletion và trả true.
     private static bool TransitionReadyToPendingDeletionIfNoActive(
         Resource resource,
         List<ResourceAttachment> attachments,
@@ -686,6 +751,7 @@ public sealed class ResourceLifecycleService(
         return false;
     }
 
+    // Commit transaction nếu có thay đổi (isDirty == true), ngược lại Rollback.
     private async Task CommitIfDirtyAsync(
         bool isDirty,
         Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction tx,

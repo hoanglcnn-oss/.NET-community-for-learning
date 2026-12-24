@@ -1,5 +1,6 @@
 namespace CrmCommunity.Web.Services.Processing;
 
+// Lý do từ chối khi kiểm tra file video đầu vào trước bước transcode.
 public enum VideoInspectionFailureReason
 {
     None = 0,
@@ -16,6 +17,7 @@ public enum VideoInspectionFailureReason
     ProbeFailed = 11
 }
 
+// Metadata kỹ thuật sau khi probe video (raw vs EffectiveWidth/Height đã áp dụng Rotation, VFR, thông tin stream audio).
 public sealed record VideoInspectionResult(
     bool IsValid,
     VideoInspectionFailureReason FailureReason,
@@ -77,7 +79,9 @@ public sealed record VideoInspectionResult(
             AudioBitrateBps: null);
 }
 
+// Hợp đồng bộ kiểm tra video đầu vào: probe & validate file trước khi đưa vào IVideoProcessor.
 public interface IVideoInspector
 {
+    // Đọc metadata và xác thực điều kiện hợp lệ của file video nguồn (chỉ-đọc).
     Task<VideoInspectionResult> InspectAsync(string sourceFilePath, CancellationToken ct = default);
 }

@@ -44,6 +44,31 @@ public sealed record OrphanDiscoveryReport(
     long CandidateOrphanTotalBytes,
     IReadOnlyList<OrphanDiscoveredItem> Items);
 
+/*  Bài toán: S3 đang lưu những object nào mà Database không còn quản lý?
+
+    Tại sao không thể cứ thấy thiếu record trong DB là kết luận Orphan ngay?
+    Worker có thể vừa PUT object lên S3 nhưng chưa cập nhật inventory hoặc gặp lỗi
+    giữa quá trình publication. Hai lần quét giúp phát hiện object xuất hiện, biến mất
+    hoặc thay đổi metadata giữa hai thời điểm quan sát.
+
+    PSEUDOCODE TỔNG QUAN (strictly read-only — không xóa S3, không sửa DB):
+    Pass 1: Liệt kê object trong phạm vi S3 cần kiểm tra (có trần maxObjects; lỗi -> trả Incomplete)
+    Chờ OrphanReverifyDelay
+    Pass 2: Liệt kê lại object (lỗi -> trả Incomplete)
+    Đọc chỉ-đọc từ DB (AsNoTracking, chunk 500): ResourceObjects, Resources, Active Jobs
+
+    Với mỗi object trong Pass 1 UNION Pass 2:
+        Nếu chỉ xuất hiện ở 1 lần scan hoặc metadata thay đổi  -> ProtectedInFlightOrGrace
+        Ngược lại nếu có ResourceObject tương ứng              -> ConfirmedTracked
+        Ngược lại nếu thiếu LastModifiedUtc hoặc chưa đủ
+        OrphanGracePeriod                                     -> ProtectedInFlightOrGrace
+        Ngược lại nếu không parse được ResourceId chuẩn        -> UnparseableOrForeignKey
+        Ngược lại nếu Resource Pending hoặc còn Active Job     -> ProtectedInFlightOrGrace
+        Ngược lại nếu Resource vẫn tồn tại                     -> ExistingResourceMissingInventory
+        Ngược lại                                              -> CandidateOrphan
+
+    Tổng hợp số lượng theo Classification & tổng byte CandidateOrphans -> trả báo cáo Dry-Run.
+    Lưu ý: OrphanGracePeriod là ngưỡng chờ đối soát orphan, khác với RecoveryPeriod của Attachment.*/
 public sealed class OrphanDiscoveryService(
     ResourceLabDbContext db,
     IObjectStorageAdapter storage,
@@ -64,6 +89,9 @@ public sealed class OrphanDiscoveryService(
         int? maxObjectsOverride = null,
         CancellationToken ct = default)
     {
+        // [BƯỚC 1] Validate cấu hình & chốt giới hạn số object tối đa.
+        // IF options invalid OR maxObjectsOverride < 1 -> throw.
+        // maxObjects = min(override, _options.OrphanScanMaxObjects).
         _options.Validate();
 
         if (maxObjectsOverride.HasValue && maxObjectsOverride.Value < 1)
@@ -79,6 +107,8 @@ public sealed class OrphanDiscoveryService(
         var effectivePrefix = ResolveEffectivePrefix(subPrefix);
         var startedAt = timeProvider.GetUtcNow();
 
+        // [BƯỚC 2] Quét S3 lần 1 (Pass 1).
+        // TRY list objects -> IF exception (không phải caller cancel) -> RETURN báo cáo Incomplete.
         StorageObjectListResult pass1;
         try
         {
@@ -94,6 +124,9 @@ public sealed class OrphanDiscoveryService(
             return BuildIncompleteErrorReport(startedAt, timeProvider.GetUtcNow(), effectivePrefix, $"Pass 1 scan failed: {ex.Message}", 0, 0);
         }
 
+        // [BƯỚC 3] Chờ OrphanReverifyDelay rồi quét S3 lần 2 (Pass 2) để lọc object đang biến động.
+        // IF delay > 0 -> await Delay(OrphanReverifyDelay).
+        // TRY list objects -> IF exception (không phải caller cancel) -> RETURN báo cáo Incomplete.
         if (_options.OrphanReverifyDelay > TimeSpan.Zero)
         {
             await Task.Delay(_options.OrphanReverifyDelay, timeProvider, ct);
@@ -114,6 +147,9 @@ public sealed class OrphanDiscoveryService(
             return BuildIncompleteErrorReport(startedAt, timeProvider.GetUtcNow(), effectivePrefix, $"Pass 2 scan failed: {ex.Message}", pass1.Objects.Count, 0);
         }
 
+        // [BƯỚC 4] Kiểm tra cờ bị cắt (IsTruncated) & gộp toàn bộ key từ Pass 1 + Pass 2.
+        // isIncomplete = pass1.IsTruncated OR pass2.IsTruncated
+        // allKeys = sorted(keys(pass1) UNION keys(pass2))
         var isIncomplete = pass1.IsTruncated || pass2.IsTruncated;
         var incompleteReason = isIncomplete
             ? $"Scan hit object limit ({maxObjects}) on {(pass1.IsTruncated && pass2.IsTruncated ? "Pass 1 & Pass 2" : pass1.IsTruncated ? "Pass 1" : "Pass 2")}; results are NOT a full-prefix scan."
@@ -128,6 +164,11 @@ public sealed class OrphanDiscoveryService(
 
         var allKeys = pass1Map.Keys.Union(pass2Map.Keys, StringComparer.Ordinal).OrderBy(k => k, StringComparer.Ordinal).ToList();
 
+        // [BƯỚC 5] Đối chiếu chỉ-đọc với SQL (AsNoTracking, chia chunk 500 tránh trần 2100 tham số).
+        // 5a. trackedKeys          = SELECT ObjectKey FROM ResourceObjects WHERE ObjectKey IN (allKeys)
+        // 5b. parsedIdsByKey       = parse ResourceId chuẩn từ từng objectKey
+        // 5c. resourceStatuses     = SELECT Id, Status FROM Resources WHERE Id IN (distinctResourceIds)
+        // 5d. activeJobResourceIds = SELECT DISTINCT ResourceId FROM ResourceJobs WHERE Status IN (Queued, Running)
         // Read-only SQL recheck (AsNoTracking, chunked to stay well under SQL Server 2100-parameter cap).
         var trackedKeys = await LoadTrackedKeysAsync(allKeys, ct);
 
@@ -149,12 +190,14 @@ public sealed class OrphanDiscoveryService(
         var now = timeProvider.GetUtcNow();
         var items = new List<OrphanDiscoveredItem>(allKeys.Count);
 
+        // [BƯỚC 6] Phân loại từng object theo cây quyết định (Decision Tree).
         foreach (var key in allKeys)
         {
             var inPass1 = pass1Map.TryGetValue(key, out var obj1);
             var inPass2 = pass2Map.TryGetValue(key, out var obj2);
             var parsedId = parsedIdsByKey[key];
 
+            // IF chỉ xuất hiện ở 1 trong 2 lần quét (mới upload hoặc vừa bị xóa) -> ProtectedInFlightOrGrace
             if (!inPass1 || !inPass2)
             {
                 var presentObj = (inPass2 ? obj2 : obj1)!;
@@ -169,6 +212,7 @@ public sealed class OrphanDiscoveryService(
                 continue;
             }
 
+            // IF metadata (SizeBytes, LastModifiedUtc, ETag) thay đổi giữa Pass 1 và Pass 2 -> ProtectedInFlightOrGrace
             if (!AreIdenticalAcrossPasses(obj1!, obj2!))
             {
                 items.Add(new OrphanDiscoveredItem(
@@ -184,6 +228,7 @@ public sealed class OrphanDiscoveryService(
 
             var stableObj = obj2!;
 
+            // IF key tồn tại trong bảng ResourceObjects -> ConfirmedTracked
             if (trackedKeys.Contains(key))
             {
                 items.Add(new OrphanDiscoveredItem(
@@ -197,6 +242,7 @@ public sealed class OrphanDiscoveryService(
                 continue;
             }
 
+            // IF thiếu LastModifiedUtc (không xác minh được grace period) -> ProtectedInFlightOrGrace
             // REV-5C-01: Missing LastModifiedUtc cannot verify grace period -> protect, never CandidateOrphan.
             if (stableObj.LastModifiedUtc == DateTimeOffset.MinValue)
             {
@@ -211,6 +257,7 @@ public sealed class OrphanDiscoveryService(
                 continue;
             }
 
+            // IF tuổi object < OrphanGracePeriod (còn trong thời gian ân hạn) -> ProtectedInFlightOrGrace
             var age = now - stableObj.LastModifiedUtc;
             if (age < _options.OrphanGracePeriod)
             {
@@ -225,6 +272,7 @@ public sealed class OrphanDiscoveryService(
                 continue;
             }
 
+            // IF key không đúng định dạng canonical (không parse được ResourceId) -> UnparseableOrForeignKey
             if (!parsedId.HasValue)
             {
                 items.Add(new OrphanDiscoveredItem(
@@ -241,6 +289,7 @@ public sealed class OrphanDiscoveryService(
             var hasActiveJob = activeJobResourceIds.Contains(parsedId.Value);
             var hasResourceRow = resourceStatuses.TryGetValue(parsedId.Value, out var resStatus);
 
+            // IF ResourceId có job Queued/Running HOẶC Resource đang Pending -> ProtectedInFlightOrGrace
             if (hasActiveJob || (hasResourceRow && resStatus == ResourceStatus.Pending))
             {
                 items.Add(new OrphanDiscoveredItem(
@@ -256,6 +305,7 @@ public sealed class OrphanDiscoveryService(
                 continue;
             }
 
+            // IF Resource tồn tại trong DB nhưng thiếu dòng ResourceObject -> ExistingResourceMissingInventory
             if (hasResourceRow)
             {
                 items.Add(new OrphanDiscoveredItem(
@@ -269,6 +319,7 @@ public sealed class OrphanDiscoveryService(
                 continue;
             }
 
+            // ELSE: ổn định qua 2 lần quét, quá grace period, không có trong ResourceObjects/Resources/active jobs -> CandidateOrphan
             items.Add(new OrphanDiscoveredItem(
                 key,
                 stableObj.SizeBytes,
@@ -279,6 +330,7 @@ public sealed class OrphanDiscoveryService(
                 "Absent from ResourceObjects/Resources/active jobs across two identical passes past OrphanGracePeriod (dry-run candidate only)."));
         }
 
+        // [BƯỚC 7] Tổng hợp số liệu & trả báo cáo Dry-Run (không xóa S3).
         var completedAt = timeProvider.GetUtcNow();
         var candidateItems = items.Where(i => i.Classification == OrphanClassification.CandidateOrphan).ToList();
 
@@ -302,6 +354,7 @@ public sealed class OrphanDiscoveryService(
             Items: items);
     }
 
+    // Chuẩn hóa prefix quét: rỗng -> BasePrefix; nếu subPrefix bắt đầu bằng '/' -> throw; kiểm tra qua boundaryGuard.
     private string ResolveEffectivePrefix(string? subPrefix)
     {
         if (string.IsNullOrEmpty(subPrefix))
@@ -317,6 +370,7 @@ public sealed class OrphanDiscoveryService(
         return boundaryGuard.EnsureListPrefix(boundaryGuard.BasePrefix + subPrefix);
     }
 
+    // So sánh 2 snapshot của cùng object giữa Pass 1 & Pass 2: khớp Key, SizeBytes, LastModifiedUtc (và ETag nếu có).
     private static bool AreIdenticalAcrossPasses(StorageObjectSummary a, StorageObjectSummary b)
     {
         if (!string.Equals(a.Key, b.Key, StringComparison.Ordinal) ||
@@ -334,6 +388,7 @@ public sealed class OrphanDiscoveryService(
         return true;
     }
 
+    // Parse ResourceId từ objectKey: check boundary -> tách >= 5 segments -> map resourceType & Guid("N") -> rebuild bằng keyBuilder phải khớp nguyên gốc, sai/lỗi thì trả null.
     private Guid? TryParseCanonicalResourceId(string objectKey)
     {
         try
@@ -377,6 +432,7 @@ public sealed class OrphanDiscoveryService(
         }
     }
 
+    // Load tập ObjectKey đang có trong ResourceObjects (chỉ-đọc, chia chunk SqlInChunkSize = 500).
     private async Task<HashSet<string>> LoadTrackedKeysAsync(List<string> allKeys, CancellationToken ct)
     {
         var result = new HashSet<string>(StringComparer.Ordinal);
@@ -398,6 +454,7 @@ public sealed class OrphanDiscoveryService(
         return result;
     }
 
+    // Load map ResourceId -> ResourceStatus từ bảng Resources (chỉ-đọc, chia chunk SqlInChunkSize = 500).
     private async Task<Dictionary<Guid, ResourceStatus>> LoadResourceStatusesAsync(List<Guid> ids, CancellationToken ct)
     {
         var result = new Dictionary<Guid, ResourceStatus>();
@@ -419,6 +476,7 @@ public sealed class OrphanDiscoveryService(
         return result;
     }
 
+    // Load tập ResourceId đang có job Queued hoặc Running trong ResourceJobs (chỉ-đọc, chia chunk SqlInChunkSize = 500).
     private async Task<HashSet<Guid>> LoadActiveJobResourceIdsAsync(List<Guid> ids, CancellationToken ct)
     {
         var result = new HashSet<Guid>();
@@ -443,6 +501,7 @@ public sealed class OrphanDiscoveryService(
         return result;
     }
 
+    // Dựng báo cáo lỗi Incomplete (IsIncomplete = true, toàn bộ counter = 0, Items rỗng) khi Pass 1 hoặc Pass 2 thất bại.
     private static OrphanDiscoveryReport BuildIncompleteErrorReport(
         DateTimeOffset startedAt,
         DateTimeOffset completedAt,

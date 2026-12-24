@@ -5,17 +5,23 @@ using SkiaSharp;
 
 namespace CrmCommunity.Web.Services.Processing;
 
+// Kết quả kiểm tra tính an toàn để quyết định có được giữ nguyên file ảnh gốc (không re-encode) hay không.
 public sealed record PreserveInspectionResult(
     bool IsEligible,
     string Reason,
     string? VerifiedMimeType,
     string? VerifiedExtension);
 
-/// <summary>
-/// Strict container/chunk/CRC validator for conservative canonical source preservation.
-/// Only clean, single-frame PNG and WebP files without metadata or unknown/trailing payloads are eligible.
-/// </summary>
-public static class ConservativePreserveInspector
+// Bộ kiểm tra container/chunk/CRC nghiêm ngặt cho chính sách giữ nguyên ảnh gốc (canonical preserve).
+// Chỉ chấp nhận ảnh PNG và WebP đơn khung (single-frame), sạch metadata, không có chunk lạ
+// hoặc byte dư (trailing payload) sau kết thúc file.
+//
+// PSEUDOCODE:
+//   IF FrameCount > 1 -> từ chối (ảnh động / multi-frame)
+//   IF PNG  -> InspectPng()  (signature, allowlist chunk, CRC-32, IHDR/IDAT/IEND, EOF)
+//   IF WebP -> InspectWebp() (RIFF/WEBP size khớp EOF, allowlist chunk, cờ VP8X sạch, có VP8/VP8L)
+//   ELSE    -> từ chối (định dạng khác bắt buộc qua pipeline transform).
+public static class ImagePreserveInspector
 {
     private static readonly HashSet<string> AllowedPngChunks = new(StringComparer.Ordinal)
     {
@@ -28,6 +34,7 @@ public static class ConservativePreserveInspector
         "VP8 ", "VP8L", "ALPH", "VP8X"
     };
 
+    // Điều phối kiểm tra theo số frame và định dạng encoded từ SKCodec.
     public static PreserveInspectionResult Inspect(string sourceFilePath, SKCodec codec)
     {
         if (codec.FrameCount > 1)
@@ -43,6 +50,8 @@ public static class ConservativePreserveInspector
         };
     }
 
+    // Kiểm tra PNG: signature 8 byte -> duyệt từng chunk (nằm trong bounds, thuộc AllowedPngChunks, khớp CRC-32)
+    // -> phải bắt đầu bằng IHDR, có ít nhất 1 IDAT, kết thúc bằng IEND rỗng và không còn byte dư sau IEND.
     private static PreserveInspectionResult InspectPng(string path)
     {
         var bytes = File.ReadAllBytes(path);
@@ -133,6 +142,8 @@ public static class ConservativePreserveInspector
         return new PreserveInspectionResult(true, "PNG passed strict chunk allowlist, CRC-32, and EOF boundary checks.", "image/png", ".png");
     }
 
+    // Kiểm tra WebP: header RIFF/WEBP & RIFF size khớp EOF -> duyệt từng chunk (thuộc AllowedWebpChunks,
+    // cờ VP8X không bật ICC/EXIF/XMP/Animation) -> phải có bitstream VP8/VP8L và dừng đúng EOF.
     private static PreserveInspectionResult InspectWebp(string path)
     {
         var bytes = File.ReadAllBytes(path);

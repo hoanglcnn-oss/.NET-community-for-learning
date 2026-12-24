@@ -61,6 +61,20 @@ public sealed record GcExecutionReport(
     int TotalDeleteMarkersObserved,
     IReadOnlyList<GcResourceExecutionResult> Items);
 
+// Quản lý quá trình thu hồi vật lý: xóa object trên S3 cho các Resource đủ điều kiện GC
+// và chuyển trạng thái trong Database sang Deleted.
+//
+// Các nguyên tắc an toàn bắt buộc (Safety Invariants):
+//   1. Kill-switch kép: bắt buộc bật cả Lifecycle:PhysicalDeleteEnabled và ObjectStorage:DeleteEnabled.
+//   2. Lease chống đụng độ: ActiveGcResourceTracker ngăn chạy GC và retry đồng thời trên cùng ResourceId.
+//   3. Quy trình 3 pha (tuyệt đối KHÔNG giữ DB lock trong lúc gọi I/O sang S3):
+//        Pha 1 - Claim           : lock Resource -> recheck điều kiện + validate boundary/prefix
+//                                  -> chuyển Resource = Deleting, object = DeletePending -> Commit.
+//        Pha 2 - External Delete : xóa từng object trên S3 (khi retry thì HEAD trước/sau)
+//                                  -> conditional update DeletePending -> Deleted (mỗi object chỉ đếm 1 lần).
+//        Pha 3 - Finalize        : lock Resource -> chỉ đánh Deleted khi 100% object đã Deleted & failedCount == 0;
+//                                  ngược lại giữ Deleting để retry.
+//   4. Chỉ báo cáo dung lượng logic (LogicalReclaimedBytes); PhysicalReclamationVerified luôn là false.
 public sealed class ResourceGarbageCollectionService(
     ResourceLabDbContext db,
     ResourceRegistryService registry,
@@ -90,9 +104,14 @@ public sealed class ResourceGarbageCollectionService(
         IReadOnlyList<DeleteObjectTarget> ObjectsToDelete,
         string? ErrorDetail);
 
-    /// <summary>
-    /// Strictly read-only dry-run: zero SQL writes, zero S3 calls, zero PhysicalReclamationClaimed.
-    /// </summary>
+    // Xem trước (dry-run, chỉ-đọc) các Resource đủ điều kiện GC và các Resource đang bị chặn.
+    // PSEUDOCODE:
+    //   Validate cấu hình -> tính limit & failedCutoff = now - FailedGracePeriod
+    //   Lọc eligible trực tiếp bằng SQL trước .Take(limit) (tránh resource cũ bị chặn làm đói resource mới)
+    //   Lấy thêm các PendingDeletion/Failed còn lại làm danh sách blocked
+    //   Load objects cho eligible -> tính LogicalReclaimableBytes
+    //   Load attachments + active jobs cho blocked -> chấm lý do chặn thuần in-memory (không ghi SQL)
+    //   Trả GcDryRunReport (PhysicalReclamationClaimed = false).
     public async Task<GcDryRunReport> PreviewEligibleForGcAsync(
         int? maxCount = null,
         CancellationToken ct = default)
@@ -196,6 +215,15 @@ public sealed class ResourceGarbageCollectionService(
             PhysicalReclamationClaimed: false);
     }
 
+    // Chạy GC: xóa file vật lý trên S3 và cập nhật trạng thái Resource sang Deleted.
+    // PSEUDOCODE:
+    //   EnsurePhysicalDeleteAuthorized() -> lọc candidateIds đủ điều kiện trong SQL trước .Take(batchLimit)
+    //   Với mỗi resourceId:
+    //     TryAcquire lease -> bận thì bỏ qua (SkippedInProgress)
+    //     TryClaimEligibleResourceAsync -> không đủ điều kiện (SkippedNotEligible) / sai boundary (ValidationFailed)
+    //     ExecuteExternalDeleteAndFinalizeAsync(verifyWithHead: false) -> cộng dồn Completed / PartialOrFailed
+    //     Finally: Release lease
+    //   Trả GcExecutionReport.
     public async Task<GcExecutionReport> RunGarbageCollectionAsync(
         int? maxBatchSize = null,
         CancellationToken ct = default)
@@ -309,6 +337,17 @@ public sealed class ResourceGarbageCollectionService(
             items);
     }
 
+    // Chạy lại (retry) các Resource đang kẹt ở trạng thái Deleting (do lỗi xóa/thiếu file ở lần chạy trước).
+    // PSEUDOCODE:
+    //   EnsurePhysicalDeleteAuthorized()
+    //   Đếm số Resource đã chạm trần MaxDeleteRetries (trừ khi forceRetryMaxed == true)
+    //   Lọc deletingIds còn lượt retry trong SQL trước .Take(batchLimit)
+    //   Với mỗi resourceId:
+    //     TryAcquire lease -> bận thì bỏ qua (SkippedInProgress)
+    //     TryPrepareDeletingRetryAsync -> tăng DeleteAttemptCount, đặt lại DeletePending
+    //     ExecuteExternalDeleteAndFinalizeAsync(verifyWithHead: true) -> HEAD trước/sau để tránh xóa thừa & xác nhận 404
+    //     Finally: Release lease
+    //   Trả GcExecutionReport.
     public async Task<GcExecutionReport> RetryDeletingResourcesAsync(
         bool forceRetryMaxed = false,
         int? maxBatchSize = null,
@@ -437,6 +476,7 @@ public sealed class ResourceGarbageCollectionService(
             items);
     }
 
+    // Validate cấu hình và kiểm tra kill-switch kép (Lifecycle:PhysicalDeleteEnabled + ObjectStorage:DeleteEnabled).
     private void EnsurePhysicalDeleteAuthorized()
     {
         _options.Validate();
@@ -454,6 +494,13 @@ public sealed class ResourceGarbageCollectionService(
         }
     }
 
+    // Pha 1 (GC lần đầu): lock Resource, recheck điều kiện & boundary/prefix rồi claim sang Deleting.
+    // PSEUDOCODE:
+    //   Mở tx ReadCommitted -> LockResourceByIdAsync (null -> SkippedNotEligible)
+    //   Load fresh attachments -> materialize SoftDeleted hết hạn -> đếm activeJobs
+    //   EvaluateEligibilityInMemory -> nếu còn bị chặn thì Commit phần hết hạn (nếu có) / Rollback -> SkippedNotEligible
+    //   Load fresh objects -> ValidateInventoryAndBoundary (lỗi -> lưu LastDeleteError, trả ValidationFailed)
+    //   Đặt Resource = Deleting, DeleteAttemptCount += 1, objects chưa xóa = DeletePending -> Commit & trả targets.
     private async Task<ClaimedResourceBatch> TryClaimEligibleResourceAsync(Guid resourceId, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
@@ -523,6 +570,12 @@ public sealed class ResourceGarbageCollectionService(
         return new ClaimedResourceBatch(true, false, false, false, ResourceStatus.Deleting, expectedPrefix, targets, null);
     }
 
+    // Pha 1 (Retry): lock Resource đang Deleting, kiểm tra MaxDeleteRetries & boundary/prefix rồi chuẩn bị retry.
+    // PSEUDOCODE:
+    //   Mở tx ReadCommitted -> LockResourceByIdAsync (null hoặc != Deleting -> SkippedNotEligible)
+    //   IF !forceRetryMaxed && DeleteAttemptCount >= MaxDeleteRetries -> Rollback & ExhaustedRetrySkipped
+    //   Load fresh objects -> ValidateInventoryAndBoundary (lỗi -> lưu LastDeleteError, trả ValidationFailed)
+    //   Tăng DeleteAttemptCount, xóa LastDeleteError, đặt lại objects chưa xóa = DeletePending -> Commit & trả targets.
     private async Task<ClaimedResourceBatch> TryPrepareDeletingRetryAsync(
         Guid resourceId,
         bool forceRetryMaxed,
@@ -575,6 +628,19 @@ public sealed class ResourceGarbageCollectionService(
         return new ClaimedResourceBatch(true, false, false, false, ResourceStatus.Deleting, expectedPrefix, targets, null);
     }
 
+    // Pha 2 & 3: xóa từng object trên S3 rồi lock Resource để chốt trạng thái Deleted (hoặc giữ Deleting để retry).
+    // PSEUDOCODE:
+    //   Với mỗi target:
+    //     Kiểm tra prefix khớp expectedPrefix & boundaryGuard.EnsureDeleteAllowed
+    //     IF verifyWithHead (chế độ retry):
+    //       HEAD trước -> còn tồn tại thì DELETE (check 2xx) -> HEAD lại phải là null (404)
+    //     ELSE:
+    //       DELETE trực tiếp (check 2xx)
+    //     Conditional Update (chỉ khi Status == DeletePending) -> Deleted; affected == 1 mới cộng metric (chống đếm trùng)
+    //     Lỗi -> tăng failedCount, best-effort ghi LastDeleteError lên object
+    //   Finalize dưới row-lock:
+    //     IF remainingNonDeleted == 0 && failedCount == 0 -> Resource = Deleted, Commit (Completed = true)
+    //     ELSE -> giữ Resource = Deleting, cập nhật LastDeleteError, Commit (Completed = false).
     private async Task<GcResourceExecutionResult> ExecuteExternalDeleteAndFinalizeAsync(
         Guid resourceId,
         string expectedPrefix,
@@ -788,6 +854,7 @@ public sealed class ResourceGarbageCollectionService(
             pendingDetail);
     }
 
+    // Xây query SQL lọc Resource đủ điều kiện GC (PendingDeletion hoặc Failed quá FailedGracePeriod, không Hold, không Attachment Active/Retained, không Job Queued/Running).
     private IQueryable<Resource> BuildEligibleResourcesQuery(DateTimeOffset now, DateTimeOffset failedCutoff) =>
         db.Resources
             .AsNoTracking()
@@ -802,6 +869,7 @@ public sealed class ResourceGarbageCollectionService(
                 !db.ResourceJobs.Any(j => j.ResourceId == r.Id &&
                     (j.Status == ResourceJobStatus.Queued || j.Status == ResourceJobStatus.Running)));
 
+    // Xác thực prefix chuẩn và quyền xóa qua boundaryGuard cho toàn bộ object chưa bị Deleted của Resource.
     private (bool IsValid, string ExpectedPrefix, string? Error) ValidateInventoryAndBoundary(
         Resource resource,
         IReadOnlyList<ResourceObject> nonDeletedObjects)
@@ -848,6 +916,7 @@ public sealed class ResourceGarbageCollectionService(
         return (true, expectedPrefix, null);
     }
 
+    // Đánh giá 6 guard điều kiện GC theo thứ tự ưu tiên thuần in-memory (không sửa SQL).
     private (GcBlockReason Reason, DateTimeOffset? EligibleAfter) EvaluateEligibilityInMemory(
         Resource resource,
         IReadOnlyList<ResourceAttachment> attachments,
@@ -896,11 +965,13 @@ public sealed class ResourceGarbageCollectionService(
         return (GcBlockReason.None, null);
     }
 
+    // Object được tính là dữ liệu đã lưu có dung lượng logic nếu chưa Deleted, SizeBytes > 0 và có OutputHash.
     private static bool IsCountableStoredObject(ResourceObject obj) =>
         obj.Status != ResourceObjectStatus.Deleted &&
         obj.SizeBytes > 0 &&
         !string.IsNullOrWhiteSpace(obj.OutputHash);
 
+    // Chuyển tại chỗ mọi Attachment SoftDeleted đã quá RetainUntilUtc sang Released và trả về số lượng đã đổi.
     private static int MaterializeExpiredSoftDeleted(List<ResourceAttachment> attachments, DateTimeOffset now)
     {
         var count = 0;
@@ -921,6 +992,7 @@ public sealed class ResourceGarbageCollectionService(
         return count;
     }
 
+    // Detach các ResourceAttachment cũ trong ChangeTracker rồi load lại bản mới nhất dưới lock.
     private async Task<List<ResourceAttachment>> LoadFreshAttachmentsLockedAsync(Guid resourceId, CancellationToken ct)
     {
         foreach (var entry in db.ChangeTracker.Entries<ResourceAttachment>()
@@ -933,6 +1005,7 @@ public sealed class ResourceGarbageCollectionService(
         return await db.Attachments.Where(a => a.ResourceId == resourceId).ToListAsync(ct);
     }
 
+    // Detach các ResourceObject cũ trong ChangeTracker rồi load lại bản mới nhất dưới lock.
     private async Task<List<ResourceObject>> LoadFreshObjectsLockedAsync(Guid resourceId, CancellationToken ct)
     {
         foreach (var entry in db.ChangeTracker.Entries<ResourceObject>()
@@ -945,6 +1018,7 @@ public sealed class ResourceGarbageCollectionService(
         return await db.ResourceObjects.Where(o => o.ResourceId == resourceId).ToListAsync(ct);
     }
 
+    // Chuẩn hóa chuỗi lỗi (rỗng -> null) và cắt tối đa maxLength ký tự.
     private static string? TruncateError(string? message, int maxLength = 2000)
     {
         if (string.IsNullOrWhiteSpace(message))

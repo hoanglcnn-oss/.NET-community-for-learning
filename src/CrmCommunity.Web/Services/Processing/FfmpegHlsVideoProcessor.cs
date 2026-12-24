@@ -174,6 +174,12 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
 
     internal static double ComputeTargetFps(VideoInspectionResult inspection, double maxOutputFps)
     {
+        /*  Nghiệp vụ:
+        1. Ưu tiên Average FPS của source.
+        2. Nếu không có, sử dụng Nominal FPS.
+        3. Nếu cả hai không xác định được, sử dụng 24 FPS.
+        4. Giới hạn FPS tối đa theo processing profile.
+        5. Làm tròn FPS nếu source được nhận diện là VFR.*/
         var cap = maxOutputFps > 0 ? maxOutputFps : 30.0;
         var sourceAvg = inspection.AverageFrameRate > 0
             ? inspection.AverageFrameRate
@@ -242,7 +248,11 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
             var evenShort = MakeEven(shortSide);
             TryAddRung($"{evenShort}p", evenShort, options.Rung360MaxBitrateKbps, options.Rung360BufSizeKbps, options.Rung360AudioBitrateKbps);
         }
-
+        /*  Policy:
+            1. No Upscaling: Không tạo phiên bản lớn hơn source đối với video có kích thước thông thường.
+            2. Minimum Rendition Gap: Nếu source chỉ có cạnh ngắn 400 px, 
+                việc tạo thêm một rendition 360p có thể mang lại quá ít khác biệt
+                so với chi phí encode và lưu trữ thêm.*/
         return plans;
     }
 
@@ -271,6 +281,8 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
         }
     }
 
+    // Sử dụng h.264 + pixel format yuv420p 
+    // -> cần làm chẵn để đáp ứng kích thước -> hạn chế lỗi encode
     private static int MakeEven(int value) => Math.Max(2, value & ~1);
 
     internal static string BuildFfmpegHlsArguments(
@@ -296,6 +308,12 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
         }
         else
         {
+            /*  Filter	        Trách nhiệm
+                split:          Chia video thành các nhánh xử lý
+                fps:            Chuẩn hóa frame rate
+                scale:          Thay đổi kích thước
+                lanczos:        Phương pháp nội suy khi scale
+                format=yuv420p:	Chuẩn hóa pixel format */
             sb.Append($"{videoInputSpec}split={plans.Count}");
             for (var i = 0; i < plans.Count; i++)
             {
@@ -324,16 +342,33 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
         for (var i = 0; i < plans.Count; i++)
         {
             var p = plans[i];
+
+            /*  -Keyframe là điểm mà quá trình giải mã video có thể bắt đầu
+                 mà không cần phụ thuộc vào những frame trước đó
+                 theo cách của các frame dự đoán thông thường.
+                -GOP là nhóm frame được tổ chức giữa các keyframe.*/
             var gop = Math.Max(1, (int)Math.Round(p.TargetFps * segSec));
 
             sb.Append($"-map \"[vout{i}]\" ");
+            // libx264: encoder tạo video theo chuẩn H.264
+            // preset: tốc độ encode, càng chậm chất lượng càng tốt
+            // crf: chất lượng video, càng nhỏ càng tốt (trong khoảng 0-51)
             sb.Append($"-c:v:{i} libx264 -preset {options.Preset} -crf {options.Crf} ");
+            // maxrate và bufsize: giới hạn bitrate tối đa và bộ đệm
             sb.Append($"-maxrate:v:{i} {p.MaxBitrateKbps}k -bufsize:v:{i} {p.BufSizeKbps}k ");
+
             sb.Append($"-g:v:{i} {gop} -keyint_min:v:{i} {gop} -sc_threshold:v:{i} 0 ");
             sb.Append($"-force_key_frames:v:{i} \"expr:gte(t,n_forced*{segSec})\" ");
 
+
             if (inspection.HasAudio && inspection.AudioStreamIndex.HasValue && p.AudioBitrateKbps.HasValue)
             {
+                /*  Nghiệp vụ:
+                - Nếu video có âm thanh, encode lại thành AAC.
+                - Chuẩn hóa sample rate về 48 kHz.
+                - Giữ mono hoặc chuyển về stereo theo policy.
+                - Audio bitrate tương ứng với từng rendition.
+                - Nếu source không có audio, không tạo một audio track giả.*/
                 sb.Append($"-map 0:{inspection.AudioStreamIndex.Value} ");
                 sb.Append($"-c:a:{i} aac -ar 48000 -ac {audioChannels} -b:a:{i} {p.AudioBitrateKbps.Value}k ");
                 varStreamMapParts.Add($"v:{i},a:{i},name:{p.Name}");
@@ -345,10 +380,24 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
         }
 
         var varStreamMap = string.Join(' ', varStreamMapParts);
+        //hls packaging: chia nhỏ video thành các file nhỏ 
         sb.Append($"-f hls -hls_time {segSec} -hls_playlist_type vod -hls_flags independent_segments ");
         sb.Append($"-master_pl_name master.m3u8 -var_stream_map \"{varStreamMap}\" ");
         sb.Append("-hls_segment_filename \"%v/seg%04d.ts\" \"%v/index.m3u8\"");
-
+        /*video-output/ (Ví dụ output)
+            ├── poster.webp
+            ├── master.m3u8
+            ├── 720p/
+            │   ├── index.m3u8
+            │   ├── seg0000.ts
+            │   ├── seg0001.ts
+            │   └── ...
+            └── 360p/
+                ├── index.m3u8
+                ├── seg0000.ts
+                ├── seg0001.ts
+                └── ...
+        */
         return sb.ToString();
     }
 
@@ -416,6 +465,14 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
         VideoProcessingOptions options,
         long elapsedMs)
     {
+        /*  kiểm tra kiến trúc
+        - Poster tồn tại và không rỗng.
+        - Master Playlist tồn tại và có định dạng cơ bản hợp lệ.
+        - Master Playlist chứa đúng số rendition đã lập kế hoạch.
+        - Resolution được khai báo trong playlist khớp với Rendition Plan.
+        - Các Media Playlist và segment được tham chiếu phải tồn tại.
+        - Đường dẫn playlist và segment phải đáp ứng quy tắc relative path.
+        - Không có segment rỗng hoặc file dư thừa trong thư mục rendition.*/
         var posterPath = Path.Combine(outputDirectory, "poster.webp");
         if (!File.Exists(posterPath))
         {
@@ -574,6 +631,8 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
                     elapsedMs);
             }
 
+            /*  Kiểm tra thời lượng: chấp nhận sai lệch tối thiểu 2 giây,
+                hoặc 5% thời lượng source, tùy cái nào lớn hơn*/
             var durationTolerance = Math.Max(2.0, inspection.DurationSeconds * 0.05);
             if (Math.Abs(totalDuration - inspection.DurationSeconds) > durationTolerance)
             {
@@ -605,7 +664,7 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
             for (var r = 1; r < renditionOutputs.Count; r++)
             {
                 var other = renditionOutputs[r];
-                if (other.Segments.Count != baseline.Segments.Count)
+                if (other.Segments.Count != baseline.Segments.Count) //Các rendition phải có cùng số segment.
                 {
                     return VideoProcessingResult.Failure(
                         options.ProfileId,
@@ -619,7 +678,7 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
                 for (var s = 0; s < baseline.Segments.Count; s++)
                 {
                     var diff = Math.Abs(baseline.Segments[s].DurationSeconds - other.Segments[s].DurationSeconds);
-                    if (diff > 0.5)
+                    if (diff > 0.5) //Thời lượng của từng segment tương ứng không được chênh quá 0.5 giây.
                     {
                         return VideoProcessingResult.Failure(
                             options.ProfileId,
@@ -648,17 +707,17 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
             IsSuccess: true,
             FailureCode: null,
             FailureReason: null,
-            ProfileId: options.ProfileId,
+            ProfileId: options.ProfileId, //Processing Profile
             ProfileVersion: options.ProfileVersion,
-            Inspection: inspection,
-            TargetFps: targetFps,
-            PosterRelativePath: "poster.webp",
+            Inspection: inspection, //Inspection Result
+            TargetFps: targetFps, //Target FPS
+            PosterRelativePath: "poster.webp", //Poster
             PosterSizeBytes: posterSize,
-            MasterPlaylistRelativePath: "master.m3u8",
+            MasterPlaylistRelativePath: "master.m3u8", //Master Playlist
             MasterPlaylistSizeBytes: masterSize,
-            Renditions: renditionOutputs,
-            TotalOutputBytes: totalOutputBytes,
-            ElapsedMs: elapsedMs);
+            Renditions: renditionOutputs, //Danh sách rendition và segment
+            TotalOutputBytes: totalOutputBytes, //Tổng dung lượng output
+            ElapsedMs: elapsedMs); //Thời gian xử lý
     }
 
     private static bool TryParseMasterPlaylist(

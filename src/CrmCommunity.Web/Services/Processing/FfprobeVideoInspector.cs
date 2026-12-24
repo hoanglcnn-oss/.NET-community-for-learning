@@ -41,7 +41,11 @@ public sealed class FfprobeVideoInspector : IVideoInspector
                 $"Source video size {fileInfo.Length} bytes exceeds MaxVideoSizeBytes ({_options.MaxVideoSizeBytes} bytes).",
                 fileInfo.Length);
         }
-
+        /*  Ý nghĩa:
+        - -v error: Giảm lượng log, chỉ hiển thị lỗi.
+        - -print_format json: Xuất kết quả dưới dạng JSON.
+        - -show_format: Thu thập thông tin container.
+        - -show_streams: Thu thập thông tin của các media stream bên trong container.*/
         var args = $"-v error -print_format json -show_format -show_streams \"{sourceFilePath}\"";
         var (exitCode, stdout, stderr, timedOut) = await RunProcessCaptureAsync(
             _options.FfprobeExecutablePath,
@@ -114,6 +118,11 @@ public sealed class FfprobeVideoInspector : IVideoInspector
                     : streamCounter;
                 streamCounter++;
 
+                /*  Nghiệp vụ:
+                - Chọn video stream đầu tiên không phải ảnh đính kèm.
+                - Chọn audio stream đầu tiên nếu có.
+                - Không yêu cầu video phải có âm thanh.
+                - Không bảo toàn toàn bộ audio track hoặc subtitle track.*/
                 var codecType = GetString(stream, "codec_type");
                 if (string.Equals(codecType, "video", StringComparison.OrdinalIgnoreCase) && videoStream is null)
                 {
@@ -184,6 +193,7 @@ public sealed class FfprobeVideoInspector : IVideoInspector
 
             var avgFps = ParseFraction(GetString(vs, "avg_frame_rate"));
             var nominalFps = ParseFraction(GetString(vs, "r_frame_rate"));
+            // Mức chênh lệch vượt 10% -> đánh dấu video có khả năng sử dụng variable frame rate.
             var isVfr = avgFps > 0 && nominalFps > 0 &&
                         Math.Abs(nominalFps - avgFps) / Math.Max(nominalFps, avgFps) > 0.10;
 
@@ -247,6 +257,8 @@ public sealed class FfprobeVideoInspector : IVideoInspector
             return false;
         }
 
+        /* Không cố định Width ≤ 3840 và Height ≤ 2160, mà cho phép 
+        Video ngang: 3840 × 2160 / Video dọc: 2160 × 3840.*/
         var longSide = Math.Max(effWidth, effHeight);
         var shortSide = Math.Min(effWidth, effHeight);
         return longSide <= maxLongSide && shortSide <= maxShortSide;

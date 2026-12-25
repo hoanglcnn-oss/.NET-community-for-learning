@@ -7,6 +7,15 @@ using Microsoft.Extensions.Options;
 
 namespace CrmCommunity.Web.Services.Processing;
 
+// Bộ xử lý video bằng FFmpeg: chuẩn hóa video nguồn sang bộ output HLS (adaptive streaming:
+// poster.webp + master.m3u8 + media playlist từng rendition + segments .ts).
+// Lưu ý: HLS tối ưu trải nghiệm phát, KHÔNG cam kết tổng dung lượng output nhỏ hơn file gốc.
+//
+// PSEUDOCODE TỔNG QUAN (có SemaphoreSlim giới hạn đồng thời, timeout & giám sát MaxTempWorkspaceBytes):
+//   1. Inspect: dùng existingInspection hoặc gọi IVideoInspector.InspectAsync (lỗi / VideoStreamIndex < 0 -> Reject).
+//   2. Plan: ComputeTargetFps() + BuildRenditionPlan() -> chọn các mức chất lượng phù hợp nguồn, tránh upscale & trùng lặp.
+//   3. Transcode & Package: chạy FFmpeg xuất poster + HLS; timeout / vượt workspace -> dọn output dở & trả Failure.
+//   4. ValidateHlsOutputs(): kiểm tra đầy đủ & nhất quán poster, master playlist, media playlists và segments trước khi publish.
 public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposable
 {
     private readonly VideoProcessingOptions _options;
@@ -20,6 +29,7 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
         _concurrencyGate = new SemaphoreSlim(Math.Max(1, _options.MaxConcurrentJobs));
     }
 
+    // Điều phối pipeline video: inspect -> lập rendition plan -> chạy FFmpeg HLS có guard -> validate output.
     public async Task<VideoProcessingResult> ProcessAsync(
         string sourceFilePath,
         string outputDirectory,
@@ -172,6 +182,7 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
         }
     }
 
+    // Tính FPS đích từ video nguồn và kẹp trần maxOutputFps.
     internal static double ComputeTargetFps(VideoInspectionResult inspection, double maxOutputFps)
     {
         /*  Nghiệp vụ:
@@ -198,6 +209,7 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
         return Math.Max(1.0, Math.Round(sourceAvg, 3));
     }
 
+    // Lập kế hoạch các rendition HLS phù hợp với độ phân giải nguồn (không upscale, tránh rendition dư thừa).
     internal static IReadOnlyList<VideoRenditionPlan> BuildRenditionPlan(
         VideoInspectionResult inspection,
         VideoProcessingOptions options,
@@ -457,6 +469,7 @@ public sealed partial class FfmpegHlsVideoProcessor : IVideoProcessor, IDisposab
         }
     }
 
+    // Kiểm tra tính đầy đủ và nhất quán của poster, master playlist, media playlist và từng segment HLS trước khi publish.
     internal static VideoProcessingResult ValidateHlsOutputs(
         string outputDirectory,
         VideoInspectionResult inspection,

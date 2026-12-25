@@ -8,6 +8,16 @@ using Microsoft.Extensions.Options;
 
 namespace CrmCommunity.Web.Services.Processing;
 
+// BackgroundService xử lý bất đồng bộ các job video ngoài vòng đời HTTP request.
+// Lưu ý: worker vẫn chạy TRONG CÙNG tiến trình Web App (chưa tách biệt CPU/RAM).
+//
+// PSEUDOCODE TỔNG QUAN (ExecuteAsync):
+//    - Nếu !WorkerEnabled -> thoát ngay.
+//    - Kiểm tra điều kiện tiên quyết CheckReadinessAsync (quyền ghi ObjectStorage, DB, FFmpeg) -> chưa sẵn sàng thì chờ 10s thử lại.
+//    - Vòng lặp:
+//        Định kỳ chạy SweepStaleJobsAsync dọn job treo quá hạn
+//        ClaimNextVideoJobAsync -> không có job thì nghỉ WorkerPollIntervalSeconds
+//        Có job -> bàn giao cho VideoJobExecutionService.ExecuteClaimedJobAsync (process -> validate -> publish -> Ready).
 public sealed class VideoProcessingWorker(
     IServiceScopeFactory scopeFactory,
     ActiveVideoJobTracker tracker,
@@ -19,6 +29,7 @@ public sealed class VideoProcessingWorker(
     private readonly VideoProcessingOptions _videoOptions = videoOptions.Value;
     private readonly ObjectStorageOptions _storageOptions = storageOptions.Value;
 
+    // Vòng lặp chính của worker: kiểm tra readiness -> định kỳ quét stale job -> claim job -> gọi VideoJobExecutionService.
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!_videoOptions.WorkerEnabled)
@@ -85,6 +96,7 @@ public sealed class VideoProcessingWorker(
         }
     }
 
+    // Kiểm tra điều kiện tiên quyết trước khi nhận job (cấu hình ghi ObjectStorage, kết nối DB, công cụ xử lý).
     internal async Task<(bool IsReady, string? Reason)> CheckReadinessAsync(CancellationToken ct)
     {
         if (!_storageOptions.WriteEnabled ||

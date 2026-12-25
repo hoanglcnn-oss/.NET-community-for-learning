@@ -35,6 +35,14 @@ public sealed record AttachmentMetaDto(
     long SourceSizeBytes,
     IReadOnlyList<DeliveryVariantDto> Variants);
 
+// Dịch vụ phân phối ảnh (chỉ-đọc): kiểm tra quyền theo đơn vị (IResourceAccessPolicy) và resolve đúng
+// object vật lý theo logical role client yêu cầu (thumbnail / feed / full).
+//
+// PSEUDOCODE TRỌNG TÂM (ResolveAuthorizedObjectAsync):
+//   1. role phải thuộc AllowedRoles; load Attachment (Active) có Resource (Ready) -> thiếu thì NotFound.
+//   2. Kiểm tra accessPolicy.CanAccessUnit(user, ContextUnit) -> không đủ quyền thì Forbidden.
+//   3. Lọc các object đã Verified -> khớp theo bitmask (ImageRoles & requestedFlag) != 0
+//      (tuyệt đối không tự fallback lên Full nếu thiếu; chỉ fallback theo tên Role vật lý cho profile Fixed cũ).
 public sealed class ImageDeliveryService(
     ResourceLabDbContext db,
     IObjectStorageAdapter storage,
@@ -47,6 +55,7 @@ public sealed class ImageDeliveryService(
         "full"
     };
 
+    // Liệt kê tối đa 20 attachment ảnh (Active + Ready) thuộc các đơn vị user được phép truy cập.
     public async Task<IReadOnlyList<AttachmentMetaDto>> ListAccessibleAttachmentsAsync(
         ClaimsPrincipal user,
         CancellationToken ct = default)
@@ -72,6 +81,7 @@ public sealed class ImageDeliveryService(
         return rows.Select(MapToDto).ToList();
     }
 
+    // Lấy metadata của 1 attachment ảnh (Active + Ready) sau khi kiểm tra quyền truy cập theo ContextUnit.
     public async Task<DeliveryResult<AttachmentMetaDto>> GetAttachmentMetadataAsync(
         Guid attachmentId,
         ClaimsPrincipal user,
@@ -96,6 +106,7 @@ public sealed class ImageDeliveryService(
         return new DeliveryResult<AttachmentMetaDto>(DeliveryStatus.Ok, MapToDto(attachment));
     }
 
+    // Mở stream đọc trực tiếp object biến thể ảnh từ Object Storage sau khi xác thực quyền & role.
     public async Task<DeliveryResult<ObjectReadResult>> OpenVariantAsync(
         Guid attachmentId,
         string role,
@@ -117,6 +128,7 @@ public sealed class ImageDeliveryService(
         return new DeliveryResult<ObjectReadResult>(DeliveryStatus.Ok, read);
     }
 
+    // Sinh presigned URL đọc trực tiếp từ Object Storage sau khi xác thực quyền & role.
     public async Task<DeliveryResult<string>> GetPresignedVariantUrlAsync(
         Guid attachmentId,
         string role,
@@ -134,6 +146,7 @@ public sealed class ImageDeliveryService(
         return new DeliveryResult<string>(DeliveryStatus.Ok, url);
     }
 
+    // Validate role, trạng thái Active/Ready, quyền đơn vị và khớp đúng ResourceObject Verified theo bitmask ImageRoles.
     private async Task<DeliveryResult<ResourceObject>> ResolveAuthorizedObjectAsync(
         Guid attachmentId,
         string role,
@@ -197,6 +210,7 @@ public sealed class ImageDeliveryService(
         return new DeliveryResult<ResourceObject>(DeliveryStatus.Ok, obj);
     }
 
+    // Chuyển entity ResourceAttachment sang AttachmentMetaDto (chỉ gồm các variant có Status == Verified).
     private static AttachmentMetaDto MapToDto(ResourceAttachment attachment)
     {
         var variants = attachment.Resource.Objects

@@ -46,10 +46,10 @@ public sealed class FfprobeVideoInspector : IVideoInspector
                 fileInfo.Length);
         }
         /*  Ý nghĩa:
-        - -v error: Giảm lượng log, chỉ hiển thị lỗi.
-        - -print_format json: Xuất kết quả dưới dạng JSON.
-        - -show_format: Thu thập thông tin container.
-        - -show_streams: Thu thập thông tin của các media stream bên trong container.*/
+        -v error: Giảm lượng log, chỉ hiển thị lỗi.
+        -print_format json: Xuất kết quả dưới dạng JSON.
+        -show_format: Thu thập thông tin container.
+        -show_streams: Thu thập thông tin của các media stream bên trong container.*/
         var args = $"-v error -print_format json -show_format -show_streams \"{sourceFilePath}\"";
         var (exitCode, stdout, stderr, timedOut) = await RunProcessCaptureAsync(
             _options.FfprobeExecutablePath,

@@ -7,6 +7,21 @@ using Microsoft.Extensions.Options;
 
 namespace CrmCommunity.Web.Services.Processing;
 
+// Bộ xử lý tài liệu PDF: ưu tiên tính toàn vẹn trước dung lượng — dùng qpdf để kiểm tra
+// cấu trúc/bảo mật, chỉ tối ưu khi an toàn và kiểm chứng đạt, luôn xuất đúng 1 file final.pdf.
+//
+// PSEUDOCODE TỔNG QUAN (có SemaphoreSlim giới hạn đồng thời, timeout & trần MaxTempWorkspaceBytes):
+//   1. InspectAsync / InspectCoreAsync: qpdf --check (chỉ exit 0 là valid) + qpdf --json phân loại
+//      -> Reject nếu hỏng, mã hóa hoặc chứa unsafe action / embedded file.
+//   2. Mandatory Preserve (Signed / UnsignedInteractiveForm / EmptySignatureField)
+//      hoặc policy == Preserve -> copy nguyên source sang final.pdf (không chạy subprocess nén).
+//   3. Optimize -> tạo candidate.pdf:
+//        Lossless : qpdf (--object-streams=generate --recompress-flate --compression-level=9)
+//        Balanced : Ghostscript (-dSAFER -dPDFSETTINGS=/ebook)
+//   4. Verify Candidate & Fallback:
+//        Đạt hết (exit 0, trong workspace budget, candidateSize < sourceLength,
+//        re-inspect hợp lệ, khớp số trang & page geometry) -> dùng candidate làm final.pdf.
+//        Ngược lại -> xóa candidate, fallback copy source hợp lệ sang final.pdf.
 public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> options) : IDocumentProcessor, IDisposable
 {
     private const string PdfContentType = "application/pdf";
@@ -24,6 +39,7 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
         Math.Max(1, options.Value.MaxConcurrentJobs),
         Math.Max(1, options.Value.MaxConcurrentJobs));
 
+    // Kiểm tra kích thước hợp lệ rồi chạy qpdf inspect dưới concurrency gate (chỉ-đọc, không ghi output).
     public async Task<PdfStructuralInspection> InspectAsync(
         string sourceFilePath,
         CancellationToken cancellationToken = default)
@@ -143,6 +159,7 @@ public sealed class PdfDocumentProcessor(IOptions<DocumentProcessingOptions> opt
         return ParseQpdfJson(jsonRun.StdOut, check.ExitCode);
     }
 
+    // Điều phối toàn bộ pipeline PDF: inspect -> reject / mandatory preserve / optimize -> verify & fallback -> final.pdf.
     public async Task<DocumentProcessingResult> ProcessAsync(
         string sourceFilePath,
         string outputDirectory,

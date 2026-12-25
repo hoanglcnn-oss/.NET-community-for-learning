@@ -26,6 +26,13 @@ public sealed record DocumentHeadInfo(
     DocumentMetaDto Meta,
     string ObjectKey);
 
+// Dịch vụ phân phối tài liệu PDF (chỉ-đọc): kiểm tra quyền theo đơn vị (IResourceAccessPolicy),
+// chỉ lấy object canonical đã Verified và hỗ trợ đọc theo byte-range (HTTP 206 Partial Content).
+//
+// PSEUDOCODE LUỒNG GET /content (khớp sơ đồ PDF Viewer -> Backend -> Object Storage):
+//   1. ResolveAuthorizedDocumentAsync: kiểm tra Active + Ready (Documents) -> CanAccessUnit -> chọn object canonical.
+//   2. Endpoint parse header HTTP Range thành ObjectByteRange -> gọi OpenContentAsync(document, range).
+//   3. storage.OpenReadAsync chỉ đọc đúng đoạn byte yêu cầu từ S3 để Endpoint trả 206 Partial Content.
 public sealed class DocumentDeliveryService(
     ResourceLabDbContext db,
     IObjectStorageAdapter storage,
@@ -34,6 +41,7 @@ public sealed class DocumentDeliveryService(
     private const string CanonicalRole = "canonical";
     private const string PdfContentType = "application/pdf";
 
+    // Liệt kê tối đa 20 tài liệu PDF (Active + Ready + có canonical object Verified) trong các đơn vị user được truy cập.
     public async Task<IReadOnlyList<DocumentMetaDto>> ListAccessibleDocumentsAsync(
         ClaimsPrincipal user,
         CancellationToken ct = default)
@@ -69,6 +77,7 @@ public sealed class DocumentDeliveryService(
         return list;
     }
 
+    // Lấy metadata của 1 tài liệu PDF sau khi xác thực quyền và canonical object qua ResolveAuthorizedDocumentAsync.
     public async Task<DeliveryResult<DocumentMetaDto>> GetDocumentMetadataAsync(
         Guid attachmentId,
         ClaimsPrincipal user,
@@ -80,6 +89,7 @@ public sealed class DocumentDeliveryService(
             : new DeliveryResult<DocumentMetaDto>(resolved.Status);
     }
 
+    // Hàm core xác thực request (Active + Ready Documents + CanAccessUnit) và trả về DocumentHeadInfo (Meta + ObjectKey canonical).
     public async Task<DeliveryResult<DocumentHeadInfo>> ResolveAuthorizedDocumentAsync(
         Guid attachmentId,
         ClaimsPrincipal user,
@@ -114,12 +124,14 @@ public sealed class DocumentDeliveryService(
             new DocumentHeadInfo(MapToDto(attachment, canonical), canonical.ObjectKey));
     }
 
+    // Hàm core mở stream đọc từ Object Storage (hỗ trợ truyền ObjectByteRange để chỉ tải đúng đoạn byte cho HTTP 206).
     public Task<ObjectReadResult?> OpenContentAsync(
         DocumentHeadInfo document,
         ObjectByteRange? range = null,
         CancellationToken ct = default) =>
         storage.OpenReadAsync(document.ObjectKey, range, ct);
 
+    // Sinh presigned URL đọc trực tiếp file canonical trên Object Storage sau khi xác thực quyền.
     public async Task<DeliveryResult<string>> GetPresignedReadUrlAsync(
         Guid attachmentId,
         ClaimsPrincipal user,
@@ -136,11 +148,13 @@ public sealed class DocumentDeliveryService(
         return new DeliveryResult<string>(DeliveryStatus.Ok, url);
     }
 
+    // Chọn object có Status == Verified và Role == "canonical".
     private static ResourceObject? SelectCanonicalObject(Resource resource) =>
         resource.Objects.FirstOrDefault(o =>
             o.Status == ResourceObjectStatus.Verified &&
             string.Equals(o.Role, CanonicalRole, StringComparison.OrdinalIgnoreCase));
 
+    // Chuyển entity ResourceAttachment + canonical ResourceObject sang DocumentMetaDto (kèm ETag từ OutputHash).
     private static DocumentMetaDto MapToDto(ResourceAttachment attachment, ResourceObject canonical) =>
         new(
             AttachmentId: attachment.Id,

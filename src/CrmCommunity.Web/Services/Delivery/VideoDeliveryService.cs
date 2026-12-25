@@ -34,12 +34,22 @@ public sealed record AuthorizedVideoObject(
     string ContentType,
     string? ETag);
 
+// Dịch vụ phân phối video HLS (chỉ-đọc) theo mô hình Backend Proxy:
+// mọi request playlist (.m3u8) và segment (.ts) đều đi qua Backend -> Private Object Storage
+// (kiểm soát quyền & vòng đời tập trung; trade-off: tốn request và băng thông qua Backend).
+//
+// PSEUDOCODE TRỌNG TÂM (ResolveAuthorizedHlsAssetAsync + OpenObjectAsync):
+//   1. TryNormalizeHlsAssetPath(): chặn path traversal/ký tự lạ, chỉ cho 1–2 segment .m3u8 / .ts (không phải poster.webp).
+//   2. LoadAuthorizedAttachmentAsync(): kiểm tra Active + Ready (Videos) + accessPolicy.CanAccessUnit.
+//   3. Build expectedKey bằng keyBuilder -> lookup chính xác trong ResourceObjects (Verified, Role != "poster").
+//   4. OpenObjectAsync(): đọc stream trực tiếp từ Private Object Storage (HLS không dùng presigned URL).
 public sealed class VideoDeliveryService(
     ResourceLabDbContext db,
     IObjectStorageAdapter storage,
     IResourceAccessPolicy accessPolicy,
     ObjectKeyBuilder keyBuilder)
 {
+    // Liệt kê tối đa 20 video (Active + Ready, có đủ hls-master & poster Verified) trong các đơn vị user được truy cập.
     public async Task<IReadOnlyList<VideoMetaDto>> ListAccessibleVideosAsync(
         ClaimsPrincipal user,
         CancellationToken ct = default)
@@ -138,6 +148,7 @@ public sealed class VideoDeliveryService(
         return result;
     }
 
+    // Lấy metadata của 1 video (Active + Ready) kèm tổng hợp rendition sau khi kiểm tra quyền ContextUnit.
     public async Task<DeliveryResult<VideoMetaDto>> GetVideoMetadataAsync(
         Guid attachmentId,
         ClaimsPrincipal user,
@@ -208,6 +219,7 @@ public sealed class VideoDeliveryService(
         return new DeliveryResult<VideoMetaDto>(DeliveryStatus.Ok, dto);
     }
 
+    // Xác thực quyền và trả thông tin object poster.webp đã Verified của video.
     public async Task<DeliveryResult<AuthorizedVideoObject>> ResolveAuthorizedPosterAsync(
         Guid attachmentId,
         ClaimsPrincipal user,
@@ -239,6 +251,7 @@ public sealed class VideoDeliveryService(
             new AuthorizedVideoObject(poster.ObjectKey, poster.SizeBytes, contentType, etag));
     }
 
+    // Xác thực MỌI request HLS (.m3u8 / .ts): chuẩn hóa path -> check quyền & status -> lookup chính xác Object Inventory.
     public async Task<DeliveryResult<AuthorizedVideoObject>> ResolveAuthorizedHlsAssetAsync(
         Guid attachmentId,
         string? assetPath,
@@ -298,9 +311,11 @@ public sealed class VideoDeliveryService(
             new AuthorizedVideoObject(obj.ObjectKey, obj.SizeBytes, contentType, etag));
     }
 
+    // Proxy mở stream đọc object (playlist/segment/poster) trực tiếp từ Private Object Storage.
     public Task<ObjectReadResult?> OpenObjectAsync(string objectKey, CancellationToken ct = default) =>
         storage.OpenReadAsync(objectKey, range: null, ct: ct);
 
+    // Chặn path traversal/tuyệt đối; chỉ chấp nhận đường dẫn tương đối 1–2 cấp có đuôi .m3u8 hoặc .ts (trừ poster.webp).
     internal static bool TryNormalizeHlsAssetPath(string? raw, out string normalized)
     {
         normalized = string.Empty;
@@ -346,6 +361,7 @@ public sealed class VideoDeliveryService(
         string OwnerModule,
         string OwnerScope);
 
+    // Kiểm tra Resource Status (Attachment Active + Resource Ready Videos) và Access Permission (CanAccessUnit).
     private async Task<(DeliveryStatus Status, AttachmentAuthProjection? Attachment)> LoadAuthorizedAttachmentAsync(
         Guid attachmentId,
         ClaimsPrincipal user,
@@ -378,6 +394,7 @@ public sealed class VideoDeliveryService(
         return (DeliveryStatus.Ok, new AttachmentAuthProjection(row.ResourceId, row.OwnerModule, row.OwnerScope));
     }
 
+    // Gom thống kê số segment, kích thước và độ phân giải theo từng rendition (prefix hls-playlist:/hls-segment:).
     private static List<VideoRenditionMetaDto> BuildRenditionSummary(
         IEnumerable<(string Role, int Count, long TotalBytes, int? Width, int? Height)> roleAggregates)
     {

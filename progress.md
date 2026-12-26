@@ -1,9 +1,15 @@
 # ResourceLab PoC Progress
 
-- **Current Slice:** `Slices 01–05 COMPLETED (Accepted for PoC — Ready for Owner Manual Demo)`
-- **Current Step:** `Slice 05 Closure Polish Complete (5E synthetic fixture disclosure, Lifecycle UI enum serialization fix)`
-- **Next Step:** `Owner thực hiện Manual Demo (Business Quality Acceptance: PENDING | Production Readiness: NOT ASSESSED)`
-- **Baseline:** `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md`
+- **Current Slice:** `06B — Browser Recording`
+- **Current Step:** `06B.5 — implementation and verification checkpoint`
+- **Next Step:** `Owner verifies microphone permissions and recording with a physical device on desktop browsers.`
+- **Baseline:** `(not) legacy docs/ResourceLab_06-07_Handoff_v0.1.md` for 06B. `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md` for slices 01–05.
+
+## 06B Browser Recording
+
+- **06B.1–06B.2:** Audio tab with a shared local draft for files and browser-recorded WebM/Opus. File checks and native playback run in the browser. The trial limits are 5 minutes and 25 MiB. Send marks the draft ready on the page.
+- **06B.3–06B.4:** Client-generated waveform peaks drive the native player. Cleanup covers draft replacement, cancellation, tab changes, navigation, and late microphone grants. Browsers that omit WebM duration receive a seekable local playback copy when needed.
+- **06B.5:** Release build, default test suite, and desktop browser evidence are recorded in [`results/06b-browser-recording.md`](results/06b-browser-recording.md). Physical device and permission prompt acceptance remain pending.
 
 ## Completed
 - `1A Storage Smoke Test`: Dựng `tools/ResourceLab.StorageSmoke`, unit tests `StorageBoundaryGuardTests`, và xác minh thực tế `LIST` / `PUT` / `HEAD` / `GET` (SHA-256) / `Presigned GET` + expiry / `DELETE` + `HEAD 404` trên VNPT S3 (`results/01-foundation.md`).

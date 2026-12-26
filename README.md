@@ -4,19 +4,58 @@ Mạng xã hội nội bộ chạy độc lập xây dựng bằng `.NET 10` (AS
 
 ## Khởi Chạy Nhanh (Môi Trường Local Development)
 
-1. Bật SQL Server 2022 bằng Docker:
-   ```powershell
-   docker compose up -d
-   ```
-2. Tạo file cấu hình development local từ file mẫu (không bao giờ commit thông tin mật lên git):
-   ```powershell
-   Copy-Item src/CrmCommunity.Web/appsettings.Local.json.example src/CrmCommunity.Web/appsettings.Local.json
-   ```
-3. Chạy ứng dụng web (tự động chạy migration và seed tài khoản/nhóm demo khi `Database:AutoMigrateAndSeed = true`):
-   ```powershell
-   dotnet run --project src/CrmCommunity.Web
-   ```
-4. Truy cập trình duyệt tại `http://localhost:5200` và kiểm tra endpoint health tại `GET /health`.
+Chạy các lệnh dưới đây tại thư mục `crm-community/`.
+
+> **Lưu ý cho người mới (cơ chế Code-First):** Repo **không** có sẵn file `.sql` trong `Data/` để chạy tay trên SSMS. Toàn bộ schema được quản lý bằng EF Core Migrations (`AppDbContext` → schema `community`, `ResourceLabDbContext` → schema `resourcelab`). Khi `Database:AutoMigrateAndSeed = true`, lệnh `dotnet run` sẽ **tự tạo database, chạy migration và seed dữ liệu mẫu**.
+
+### Bước 1: Tạo file cấu hình local
+
+Copy từ file mẫu (file local đã được `.gitignore`, không commit thông tin mật lên git):
+
+```powershell
+Copy-Item src/CrmCommunity.Web/appsettings.Local.json.example src/CrmCommunity.Web/appsettings.Local.json
+```
+
+### Bước 2: Chọn cách chuẩn bị SQL Server
+
+- **Cách A — Dùng SQL Server cài sẵn trên máy (SSMS, không cần Docker):**
+  1. Mở `src/CrmCommunity.Web/appsettings.Local.json`, giữ `"Database": { "AutoMigrateAndSeed": true }`.
+  2. Sửa `ConnectionStrings:DefaultConnection` cho khớp tên instance hiển thị trên SSMS:
+     - **Windows Authentication** (phổ biến trên máy cá nhân):
+       ```json
+       "DefaultConnection": "Server=.\\SQLEXPRESS;Database=ResourceLabDb;Trusted_Connection=True;TrustServerCertificate=True;"
+       ```
+       *(Đổi `.\\SQLEXPRESS` thành `localhost` nếu cài default instance.)*
+     - **SQL Server Authentication:**
+       ```json
+       "DefaultConnection": "Server=localhost;Database=ResourceLabDb;User Id=sa;Password=<MAT_KHAU_CUA_BAN>;TrustServerCertificate=True;"
+       ```
+  3. Không cần tạo DB hay chạy script `.sql` tay trước trên SSMS. *(Chỉ tạo sẵn database rỗng tên `ResourceLabDb` trên SSMS nếu tài khoản SQL của bạn không có quyền `CREATE DATABASE`.)*
+
+- **Cách B — Dùng SQL Server 2022 qua Docker:**
+  1. Khởi động container SQL Server:
+     ```powershell
+     docker compose up -d
+     ```
+  2. Giữ nguyên `ConnectionStrings:DefaultConnection` mẫu trong `appsettings.Local.json` (`localhost,14333`).
+  3. Nếu muốn kiểm tra dữ liệu bằng SSMS, kết nối tới Server name `localhost,14333` bằng SQL Server Authentication (`sa` / `DevOnly_StrongPass123!`).
+
+### Bước 3: Chạy ứng dụng & kiểm tra
+
+```powershell
+dotnet run --project src/CrmCommunity.Web
+```
+
+- Lần chạy đầu sẽ tự migrate cả 2 `DbContext` và seed 3 tài khoản demo. Mở SSMS và bấm **Refresh** để thấy database `ResourceLabDb` cùng 2 schema `community` và `resourcelab`.
+- Truy cập trình duyệt tại `http://localhost:5200` và kiểm tra endpoint health tại `GET /health`.
+- **Phạm vi phụ thuộc:** Chỉ cần SQL Server là chạy được web, `/health` và đăng nhập thử các nhóm/bài viết demo. Các thành phần bên dưới (ClamAV, VNPT S3, `qpdf`, Ghostscript, `ffmpeg`/`ffprobe`) chỉ bắt buộc khi test luồng upload và xử lý file tại `/ResourceLab`.
+
+> **Tùy chọn — Xuất script `.sql` chạy tay trên SSMS** (dành cho môi trường hạn chế quyền hoặc DBA cần duyệt script trước thay vì auto-migrate):
+> ```powershell
+> dotnet tool restore
+> dotnet ef migrations script --project src/CrmCommunity.Web --context AppDbContext -o app.sql
+> dotnet ef migrations script --project src/CrmCommunity.Web --context ResourceLabDbContext -o resourcelab.sql
+> ```
 
 ### Hướng Dẫn Setup Demo ResourceLab (Local)
 
@@ -129,7 +168,8 @@ crm-community/
 │   ├── Program.cs                       # [CONFIG] Điểm khởi chạy app, đăng ký DI, Auth & Middleware (như Application.java + SecurityConfig)
 │   ├── CrmCommunity.Web.csproj          # [CONFIG] Khai báo .NET 10 và gói NuGet (như pom.xml / pubspec.yaml)
 │   ├── appsettings.json                 # [CONFIG] Cấu hình chung không chứa secret (như application.yml)
-│   ├── appsettings.Development.json     # [SECRET LOCAL - GITIGNORED] Chuỗi kết nối DB local
+│   ├── appsettings.Local.json.example   # [CONFIG MẪU] Mẫu connection string & flag local
+│   ├── appsettings.Local.json           # [SECRET LOCAL - GITIGNORED] Chuỗi kết nối DB & cấu hình máy cá nhân
 │   ├── Properties/launchSettings.json   # [CONFIG] Port chạy local (http://localhost:5200) và biến môi trường
 │   ├── wwwroot/                         # [STATIC] Tài nguyên công khai (Bootstrap CSS/JS, site.css) — CẤM lưu file upload riêng tư ở đây
 │   ├── storage-data/                    # [RUNTIME - GITIGNORED] Nơi lưu file upload riêng tư trên đĩa local

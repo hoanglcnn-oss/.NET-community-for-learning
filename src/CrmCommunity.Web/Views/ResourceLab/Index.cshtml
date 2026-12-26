@@ -47,6 +47,11 @@
         </button>
     </li>
     <li class="nav-item" role="presentation">
+        <button class="nav-link" id="audio-tab" data-bs-toggle="tab" data-bs-target="#audio-pane" type="button" role="tab" aria-controls="audio-pane" aria-selected="false">
+            Audio
+        </button>
+    </li>
+    <li class="nav-item" role="presentation">
         <button class="nav-link" id="lifecycle-tab" data-bs-toggle="tab" data-bs-target="#lifecycle-pane" type="button" role="tab">
             Lifecycle (@(lifecycleOverview?.Attachments.Count ?? 0))
         </button>
@@ -321,6 +326,40 @@
                 }
             </div>
         }
+        </div>
+    </div>
+
+    <div class="tab-pane fade" id="audio-pane" role="tabpanel" aria-labelledby="audio-tab"
+         data-max-duration-seconds="300" data-max-input-bytes="26214400">
+        <div class="card">
+            <div class="card-body">
+                <label class="form-label" for="audioFileInput">Audio file</label>
+                <input class="form-control" type="file" id="audioFileInput" aria-describedby="audioInputHelp"
+                       accept=".webm,.ogg,.opus,.mp3,.m4a,.aac,.wav,audio/webm,audio/ogg,audio/opus,audio/mpeg,audio/mp4,audio/aac,audio/wav" />
+                <p id="audioInputHelp" class="form-text mb-0">
+                    WebM/Opus, Ogg/Opus, MP3, M4A/AAC, WAV/PCM. <span id="audioLimits"></span>
+                </p>
+
+                <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
+                    <button class="btn btn-sm btn-outline-primary" type="button" id="audioStart" aria-describedby="audioRecordingHelp">Start recording</button>
+                    <button class="btn btn-sm btn-outline-primary" type="button" id="audioStop" disabled>Stop</button>
+                    <button class="btn btn-sm btn-outline-secondary" type="button" id="audioCancel" disabled>Cancel</button>
+                    <span class="small text-muted" id="audioElapsed" aria-label="Recording elapsed time" hidden></span>
+                </div>
+                <p class="form-text mb-0" id="audioRecordingHelp">Microphone recording uses WebM/Opus.</p>
+
+                <div id="audioPreview" class="border rounded p-3 mt-3" hidden>
+                    <p id="audioMetadata" class="small text-break mb-2"></p>
+                    <div id="audioWaveform" class="mb-2" aria-hidden="true" hidden></div>
+                    <audio id="audioPlayer" class="w-100 d-block" controls preload="auto" aria-label="Audio preview"></audio>
+                    <div class="d-flex flex-wrap gap-2 mt-2">
+                        <button class="btn btn-sm btn-outline-secondary" type="button" id="audioDiscard">Discard</button>
+                        <button class="btn btn-sm btn-primary" type="button" id="audioSend" aria-describedby="audioSendHelp" disabled>Send</button>
+                    </div>
+                    <div id="audioSendHelp" class="form-text mb-0">Send marks the draft ready on this page.</div>
+                </div>
+                <div id="audioStatusAlert" role="status" aria-atomic="true"></div>
+            </div>
         </div>
     </div>
 
@@ -1573,4 +1612,7 @@
         await lifecyclePost('/resourcelab/lifecycle/orphan/dry-run', { subPrefix }, false, btn, 'Scanning...', 'orphan-dry-run');
     }
 </script>
+<script src="~/lib/wavesurfer/wavesurfer.min.js" asp-append-version="true" defer></script>
+<script src="~/lib/fix-webm-duration/fix-webm-duration.js" asp-append-version="true" defer></script>
+<script src="~/js/resourcelab-audio.js" asp-append-version="true" defer></script>
 }

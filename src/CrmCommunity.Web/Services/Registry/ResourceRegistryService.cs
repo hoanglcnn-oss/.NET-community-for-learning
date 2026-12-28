@@ -938,10 +938,28 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
         };
 
         db.Attachments.Add(attachment);
-        await db.SaveChangesAsync(ct);
-        if (ownsTransaction)
+        try
         {
-            await tx!.CommitAsync(ct);
+            await db.SaveChangesAsync(ct);
+            if (ownsTransaction)
+            {
+                await tx!.CommitAsync(ct);
+            }
+        }
+        catch
+        {
+            // A failed SaveChanges/commit can leave Ready + Added attachment tracked even though
+            // the transaction rolled back. Detach the attachment and refresh the resource from
+            // the database so later compensation/retry cannot replay those failed changes.
+            db.Entry(attachment).State = EntityState.Detached;
+            if (ownsTransaction && tx is not null)
+            {
+                try { await tx.RollbackAsync(CancellationToken.None); }
+                catch { /* Commit may have succeeded despite a transport-level exception. */ }
+            }
+            try { await db.Entry(resource).ReloadAsync(CancellationToken.None); }
+            catch { db.Entry(resource).State = EntityState.Detached; }
+            throw;
         }
 
         return attachment.Id;
@@ -959,27 +977,25 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
 
     public async Task<bool> MarkFailedIfStillPendingAsync(Guid resourceId, CancellationToken ct = default)
     {
-        var actualStatus = await db.Resources
-            .AsNoTracking()
-            .Where(r => r.Id == resourceId)
-            .Select(r => (ResourceStatus?)r.Status)
-            .FirstOrDefaultAsync(ct);
+        // ExecuteUpdate reads and predicates against authoritative database state, bypassing
+        // any stale Ready entity/Added attachment left tracked after a failed transaction.
+        var now = timeProvider.GetUtcNow();
+        var changed = await db.Resources
+            .Where(r => r.Id == resourceId && r.Status == ResourceStatus.Pending)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(r => r.Status, ResourceStatus.Failed)
+                .SetProperty(r => r.UpdatedAtUtc, now), ct);
 
-        if (actualStatus != ResourceStatus.Pending)
+        // ExecuteUpdate does not synchronize tracked entities. Detach any stale instance so a
+        // later SaveChanges in the same scope cannot overwrite the authoritative transition.
+        var tracked = db.ChangeTracker.Entries<Resource>()
+            .FirstOrDefault(entry => entry.Entity.Id == resourceId);
+        if (tracked is not null)
         {
-            return false;
+            tracked.State = EntityState.Detached;
         }
 
-        var resource = await db.Resources.FirstOrDefaultAsync(r => r.Id == resourceId, ct);
-        if (resource is null || resource.Status != ResourceStatus.Pending)
-        {
-            return false;
-        }
-
-        resource.Status = ResourceStatus.Failed;
-        resource.UpdatedAtUtc = timeProvider.GetUtcNow();
-        await db.SaveChangesAsync(ct);
-        return true;
+        return changed == 1;
     }
 
     private async Task<Resource?> FindActiveResourceAsync(

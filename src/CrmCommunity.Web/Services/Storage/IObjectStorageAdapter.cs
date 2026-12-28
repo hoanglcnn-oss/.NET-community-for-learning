@@ -23,6 +23,7 @@ public sealed class ObjectReadResult : IDisposable, IAsyncDisposable
     public string? ContentType { get; }
     public string? ETag { get; }
     public int StatusCode { get; }
+    public string? ContentRange { get; }
 
     public ObjectReadResult(
         Stream content,
@@ -30,7 +31,8 @@ public sealed class ObjectReadResult : IDisposable, IAsyncDisposable
         string? contentType,
         string? etag,
         int statusCode,
-        IDisposable? owner = null)
+        IDisposable? owner = null,
+        string? contentRange = null)
     {
         Content = content;
         ContentLength = contentLength;
@@ -38,6 +40,7 @@ public sealed class ObjectReadResult : IDisposable, IAsyncDisposable
         ETag = etag;
         StatusCode = statusCode;
         _owner = owner;
+        ContentRange = contentRange;
     }
 
     public void Dispose()

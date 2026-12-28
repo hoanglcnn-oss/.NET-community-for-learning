@@ -58,10 +58,18 @@ public sealed record AudioProcessingResult(
 public sealed record AudioPreparedInspection(
     AudioInspectionResult Inspection,
     string SourceSha256,
-    long SourceSizeBytes);
+    long SourceSizeBytes,
+    DateTimeOffset DeadlineUtc);
 
 public interface IAudioProcessor
 {
+    Task<AudioPreparedInspection> InspectAsync(
+        string sourceFilePath,
+        string sourceSha256,
+        long sourceSizeBytes,
+        CancellationToken ct = default) =>
+        throw new NotSupportedException("Prepared audio inspection is not supported by this processor.");
+
     Task<AudioProcessingResult> ProcessAsync(
         string sourceFilePath,
         string outputDirectory,

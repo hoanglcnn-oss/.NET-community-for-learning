@@ -203,6 +203,7 @@ public sealed class ResourceLabController(
     }
 
     [HttpPost("/resourcelab/audios/upload")]
+    [ValidateAntiForgeryToken]
     [RequestSizeLimit(27_262_976)]
     [RequestFormLimits(MultipartBodyLengthLimit = 27_262_976)]
     public async Task<IActionResult> UploadAudio(
@@ -236,14 +237,28 @@ public sealed class ResourceLabController(
         }
 
         await using var stream = file.OpenReadStream();
-        var result = await audioUploadPipeline.UploadAsync(new AudioUploadRequest(
-            Content: stream,
-            FileName: safeFileName,
-            OwnerModule: "mxh",
-            OwnerScope: ownerScope,
-            ContextId: string.IsNullOrWhiteSpace(contextId) ? "audio-poc-01" : contextId.Trim(),
-            ContextUnit: ownerScope,
-            ProfileIdOverride: string.IsNullOrWhiteSpace(profileId) ? null : profileId.Trim()), ct);
+        AudioUploadResult result;
+        try
+        {
+            result = await audioUploadPipeline.UploadAsync(new AudioUploadRequest(
+                Content: stream,
+                FileName: safeFileName,
+                OwnerModule: "mxh",
+                OwnerScope: ownerScope,
+                ContextId: string.IsNullOrWhiteSpace(contextId) ? "audio-poc-01" : contextId.Trim(),
+                ContextUnit: ownerScope,
+                ProfileIdOverride: string.IsNullOrWhiteSpace(profileId) ? null : profileId.Trim()), ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Audio upload failed before a publication result was produced.");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                new { error = "Audio upload could not be completed. Try again later." });
+        }
 
         var statusCode = result.Outcome switch
         {
@@ -255,16 +270,21 @@ public sealed class ResourceLabController(
             _ => StatusCodes.Status400BadRequest
         };
 
+        var publicDetail = result.Outcome switch
+        {
+            AudioUploadOutcome.RejectedIngest => "Audio upload could not be accepted. Check the file and try again.",
+            AudioUploadOutcome.RejectedNotAudio or AudioUploadOutcome.RejectedInvalidAudio => "The file is not valid supported audio.",
+            AudioUploadOutcome.AlreadyPending => "An upload for this audio is already in progress.",
+            AudioUploadOutcome.FailedStorageOrPublish => "Audio upload could not be published. Try again later.",
+            _ => null
+        };
+
         return StatusCode(statusCode, new
         {
             outcome = result.Outcome.ToString(),
             resourceId = result.ResourceId,
             attachmentId = result.AttachmentId,
-            sourceSha256 = result.SourceSha256,
-            sourceSizeBytes = result.SourceSizeBytes,
-            detail = result.Detail,
-            canonicalObject = result.CanonicalObject,
-            inspection = result.Inspection
+            detail = publicDetail
         });
     }
 
@@ -364,16 +384,28 @@ public sealed class ResourceLabController(
         }
 
         var expectedLength = parsedRange.ContentLength;
-        if (opened.ContentLength != expectedLength)
+        var expectedStatus = parsedRange.Kind == ByteRangeResolution.Partial
+            ? StatusCodes.Status206PartialContent
+            : StatusCodes.Status200OK;
+        var expectedContentRange = parsedRange.Kind == ByteRangeResolution.Partial
+            ? $"bytes {parsedRange.Start}-{parsedRange.End}/{totalLength}"
+            : null;
+        if (opened.StatusCode != expectedStatus ||
+            opened.ContentLength != expectedLength ||
+            !string.Equals(opened.ContentRange, expectedContentRange, StringComparison.OrdinalIgnoreCase))
         {
             logger.LogWarning(
-                "Storage response length mismatch for audio attachment {AttachmentId} ({ObjectKey}): expected {ExpectedLength}, got {ActualLength}.",
+                "Storage response mismatch for audio attachment {AttachmentId} ({ObjectKey}): expected status {ExpectedStatus}, length {ExpectedLength}, range {ExpectedRange}; got status {ActualStatus}, length {ActualLength}, range {ActualRange}.",
                 attachmentId,
                 audio.ObjectKey,
+                expectedStatus,
                 expectedLength,
-                opened.ContentLength);
+                expectedContentRange,
+                opened.StatusCode,
+                opened.ContentLength,
+                opened.ContentRange);
             await opened.DisposeAsync();
-            return StatusCode(StatusCodes.Status502BadGateway, new { error = "Storage response length mismatch." });
+            return StatusCode(StatusCodes.Status502BadGateway, new { error = "Storage returned an inconsistent audio response." });
         }
 
         HttpContext.Response.RegisterForDisposeAsync(opened);

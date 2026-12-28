@@ -121,7 +121,8 @@ public sealed class S3ObjectStorageAdapter : IObjectStorageAdapter, IDisposable
                 response.Headers.ContentType,
                 response.ETag,
                 (int)response.HttpStatusCode,
-                response);
+                response,
+                response.ContentRange);
         }
         catch (AmazonS3Exception ex) when (ex.StatusCode == HttpStatusCode.NotFound)
         {

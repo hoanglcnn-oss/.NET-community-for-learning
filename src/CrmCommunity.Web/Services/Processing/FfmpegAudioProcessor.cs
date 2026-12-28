@@ -37,6 +37,33 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
         CancellationToken ct = default) =>
         ProcessCoreAsync(sourceFilePath, outputDirectory, preparedInspection, ct);
 
+    public async Task<AudioPreparedInspection> InspectAsync(
+        string sourceFilePath,
+        string sourceSha256,
+        long sourceSizeBytes,
+        CancellationToken ct = default)
+    {
+        var deadlineUtc = DateTimeOffset.UtcNow.AddSeconds(Math.Max(0, _options.ProcessingDeadlineSeconds));
+        using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var remaining = deadlineUtc - DateTimeOffset.UtcNow;
+        if (remaining <= TimeSpan.Zero)
+            throw new TimeoutException("Audio processing deadline elapsed before inspection.");
+        deadlineCts.CancelAfter(remaining);
+
+        await _concurrencyGate.WaitAsync(deadlineCts.Token);
+        try
+        {
+            var inspection = await _inspector.InspectAsync(sourceFilePath, deadlineCts.Token);
+            if (inspection.FileSizeBytes != sourceSizeBytes)
+                throw new InvalidDataException("Audio inspection size does not match the ingested payload.");
+            return new AudioPreparedInspection(inspection, sourceSha256, sourceSizeBytes, deadlineUtc);
+        }
+        finally
+        {
+            _concurrencyGate.Release();
+        }
+    }
+
     private async Task<AudioProcessingResult> ProcessCoreAsync(
         string sourceFilePath,
         string outputDirectory,
@@ -51,13 +78,16 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
         var sw = Stopwatch.StartNew();
         using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var deadlineSeconds = Math.Max(0, _options.ProcessingDeadlineSeconds);
-        if (deadlineSeconds == 0)
+        var deadlineUtc = preparedInspection?.DeadlineUtc ??
+            DateTimeOffset.UtcNow.AddSeconds(deadlineSeconds);
+        var remaining = deadlineUtc - DateTimeOffset.UtcNow;
+        if (remaining <= TimeSpan.Zero)
         {
             deadlineCts.Cancel();
         }
         else
         {
-            deadlineCts.CancelAfter(TimeSpan.FromSeconds(deadlineSeconds));
+            deadlineCts.CancelAfter(remaining);
         }
 
         var deadlineToken = deadlineCts.Token;

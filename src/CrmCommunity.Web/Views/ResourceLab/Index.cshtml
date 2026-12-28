@@ -738,6 +738,10 @@
             const nextEl = doc.getElementById(containerId);
             const currEl = document.getElementById(containerId);
             if (nextEl && currEl) {
+                if (containerId === 'audiosListContainer' &&
+                    typeof window.resourceLabDestroySavedAudio === 'function') {
+                    window.resourceLabDestroySavedAudio(currEl);
+                }
                 currEl.replaceChildren(...Array.from(nextEl.childNodes).map(n => document.importNode(n, true)));
             }
         }

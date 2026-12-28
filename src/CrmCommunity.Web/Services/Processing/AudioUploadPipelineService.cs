@@ -56,7 +56,6 @@ public sealed class AudioUploadPipelineService
     private readonly UploadIngestService _ingestService;
     private readonly LocalWorkspaceManager _workspace;
     private readonly ResourceRegistryService _registry;
-    private readonly IAudioInspector _audioInspector;
     private readonly IAudioProcessor _audioProcessor;
     private readonly ObjectKeyBuilder _keyBuilder;
     private readonly IObjectStorageAdapter _storage;
@@ -68,7 +67,6 @@ public sealed class AudioUploadPipelineService
         UploadIngestService ingestService,
         LocalWorkspaceManager workspace,
         ResourceRegistryService registry,
-        IAudioInspector audioInspector,
         IAudioProcessor audioProcessor,
         ObjectKeyBuilder keyBuilder,
         IObjectStorageAdapter storage,
@@ -79,7 +77,6 @@ public sealed class AudioUploadPipelineService
         _ingestService = ingestService;
         _workspace = workspace;
         _registry = registry;
-        _audioInspector = audioInspector;
         _audioProcessor = audioProcessor;
         _keyBuilder = keyBuilder;
         _storage = storage;
@@ -92,6 +89,18 @@ public sealed class AudioUploadPipelineService
         AudioUploadRequest request,
         CancellationToken ct = default)
     {
+        var validationError = ValidatePersistedInputs(request);
+        if (validationError is not null)
+        {
+            return new AudioUploadResult(
+                AudioUploadOutcome.RejectedIngest,
+                ResourceId: null,
+                AttachmentId: null,
+                SourceSha256: null,
+                SourceSizeBytes: 0,
+                Detail: validationError);
+        }
+
         var ingest = await _ingestService.IngestAsync(request.Content, ct, ResourceObjectType.Audios);
         if (ingest.Status != UploadIngestStatus.Accepted)
         {
@@ -178,8 +187,34 @@ public sealed class AudioUploadPipelineService
                     $"Configured audio profile '{_audioOptions.ProfileId}' v'{_audioOptions.ProfileVersion}' does not match the supported canonical profile.");
             }
 
-            // Authoritative FFprobe classification must complete before any dedup lookup or reservation.
-            var inspection = await _audioInspector.InspectAsync(ingest.SourcePath!, ct);
+            // Inspection shares the processor's concurrency gate and starts the one media deadline
+            // that is carried through output verification and waveform generation.
+            AudioPreparedInspection prepared;
+            try
+            {
+                prepared = await _audioProcessor.InspectAsync(
+                    ingest.SourcePath!,
+                    ingest.SourceSha256!,
+                    ingest.SizeBytes,
+                    ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Audio input inspection failed before reservation.");
+                return new AudioUploadResult(
+                    AudioUploadOutcome.RejectedInvalidAudio,
+                    ResourceId: null,
+                    AttachmentId: null,
+                    SourceSha256: ingest.SourceSha256,
+                    SourceSizeBytes: ingest.SizeBytes,
+                    Detail: "Audio inspection failed or exceeded its processing deadline.");
+            }
+
+            var inspection = prepared.Inspection;
             if (!inspection.IsValid)
             {
                 return new AudioUploadResult(
@@ -253,7 +288,6 @@ public sealed class AudioUploadPipelineService
             try
             {
                 var outputDir = _workspace.GetProcessingOutputDirectory(jobId);
-                var prepared = new AudioPreparedInspection(inspection, ingest.SourceSha256!, ingest.SizeBytes);
                 var processed = await _audioProcessor.ProcessAsync(ingest.SourcePath!, outputDir, prepared, ct);
                 if (!processed.IsSuccess || string.IsNullOrWhiteSpace(processed.OutputPath))
                 {
@@ -265,7 +299,7 @@ public sealed class AudioUploadPipelineService
                         ingest.SourceSha256,
                         ingest.SizeBytes,
                         Inspection: processed.Inspection ?? inspection,
-                        Detail: processed.FailureReason ?? "Audio processing failed.");
+                        Detail: "Audio processing failed.");
                 }
 
                 var outputInfo = new FileInfo(processed.OutputPath);
@@ -389,13 +423,30 @@ public sealed class AudioUploadPipelineService
                     ingest.SourceSha256,
                     ingest.SizeBytes,
                     Inspection: inspection,
-                    Detail: ex.Message);
+                    Detail: "Audio publication failed.");
             }
         }
         finally
         {
             CleanupWorkspaceBestEffort(ingest.UploadId, jobId);
         }
+    }
+
+    private static string? ValidatePersistedInputs(AudioUploadRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.OwnerModule) || request.OwnerModule.Length > 64)
+            return "OwnerModule is required and must not exceed 64 characters.";
+        if (string.IsNullOrWhiteSpace(request.OwnerScope) || request.OwnerScope.Length > 64)
+            return "OwnerScope is required and must not exceed 64 characters.";
+        if (string.IsNullOrWhiteSpace(request.ContextId) || request.ContextId.Length > 128)
+            return "ContextId is required and must not exceed 128 characters.";
+        if (string.IsNullOrWhiteSpace(request.ContextUnit) || request.ContextUnit.Length > 64)
+            return "ContextUnit is required and must not exceed 64 characters.";
+        if (string.IsNullOrWhiteSpace(request.FileName) || request.FileName.Length > 260)
+            return "FileName is required and must not exceed 260 characters.";
+        if (request.ProfileIdOverride?.Length > 64 || request.ProfileVersionOverride?.Length > 32)
+            return "Audio profile identity is invalid.";
+        return null;
     }
 
     private static async Task<string> ComputeFileSha256Async(string path, CancellationToken ct)

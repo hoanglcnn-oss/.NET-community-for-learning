@@ -1,8 +1,8 @@
 # ResourceLab PoC Progress
 
 - **Current Slice:** `06D — Audio Resource Integration`
-- **Current Step:** `06D.4 checkpoint — implementation and focused verification complete`
-- **Next Step:** Owner review; apply the additive audio metadata migration only in an explicitly approved database deployment.
+- **Current Step:** `06D-R1 checkpoint — audio integration hardening complete`
+- **Next Step:** Owner review; no migration/commit/push performed.
 - **Baseline:** `59a5e92` (06C checkpoint) for 06C.5; `8ceda5a0` (06B checkpoint) for 06C; `(not) legacy docs/ResourceLab_06-07_Handoff_v0.1.md` for 06B; `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md` for slices 01–05.
 
 ## 06C.5 Processing Profile Identity Normalization
@@ -32,6 +32,17 @@
 - **06D.4:** Added ResourceLab server upload, saved-audio listing, native playback fallback, stored WaveSurfer peaks, tab count/refresh integration, lifecycle terminal metadata clearing, and `audios` orphan-key mapping.
 - **Verification:** Web build passed with `0 errors / 0 warnings`; JavaScript syntax check passed; focused audio contract tests passed `8/8`; full test suite passed `115`, skipped `103`, failed `0`. SQL/FFmpeg/S3 integration tests were skipped by the existing environment gates; owner DB migration was not applied. Changes remain uncommitted.
 - **Evidence:** [`results/06d-audio-resource-integration.md`](results/06d-audio-resource-integration.md). Browser E2E and real storage/media integration remain pending; no acceptance claim is made.
+
+## 06D-R1 Audio Integration Hardening
+
+- **REV-06D-01:** Added actual storage HTTP status and Content-Range to `ObjectReadResult`; audio controller now requires exact 200/full or 206/partial status, exact length and exact requested Content-Range, disposing inconsistent streams with 502. Existing PDF/video call contracts remain source-compatible.
+- **REV-06D-02:** Added persisted-field length checks before ingest/reservation; compensation uses a conditional database `ExecuteUpdate` (Pending only), detaches stale resource state, and `MarkReadyAsync` detaches a failed Added attachment and rolls back/reloads state. No S3 delete was introduced.
+- **REV-06D-03:** Added explicit upload state and AbortController; controls and handlers block replacement/discard/record/re-send while pending, response completion is tied to its original draft, failed/canceled requests preserve it, and cancellation copy does not imply server rollback.
+- **REV-06D-04:** Added `[ValidateAntiForgeryToken]`, sent the existing ResourceLab token header in multipart requests, retained scope checks, and sanitized pipeline/controller client errors while retaining internal diagnostics in logs.
+- **REV-06D-05:** Input FFprobe inspection now uses the same processor semaphore and starts the media deadline carried through processing; waiting cancellation is honored and prepared inspection still receives size/SHA verification before reuse.
+- **REV-06D-06:** Saved waveform instances and player listeners are tracked/destroyed before list replacement; players pause competitors (including local preview), tab/page lifecycle aborts and cleans resources, with native playback retained.
+- **Verification:** Release build 0 warnings/errors; 5 SQL integration tests passed on generated isolated databases (no owner DB), plus 1 request-security test; processor concurrency/deadline tests passed; browser delayed-upload/playback/refresh-cleanup tests passed; JS syntax and diff checks passed. Real VNPT S3 was not used. Antiforgery rejection is covered by action-attribute verification, not a full MVC token round-trip; upload retry after uncertain DB commit and all storage providers remain unverified.
+- **Evidence:** [`results/06d-r1-integration-hardening.md`](results/06d-r1-integration-hardening.md).
 
 ## Completed
 - `1A Storage Smoke Test`: Dựng `tools/ResourceLab.StorageSmoke`, unit tests `StorageBoundaryGuardTests`, và xác minh thực tế `LIST` / `PUT` / `HEAD` / `GET` (SHA-256) / `Presigned GET` + expiry / `DELETE` + `HEAD 404` trên VNPT S3 (`results/01-foundation.md`).

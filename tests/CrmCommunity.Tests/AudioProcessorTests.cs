@@ -275,6 +275,60 @@ public sealed class AudioProcessorTests
         }
     }
 
+    [Fact]
+    public async Task FfmpegAudioProcessor_InputInspectionUsesSameConcurrencyGateAndHonorsCancellation_06D_R1()
+    {
+        var inspector = new BlockingInspector();
+        var opts = new AudioProcessingOptions { MaxConcurrentJobs = 1, ProcessingDeadlineSeconds = 30 };
+        using var processor = new FfmpegAudioProcessor(Options.Create(opts), inspector);
+        var root = CreateTempDir();
+        try
+        {
+            var source = Path.Combine(root, "source.wav");
+            await File.WriteAllBytesAsync(source, [1]);
+            var first = processor.InspectAsync(source, new string('a', 64), 1);
+            await inspector.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, inspector.Calls);
+
+            using var secondCts = new CancellationTokenSource();
+            var second = processor.InspectAsync(source, new string('b', 64), 1, secondCts.Token);
+            await Task.Delay(50);
+            Assert.Equal(1, inspector.Calls);
+            secondCts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second);
+
+            inspector.Release.TrySetResult(true);
+            await Assert.ThrowsAsync<InvalidDataException>(() => first);
+            Assert.Equal(1, inspector.Calls);
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
+    [Fact]
+    public async Task FfmpegAudioProcessor_InspectionConsumesSharedProcessingDeadline_06D_R1()
+    {
+        var inspector = new BlockingInspector();
+        var opts = new AudioProcessingOptions { MaxConcurrentJobs = 1, ProcessingDeadlineSeconds = 1 };
+        using var processor = new FfmpegAudioProcessor(Options.Create(opts), inspector);
+        var root = CreateTempDir();
+        try
+        {
+            var source = Path.Combine(root, "source.wav");
+            await File.WriteAllBytesAsync(source, [1]);
+            var inspection = processor.InspectAsync(source, new string('a', 64), 1);
+            await inspector.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => inspection.WaitAsync(TimeSpan.FromSeconds(3)));
+        }
+        finally
+        {
+            inspector.Release.TrySetResult(true);
+            CleanupDir(root);
+        }
+    }
+
     // =========================================================================
     // Env-Gated FFmpeg Tool Tests (Require RUN_AUDIO_TOOL_TESTS=1)
     // =========================================================================

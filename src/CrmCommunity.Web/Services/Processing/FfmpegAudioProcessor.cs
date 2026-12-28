@@ -1,0 +1,911 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using CrmCommunity.Web.Options;
+using Microsoft.Extensions.Options;
+
+namespace CrmCommunity.Web.Services.Processing;
+
+public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
+{
+    public const string OutputFileName = "audio.webm";
+
+    private readonly AudioProcessingOptions _options;
+    private readonly IAudioInspector _inspector;
+    private readonly FfprobeAudioInspector _outputInspector;
+    private readonly SemaphoreSlim _concurrencyGate;
+
+    public FfmpegAudioProcessor(IOptions<AudioProcessingOptions> options, IAudioInspector inspector)
+    {
+        _options = options.Value;
+        _inspector = inspector;
+        _outputInspector = new FfprobeAudioInspector(Microsoft.Extensions.Options.Options.Create(CreateVerificationOptions(_options)));
+        _concurrencyGate = new SemaphoreSlim(Math.Max(1, _options.MaxConcurrentJobs));
+    }
+
+    public async Task<AudioProcessingResult> ProcessAsync(
+        string sourceFilePath,
+        string outputDirectory,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(outputDirectory))
+        {
+            throw new ArgumentException("outputDirectory is required.", nameof(outputDirectory));
+        }
+
+        var sw = Stopwatch.StartNew();
+        using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var deadlineSeconds = Math.Max(0, _options.ProcessingDeadlineSeconds);
+        if (deadlineSeconds == 0)
+        {
+            deadlineCts.Cancel();
+        }
+        else
+        {
+            deadlineCts.CancelAfter(TimeSpan.FromSeconds(deadlineSeconds));
+        }
+
+        var deadlineToken = deadlineCts.Token;
+        var acquired = false;
+        try
+        {
+            try
+            {
+                await _concurrencyGate.WaitAsync(deadlineToken);
+                acquired = true;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                return Failure("ProcessingTimeout", $"Processing deadline of {_options.ProcessingDeadlineSeconds}s exceeded.", null, null, sw.ElapsedMilliseconds);
+            }
+
+            var fullSource = Path.GetFullPath(sourceFilePath);
+            var finalPath = Path.GetFullPath(Path.Combine(outputDirectory, OutputFileName));
+            var pathComparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            if (string.Equals(fullSource, finalPath, pathComparison))
+            {
+                return Failure(
+                    "OutputConflictsWithSource",
+                    "Output path would overwrite the caller-owned source file.",
+                    null,
+                    null,
+                    sw.ElapsedMilliseconds);
+            }
+
+            AudioInspectionResult inspection;
+            try
+            {
+                inspection = await _inspector.InspectAsync(fullSource, deadlineToken);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                return Failure("ProcessingTimeout", $"Processing deadline of {_options.ProcessingDeadlineSeconds}s exceeded during inspection.", null, null, sw.ElapsedMilliseconds);
+            }
+
+            if (TryDeadlineFailure(ct, deadlineToken, sw, inspection, null, out var deadlineResult))
+            {
+                return deadlineResult!;
+            }
+
+            if (!inspection.IsValid)
+            {
+                return Failure(
+                    inspection.FailureReason.ToString(),
+                    inspection.Detail ?? "Audio inspection failed.",
+                    inspection,
+                    null,
+                    sw.ElapsedMilliseconds);
+            }
+
+            var strategy = ShouldPreserve(inspection, _options)
+                ? AudioProcessingStrategy.Preserve
+                : AudioProcessingStrategy.Transcode;
+
+            if (strategy == AudioProcessingStrategy.Preserve &&
+                inspection.FileSizeBytes > _options.MaxTempWorkspaceBytes)
+            {
+                return Failure(
+                    "WorkspaceLimitExceeded",
+                    $"Preserved output size {inspection.FileSizeBytes} bytes exceeds MaxTempWorkspaceBytes ({_options.MaxTempWorkspaceBytes} bytes).",
+                    inspection,
+                    strategy,
+                    sw.ElapsedMilliseconds);
+            }
+
+            Directory.CreateDirectory(outputDirectory);
+            var tempPath = Path.Combine(
+                outputDirectory,
+                $".{OutputFileName}.{Guid.NewGuid():N}.partial.webm");
+
+            try
+            {
+                if (strategy == AudioProcessingStrategy.Preserve)
+                {
+                    try
+                    {
+                        await CopyPreserveAsync(fullSource, tempPath, deadlineToken);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return Failure("ProcessingTimeout", $"Processing deadline of {_options.ProcessingDeadlineSeconds}s exceeded during preserve copy.", inspection, strategy, sw.ElapsedMilliseconds);
+                    }
+
+                    if (TryDeadlineFailure(ct, deadlineToken, sw, inspection, strategy, out deadlineResult))
+                    {
+                        return deadlineResult!;
+                    }
+
+                    if (!await FilesAreByteIdenticalAsync(fullSource, tempPath, deadlineToken))
+                    {
+                        return Failure("PreserveByteMismatch", "Preserved output is not byte-identical to the source.", inspection, strategy, sw.ElapsedMilliseconds);
+                    }
+                }
+                else
+                {
+                    var transcodeArgs = BuildTranscodeArguments(fullSource, inspection, tempPath, _options);
+                    TranscodeRunOutcome transcodeRun;
+                    try
+                    {
+                        transcodeRun = await RunTranscodeWithGuardsAsync(
+                            _options.FfmpegExecutablePath,
+                            transcodeArgs,
+                            outputDirectory,
+                            tempPath,
+                            deadlineToken,
+                            ct);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+
+                    if (transcodeRun.WorkspaceExceeded)
+                    {
+                        return Failure(
+                            "WorkspaceLimitExceeded",
+                            $"Output workspace exceeded MaxTempWorkspaceBytes ({_options.MaxTempWorkspaceBytes} bytes).",
+                            inspection,
+                            strategy,
+                            sw.ElapsedMilliseconds);
+                    }
+
+                    if (transcodeRun.TimedOut || (deadlineToken.IsCancellationRequested && !ct.IsCancellationRequested))
+                    {
+                        return Failure(
+                            "ProcessingTimeout",
+                            $"Processing deadline of {_options.ProcessingDeadlineSeconds}s exceeded during transcode.",
+                            inspection,
+                            strategy,
+                            sw.ElapsedMilliseconds);
+                    }
+
+                    if (transcodeRun.StartFailed)
+                    {
+                        return Failure(
+                            "TranscodeFailed",
+                            $"Failed to start ffmpeg: {transcodeRun.Stderr}",
+                            inspection,
+                            strategy,
+                            sw.ElapsedMilliseconds);
+                    }
+
+                    if (transcodeRun.ExitCode != 0)
+                    {
+                        return Failure(
+                            "TranscodeFailed",
+                            $"ffmpeg exited with code {transcodeRun.ExitCode}: {transcodeRun.Stderr}",
+                            inspection,
+                            strategy,
+                            sw.ElapsedMilliseconds);
+                    }
+                }
+
+                var outputFile = new FileInfo(tempPath);
+                if (!outputFile.Exists || outputFile.Length <= 0)
+                {
+                    return Failure("OutputVerificationFailed", "Canonical output is missing or empty.", inspection, strategy, sw.ElapsedMilliseconds);
+                }
+
+                if (outputFile.Length > _options.MaxTempWorkspaceBytes)
+                {
+                    return Failure(
+                        "WorkspaceLimitExceeded",
+                        $"Canonical output size {outputFile.Length} bytes exceeds MaxTempWorkspaceBytes ({_options.MaxTempWorkspaceBytes} bytes).",
+                        inspection,
+                        strategy,
+                        sw.ElapsedMilliseconds);
+                }
+
+                AudioInspectionResult outputInspection;
+                try
+                {
+                    outputInspection = await _outputInspector.InspectAsync(tempPath, deadlineToken);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    return Failure("ProcessingTimeout", $"Processing deadline of {_options.ProcessingDeadlineSeconds}s exceeded during output probe.", inspection, strategy, sw.ElapsedMilliseconds);
+                }
+
+                if (TryDeadlineFailure(ct, deadlineToken, sw, inspection, strategy, out deadlineResult))
+                {
+                    return deadlineResult!;
+                }
+
+                if (!outputInspection.IsValid ||
+                    outputInspection.InputFamily != AudioInputFamily.WebmOpus ||
+                    !string.Equals(outputInspection.Codec, "opus", StringComparison.OrdinalIgnoreCase) ||
+                    outputInspection.Channels != _options.CanonicalChannels ||
+                    outputInspection.SampleRate != _options.CanonicalSampleRate ||
+                    !outputInspection.HasReliableDurationMetadata ||
+                    !double.IsFinite(outputInspection.DurationSeconds) ||
+                    outputInspection.DurationSeconds <= 0)
+                {
+                    return Failure(
+                        "OutputVerificationFailed",
+                        $"Canonical output does not match profile: format={outputInspection.ContainerFormat}, codec={outputInspection.Codec}, channels={outputInspection.Channels}, rate={outputInspection.SampleRate}, duration={outputInspection.DurationSeconds}, detail={outputInspection.Detail}",
+                        inspection,
+                        strategy,
+                        sw.ElapsedMilliseconds);
+                }
+
+                var durationTolerance = Math.Max(0.5, inspection.DurationSeconds * 0.02);
+                if (Math.Abs(outputInspection.DurationSeconds - inspection.DurationSeconds) > durationTolerance)
+                {
+                    return Failure(
+                        "DurationMismatch",
+                        $"Output duration {outputInspection.DurationSeconds:F3}s differs from source {inspection.DurationSeconds:F3}s beyond tolerance {durationTolerance:F3}s.",
+                        inspection,
+                        strategy,
+                        sw.ElapsedMilliseconds);
+                }
+
+                AudioProcessTextResult decodeRun;
+                try
+                {
+                    decodeRun = await AudioSubprocess.RunTextAsync(
+                        _options.FfmpegExecutablePath,
+                        BuildDecodeVerifyArguments(tempPath, 0),
+                        null,
+                        _options.MaxSubprocessLogBytes,
+                        deadlineToken);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    return Failure("ProcessingTimeout", $"Processing deadline of {_options.ProcessingDeadlineSeconds}s exceeded during decode verification.", inspection, strategy, sw.ElapsedMilliseconds);
+                }
+
+                if (decodeRun.TimedOut || (deadlineToken.IsCancellationRequested && !ct.IsCancellationRequested))
+                {
+                    return Failure("ProcessingTimeout", $"Processing deadline of {_options.ProcessingDeadlineSeconds}s exceeded during decode verification.", inspection, strategy, sw.ElapsedMilliseconds);
+                }
+
+                if (decodeRun.StartFailed || decodeRun.ExitCode != 0)
+                {
+                    var code = strategy == AudioProcessingStrategy.Preserve
+                        ? "InvalidOrCorrupt"
+                        : "DecodeVerificationFailed";
+                    return Failure(
+                        code,
+                        $"Strict decode verification failed: {decodeRun.Stderr}",
+                        inspection,
+                        strategy,
+                        sw.ElapsedMilliseconds);
+                }
+
+                AudioWaveform? waveform;
+                try
+                {
+                    waveform = await GenerateWaveformAsync(tempPath, ct, deadlineToken);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+
+                ct.ThrowIfCancellationRequested();
+
+                try
+                {
+                    File.Move(tempPath, finalPath, overwrite: true);
+                }
+                catch (Exception ex)
+                {
+                    return Failure("OutputPublishFailed", $"Failed to publish canonical output: {ex.Message}", inspection, strategy, sw.ElapsedMilliseconds);
+                }
+
+                tempPath = null;
+                return new AudioProcessingResult(
+                    IsSuccess: true,
+                    FailureCode: null,
+                    FailureReason: null,
+                    ProfileId: _options.ProfileId,
+                    ProfileVersion: _options.ProfileVersion,
+                    Inspection: inspection,
+                    Strategy: strategy,
+                    OutputPath: finalPath,
+                    OutputFormat: "webm",
+                    OutputCodec: outputInspection.Codec,
+                    OutputChannels: outputInspection.Channels,
+                    OutputSampleRate: outputInspection.SampleRate,
+                    OutputDurationSeconds: outputInspection.DurationSeconds,
+                    OutputBytes: outputFile.Length,
+                    ElapsedMs: sw.ElapsedMilliseconds,
+                    Waveform: waveform);
+            }
+            finally
+            {
+                if (tempPath is not null)
+                {
+                    TryDeleteFile(tempPath);
+                }
+            }
+        }
+        finally
+        {
+            if (acquired)
+            {
+                _concurrencyGate.Release();
+            }
+        }
+    }
+
+    internal static bool ShouldPreserve(AudioInspectionResult inspection, AudioProcessingOptions options)
+    {
+        return inspection.IsValid &&
+               inspection.InputFamily == AudioInputFamily.WebmOpus &&
+               string.Equals(inspection.Codec, "opus", StringComparison.OrdinalIgnoreCase) &&
+               inspection.Channels == options.CanonicalChannels &&
+               inspection.SampleRate == options.CanonicalSampleRate &&
+               inspection.AudioStreamCount == 1 &&
+               !inspection.HasAttachedCoverArt &&
+               inspection.HasReliableDurationMetadata &&
+               double.IsFinite(inspection.DurationSeconds) &&
+               inspection.DurationSeconds > 0 &&
+               inspection.DurationSeconds <= options.MaxDurationSeconds &&
+               options.PreserveMaxAverageBitrateKbps > 0 &&
+               double.IsFinite(inspection.AverageBitrateKbps) &&
+               inspection.AverageBitrateKbps > 0 &&
+               inspection.AverageBitrateKbps <= options.PreserveMaxAverageBitrateKbps;
+    }
+
+    internal static IReadOnlyList<string> BuildTranscodeArguments(
+        string sourceFilePath,
+        AudioInspectionResult inspection,
+        string outputPath,
+        AudioProcessingOptions options)
+    {
+        var bitrateKbps = Math.Max(1, options.TargetBitrateKbps);
+        var channels = Math.Max(1, options.CanonicalChannels);
+        var sampleRate = Math.Max(8000, options.CanonicalSampleRate);
+        return
+        [
+            "-y",
+            "-hide_banner",
+            "-loglevel", "error",
+            "-nostdin",
+            "-xerror",
+            "-err_detect", "explode",
+            "-i", sourceFilePath,
+            "-map", $"0:{inspection.AudioStreamIndex}",
+            "-vn",
+            "-sn",
+            "-dn",
+            "-c:a", "libopus",
+            "-application", "audio",
+            "-ac", channels.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "-ar", sampleRate.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "-b:a", $"{bitrateKbps.ToString(System.Globalization.CultureInfo.InvariantCulture)}k",
+            "-vbr", "on",
+            "-map_metadata", "-1",
+            "-map_chapters", "-1",
+            "-f", "webm",
+            outputPath
+        ];
+    }
+
+    internal static IReadOnlyList<string> BuildDecodeVerifyArguments(string path, int audioStreamIndex) =>
+    [
+        "-hide_banner",
+        "-loglevel", "error",
+        "-nostdin",
+        "-xerror",
+        "-err_detect", "explode",
+        "-i", path,
+        "-map", $"0:{audioStreamIndex}",
+        "-vn",
+        "-sn",
+        "-dn",
+        "-f", "null",
+        "-"
+    ];
+
+    internal static IReadOnlyList<string> BuildWaveformArguments(
+        string outputPath,
+        int sampleRate,
+        int maxDurationSeconds)
+    {
+        var boundedSeconds = Math.Max(1, maxDurationSeconds) + 1;
+        return
+        [
+            "-hide_banner",
+            "-loglevel", "error",
+            "-nostdin",
+            "-xerror",
+            "-err_detect", "explode",
+            "-i", outputPath,
+            "-map", "0:0",
+            "-vn",
+            "-sn",
+            "-dn",
+            "-ac", "1",
+            "-ar", Math.Max(8000, sampleRate).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "-t", boundedSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "-f", "s16le",
+            "pipe:1"
+        ];
+    }
+
+    internal static float[] ComputeWaveformPeaks(ReadOnlySpan<short> samples, int peakCount)
+    {
+        var peaks = new float[Math.Max(0, peakCount)];
+        if (peaks.Length == 0 || samples.Length == 0)
+        {
+            return peaks;
+        }
+
+        var sampleCount = samples.Length;
+        for (var i = 0; i < peaks.Length; i++)
+        {
+            var start = (int)((long)i * sampleCount / peaks.Length);
+            var end = (int)((long)(i + 1) * sampleCount / peaks.Length);
+            if (end <= start)
+            {
+                continue;
+            }
+
+            var max = 0;
+            for (var j = start; j < end; j++)
+            {
+                var amplitude = Math.Abs((int)samples[j]);
+                if (amplitude > max)
+                {
+                    max = amplitude;
+                }
+            }
+
+            peaks[i] = Math.Min(1f, max / 32768f);
+        }
+
+        return peaks;
+    }
+
+    internal async Task<AudioWaveform?> GenerateWaveformAsync(
+        string outputPath,
+        CancellationToken callerCt,
+        CancellationToken deadlineToken)
+    {
+        callerCt.ThrowIfCancellationRequested();
+
+        try
+        {
+            var maxBytes = _options.MaxWaveformPcmBytes;
+            if (maxBytes <= 0)
+            {
+                return null;
+            }
+
+            var sampleRate = Math.Max(8000, _options.WaveformSampleRate);
+            var args = BuildWaveformArguments(outputPath, sampleRate, _options.MaxDurationSeconds);
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = _options.FfmpegExecutablePath,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            foreach (var arg in args)
+            {
+                startInfo.ArgumentList.Add(arg);
+            }
+
+            using var process = new Process { StartInfo = startInfo };
+            try
+            {
+                if (!process.Start())
+                {
+                    return null;
+                }
+            }
+            catch
+            {
+                return null;
+            }
+
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(deadlineToken);
+            var token = linkedCts.Token;
+            var stderrTask = AudioSubprocess.ReadBoundedAsync(process.StandardError, _options.MaxSubprocessLogBytes, token);
+            var exceeded = 0;
+            var pcm = new MemoryStream();
+
+            var stdoutTask = Task.Run(async () =>
+            {
+                var buffer = new byte[8192];
+                while (!token.IsCancellationRequested)
+                {
+                    int read;
+                    try
+                    {
+                        read = await process.StandardOutput.BaseStream.ReadAsync(buffer.AsMemory(0, buffer.Length), token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                    catch
+                    {
+                        break;
+                    }
+
+                    if (read == 0)
+                    {
+                        break;
+                    }
+
+                    if (pcm.Length + read > maxBytes)
+                    {
+                        Interlocked.Exchange(ref exceeded, 1);
+                        linkedCts.Cancel();
+                        AudioSubprocess.KillProcessTree(process);
+                        break;
+                    }
+
+                    pcm.Write(buffer, 0, read);
+                }
+            });
+
+            try
+            {
+                await process.WaitForExitAsync(token);
+            }
+            catch (OperationCanceledException) when (callerCt.IsCancellationRequested)
+            {
+                AudioSubprocess.KillProcessTree(process);
+                await AudioSubprocess.SafeAwaitAsync(stdoutTask);
+                await AudioSubprocess.SafeAwaitAsync(stderrTask);
+                throw new OperationCanceledException(callerCt);
+            }
+            catch (OperationCanceledException)
+            {
+                AudioSubprocess.KillProcessTree(process);
+                await AudioSubprocess.SafeAwaitAsync(stdoutTask);
+                await AudioSubprocess.SafeAwaitAsync(stderrTask);
+                return null;
+            }
+
+            await AudioSubprocess.SafeAwaitAsync(stdoutTask);
+            await AudioSubprocess.SafeAwaitAsync(stderrTask);
+
+            if (Volatile.Read(ref exceeded) != 0 || callerCt.IsCancellationRequested)
+            {
+                if (callerCt.IsCancellationRequested)
+                {
+                    callerCt.ThrowIfCancellationRequested();
+                }
+
+                return null;
+            }
+
+            if (process.ExitCode != 0)
+            {
+                return null;
+            }
+
+            var bytes = pcm.ToArray();
+            var sampleCount = bytes.Length / 2;
+            if (sampleCount == 0)
+            {
+                return null;
+            }
+
+            var samples = new short[sampleCount];
+            for (var i = 0; i < sampleCount; i++)
+            {
+                samples[i] = BinaryPrimitives.ReadInt16LittleEndian(bytes.AsSpan(i * 2, 2));
+            }
+
+            var peakCount = Math.Max(1, _options.WaveformPeakCount);
+            var peaks = ComputeWaveformPeaks(samples, peakCount);
+            var duration = sampleCount / (double)sampleRate;
+            return new AudioWaveform(duration, peaks);
+        }
+        catch (OperationCanceledException) when (callerCt.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(callerCt);
+        }
+        catch
+        {
+            // Waveform is optional and must not invalidate an otherwise valid audio output.
+            return null;
+        }
+    }
+
+    private bool TryDeadlineFailure(
+        CancellationToken callerCt,
+        CancellationToken deadlineToken,
+        Stopwatch sw,
+        AudioInspectionResult? inspection,
+        AudioProcessingStrategy? strategy,
+        out AudioProcessingResult? result)
+    {
+        result = null;
+        if (callerCt.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(callerCt);
+        }
+
+        if (!deadlineToken.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        result = Failure(
+            "ProcessingTimeout",
+            $"Processing deadline of {_options.ProcessingDeadlineSeconds}s exceeded.",
+            inspection,
+            strategy,
+            sw.ElapsedMilliseconds);
+        return true;
+    }
+
+    private AudioProcessingResult Failure(
+        string failureCode,
+        string failureReason,
+        AudioInspectionResult? inspection,
+        AudioProcessingStrategy? strategy,
+        long elapsedMs) =>
+        AudioProcessingResult.Failure(
+            _options.ProfileId,
+            _options.ProfileVersion,
+            failureCode,
+            failureReason,
+            inspection,
+            strategy,
+            elapsedMs);
+
+    private static AudioProcessingOptions CreateVerificationOptions(AudioProcessingOptions source) => new()
+    {
+        ProfileId = source.ProfileId,
+        ProfileVersion = source.ProfileVersion,
+        FfmpegExecutablePath = source.FfmpegExecutablePath,
+        FfprobeExecutablePath = source.FfprobeExecutablePath,
+        MaxInputSizeBytes = long.MaxValue,
+        MaxDurationSeconds = int.MaxValue,
+        ProcessingDeadlineSeconds = source.ProcessingDeadlineSeconds,
+        MaxConcurrentJobs = source.MaxConcurrentJobs,
+        MaxTempWorkspaceBytes = source.MaxTempWorkspaceBytes,
+        MaxSubprocessLogBytes = source.MaxSubprocessLogBytes,
+        FfprobeTimeoutSeconds = source.FfprobeTimeoutSeconds,
+        DurationMeasureTimeoutSeconds = source.DurationMeasureTimeoutSeconds,
+        WorkspacePollIntervalMs = source.WorkspacePollIntervalMs
+    };
+
+    private static async Task CopyPreserveAsync(string sourcePath, string tempPath, CancellationToken token)
+    {
+        await using var source = new FileStream(
+            sourcePath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            81920,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        await using var destination = new FileStream(
+            tempPath,
+            FileMode.CreateNew,
+            FileAccess.Write,
+            FileShare.None,
+            81920,
+            FileOptions.Asynchronous);
+        await source.CopyToAsync(destination, token);
+        await destination.FlushAsync(token);
+    }
+
+    private static async Task<bool> FilesAreByteIdenticalAsync(string firstPath, string secondPath, CancellationToken token)
+    {
+        var first = await ComputeSha256Async(firstPath, token);
+        var second = await ComputeSha256Async(secondPath, token);
+        return CryptographicOperations.FixedTimeEquals(first, second);
+    }
+
+    private static async Task<byte[]> ComputeSha256Async(string path, CancellationToken token)
+    {
+        await using var stream = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            81920,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        using var sha = SHA256.Create();
+        return await sha.ComputeHashAsync(stream, token);
+    }
+
+    private async Task<TranscodeRunOutcome> RunTranscodeWithGuardsAsync(
+        string executable,
+        IReadOnlyList<string> arguments,
+        string workingDirectory,
+        string tempOutputPath,
+        CancellationToken deadlineToken,
+        CancellationToken callerCt)
+    {
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = executable,
+            WorkingDirectory = workingDirectory,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        foreach (var argument in arguments)
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
+
+        using var process = new Process { StartInfo = startInfo };
+        try
+        {
+            if (!process.Start())
+            {
+                return new TranscodeRunOutcome(-1, $"Failed to start '{executable}'.", false, false, true);
+            }
+        }
+        catch (Exception ex)
+        {
+            return new TranscodeRunOutcome(-1, $"Failed to start '{executable}': {ex.Message}", false, false, true);
+        }
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(deadlineToken);
+        var token = linkedCts.Token;
+        var stdoutTask = AudioSubprocess.ReadBoundedAsync(process.StandardOutput, _options.MaxSubprocessLogBytes, token);
+        var stderrTask = AudioSubprocess.ReadBoundedAsync(process.StandardError, _options.MaxSubprocessLogBytes, token);
+        using var monitorCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var workspaceExceeded = 0;
+
+        var monitorTask = Task.Run(async () =>
+        {
+            var interval = Math.Clamp(_options.WorkspacePollIntervalMs, 25, 1000);
+            while (!monitorCts.IsCancellationRequested)
+            {
+                try
+                {
+                    await Task.Delay(interval, monitorCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+
+                try
+                {
+                    if (File.Exists(tempOutputPath) &&
+                        new FileInfo(tempOutputPath).Length > _options.MaxTempWorkspaceBytes)
+                    {
+                        Interlocked.Exchange(ref workspaceExceeded, 1);
+                        linkedCts.Cancel();
+                        AudioSubprocess.KillProcessTree(process);
+                        break;
+                    }
+                }
+                catch
+                {
+                    // Ignore transient file-lock/stat races.
+                }
+            }
+        }, CancellationToken.None);
+
+        try
+        {
+            await process.WaitForExitAsync(token);
+        }
+        catch (OperationCanceledException) when (Volatile.Read(ref workspaceExceeded) != 0)
+        {
+            AudioSubprocess.KillProcessTree(process);
+            monitorCts.Cancel();
+            await AudioSubprocess.SafeAwaitAsync(monitorTask);
+            await AudioSubprocess.SafeAwaitAsync(stdoutTask);
+            await AudioSubprocess.SafeAwaitAsync(stderrTask);
+            return new TranscodeRunOutcome(-1, "Workspace output limit exceeded.", false, true, false);
+        }
+        catch (OperationCanceledException)
+        {
+            AudioSubprocess.KillProcessTree(process);
+            monitorCts.Cancel();
+            await AudioSubprocess.SafeAwaitAsync(monitorTask);
+            await AudioSubprocess.SafeAwaitAsync(stdoutTask);
+            await AudioSubprocess.SafeAwaitAsync(stderrTask);
+            if (callerCt.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(callerCt);
+            }
+
+            return new TranscodeRunOutcome(-1, "Processing deadline exceeded.", true, false, false);
+        }
+
+        monitorCts.Cancel();
+        await AudioSubprocess.SafeAwaitAsync(monitorTask);
+        await AudioSubprocess.SafeAwaitAsync(stdoutTask);
+        var stderr = await SafeAwaitTextAsync(stderrTask);
+
+        if (Volatile.Read(ref workspaceExceeded) != 0)
+        {
+            return new TranscodeRunOutcome(-1, "Workspace output limit exceeded.", false, true, false);
+        }
+
+        return new TranscodeRunOutcome(process.ExitCode, stderr.Trim(), false, false, false);
+    }
+
+    private static async Task<string> SafeAwaitTextAsync(Task<string> task)
+    {
+        try
+        {
+            return await task;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup of processor-owned partial output.
+        }
+    }
+
+    public void Dispose()
+    {
+        _concurrencyGate.Dispose();
+    }
+
+    private readonly record struct TranscodeRunOutcome(
+        int ExitCode,
+        string Stderr,
+        bool TimedOut,
+        bool WorkspaceExceeded,
+        bool StartFailed);
+}

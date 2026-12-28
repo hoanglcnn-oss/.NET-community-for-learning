@@ -1,9 +1,15 @@
 # ResourceLab PoC Progress
 
-- **Current Slice:** `06B — Browser Recording`
-- **Current Step:** `06B.5 — implementation and verification checkpoint`
-- **Next Step:** `Owner verifies microphone permissions and recording with a physical device on desktop browsers.`
-- **Baseline:** `(not) legacy docs/ResourceLab_06-07_Handoff_v0.1.md` for 06B. `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md` for slices 01–05.
+- **Current Slice:** `06C — Standalone Audio Processing`
+- **Current Step:** `06C checkpoint — implementation and targeted verification complete`
+- **Next Step:** `Owner review of 06C checkpoint before 06D (not implemented).`
+- **Baseline:** `8ceda5a0` (06B checkpoint) for 06C; `(not) legacy docs/ResourceLab_06-07_Handoff_v0.1.md` for 06B; `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md` for slices 01–05.
+
+## 06C Standalone Audio Processing
+
+- **06C.1:** `AudioProcessingOptions` defaults 25 MiB / 300s / 60s deadline / bounded logs and concurrency; `FfprobeAudioInspector` validates actual container/codec for WebM/Opus, OGG/Opus, MP3, M4A/AAC, WAV/PCM, rejects real video/corrupt inputs, allows attached cover art, and measures missing WebM duration bounded (never zero).
+- **06C.2:** `FfmpegAudioProcessor` preserves canonical WebM/Opus mono 48 kHz inputs up to the configurable 64 kbps average-bitrate ceiling byte-identically, otherwise transcodes with `libopus` to WebM/Opus mono 48 kHz 48 kbps VBR with strict probe/decode/duration/size verification and source-safe publication.
+- **06C.3–06C.4:** In-memory waveform (default 320 peaks) generated from the final canonical output with failure fallback and caller-cancellation propagation; cancellation/deadline/concurrency/process-tree/workspace/partial-cleanup guards verified. Evidence and commands: [`results/06c-audio-processing.md`](results/06c-audio-processing.md). Targeted `AudioProcessorTests`: 10 passed, 0 failed.
 
 ## 06B Browser Recording
 

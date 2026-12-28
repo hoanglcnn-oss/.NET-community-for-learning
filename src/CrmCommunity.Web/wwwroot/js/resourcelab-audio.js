@@ -530,13 +530,13 @@
 
         const candidate = draft;
         const controller = new AbortController();
-        uploadState = { candidate, controller };
-        updateControls();
         const ownerScope = document.getElementById('audioOwnerScope')?.value || 'LAB00001';
         const contextId = document.getElementById('audioContextId')?.value?.trim() || 'audio-poc-01';
         const output = document.getElementById('audioMetadata');
 
         await withButtonBusy(send, 'Uploading...', async () => {
+            uploadState = { candidate, controller };
+            updateControls();
             status('info', 'Uploading audio for server validation and canonical processing…');
             try {
                 const form = new FormData();

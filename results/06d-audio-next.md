@@ -23,3 +23,29 @@ Baseline reviewed: `0cc3ffdb82eb1fdf3153caebf58b1d8e3b9d1773`.
 - `node --check` passed for the audio module and browser regression file.
 - `git diff --check` passed (line-ending normalization notices only, if emitted).
 - No real VNPT S3 operations, migration to owner DB, commit or push.
+
+---
+
+# 06D-R2 — Browser Send Busy-State Regression
+
+Baseline: `b04a00c26b0477831f89cc9740b919821c4da888`.
+
+## Root cause and fix
+
+Confirmed: the Send handler set `uploadState`, called `updateControls()`, and thereby disabled Send before invoking the shared `withButtonBusy`. That helper intentionally returns without invoking the callback when its button is already disabled. The fetch therefore never ran and the module-level request state could remain set.
+
+The audio handler now calls `withButtonBusy` while Send is still enabled. The callback takes ownership of upload state and disables/updates the other controls only after the helper has accepted the click. Existing callers and behavior of the shared helper were not changed. Completion remains associated with the initiating draft, and controls are recalculated after success, failure or abort.
+
+## Evidence
+
+- Browser regression tests now evaluate the **actual `withButtonBusy` function extracted from `Views/ResourceLab/Index.cshtml`**, including its `btn.disabled` early return; no unconditional helper mock remains.
+- `node --test tests/browser/resourcelab-audio-r1.test.mjs`: **4 passed**. Covers delayed failure preserving the draft and blocking duplicate Send/replacement/discard, success clearing the initiating draft and restoring controls, player cleanup, and abort-on-tab-leave preserving the draft.
+- Real Chromium Send flow used the real `resourcelab-audio.js`, actual shared helper source, and a local mocked HTTP upload endpoint. A synthetic WAV File was supplied through Chromium; clicking Send produced **exactly one POST**, HTTP 200, sent `RequestVerificationToken: mock-browser-token`, showed “Audio upload succeeded (PublishedNew)”, cleared draft metadata, and restored idle controls. No S3 or owner DB was used.
+- Actual upload retry after a simulated PUT failure: `AudioPipeline_PublishesMetadataBeforeReady_AndCompensatesPutFailureForRetry`, run with `RUN_SQL_TESTS=1` against a generated isolated SQL database and fake storage: **passed**. First PUT failure left a Failed resource with Expected inventory; a subsequent real pipeline invocation using a fresh DB context published successfully as Ready.
+- JavaScript `node --check` passed for the audio module, browser regression and browser harness.
+
+## Limitations
+
+- The Chromium check used a focused local harness with a mocked upload endpoint, not the full authenticated ResourceLab MVC page.
+- SQL retry test used fake storage and an isolated generated database; no owner migration or real storage operation occurred.
+- A concurrent request that the server accepted before browser abort can still finish server-side; browser abort is not a rollback guarantee.

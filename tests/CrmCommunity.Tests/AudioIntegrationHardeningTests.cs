@@ -197,6 +197,31 @@ public sealed class AudioIntegrationHardeningTests
                 Assert.Equal(ResourceStatus.Failed, failedResource.Status);
                 Assert.Equal(ResourceObjectStatus.Expected, (await db.ResourceObjects.AsNoTracking()
                     .SingleAsync(o => o.ResourceId == failed.ResourceId)).Status);
+
+                await using var retryDb = new ResourceLabDbContext(dbOptions);
+                var recoveredStorage = Substitute.For<IObjectStorageAdapter>();
+                recoveredStorage.PutObjectAsync(Arg.Any<string>(), Arg.Any<Stream>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+                    .Returns(Task.FromResult(new ObjectPutResult("retry-key", "retry-etag")));
+                recoveredStorage.HeadObjectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+                    .Returns(call => Task.FromResult<ObjectHeadResult?>(
+                        new ObjectHeadResult(call.ArgAt<string>(0), 15, "audio/webm", "retry-etag")));
+                var actualRetry = new AudioUploadPipelineService(
+                    new UploadIngestService(workspace, new FileSignatureInspector(), scanner, Options.Create(new WorkspaceOptions())),
+                    workspace,
+                    new ResourceRegistryService(retryDb, TimeProvider.System),
+                    processor,
+                    new ObjectKeyBuilder(new ObjectStorageBoundaryGuard("poc_lab/", writeEnabled: true)),
+                    recoveredStorage,
+                    Options.Create(new AudioProcessingOptions()),
+                    Options.Create(new WorkspaceOptions()),
+                    NullLogger<AudioUploadPipelineService>.Instance);
+                var retryResult = await actualRetry.UploadAsync(new AudioUploadRequest(
+                    new MemoryStream([0x1A, 0x45, 0xDF, 0xA3, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
+                    "retry.webm", "mxh", "LAB00001", "audio-r1-failure", "LAB00001"));
+                Assert.Equal(AudioUploadOutcome.PublishedNew, retryResult.Outcome);
+                Assert.NotEqual(failed.ResourceId, retryResult.ResourceId);
+                Assert.Equal(ResourceStatus.Ready,
+                    (await retryDb.Resources.AsNoTracking().SingleAsync(r => r.Id == retryResult.ResourceId)).Status);
             }
         }
         finally

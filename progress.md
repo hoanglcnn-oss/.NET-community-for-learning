@@ -1,8 +1,8 @@
 # ResourceLab PoC Progress
 
 - **Current Slice:** `06D — Audio Resource Integration`
-- **Current Step:** `06D-R1 checkpoint — audio integration hardening complete`
-- **Next Step:** Owner review; no migration/commit/push performed.
+- **Current Step:** `06D-R2 checkpoint — browser Send regression fixed and verified`
+- **Next Step:** Owner review; do not proceed to 06E without direction.
 - **Baseline:** `59a5e92` (06C checkpoint) for 06C.5; `8ceda5a0` (06B checkpoint) for 06C; `(not) legacy docs/ResourceLab_06-07_Handoff_v0.1.md` for 06B; `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md` for slices 01–05.
 
 ## 06C.5 Processing Profile Identity Normalization
@@ -42,7 +42,14 @@
 - **REV-06D-05:** Input FFprobe inspection now uses the same processor semaphore and starts the media deadline carried through processing; waiting cancellation is honored and prepared inspection still receives size/SHA verification before reuse.
 - **REV-06D-06:** Saved waveform instances and player listeners are tracked/destroyed before list replacement; players pause competitors (including local preview), tab/page lifecycle aborts and cleans resources, with native playback retained.
 - **Verification:** Release build 0 warnings/errors; 5 SQL integration tests passed on generated isolated databases (no owner DB), plus 1 request-security test; processor concurrency/deadline tests passed; browser delayed-upload/playback/refresh-cleanup tests passed; JS syntax and diff checks passed. Real VNPT S3 was not used. Antiforgery rejection is covered by action-attribute verification, not a full MVC token round-trip; upload retry after uncertain DB commit and all storage providers remain unverified.
-- **Evidence:** [`results/06d-r1-integration-hardening.md`](results/06d-r1-integration-hardening.md).
+- **Evidence:** [`results/06d-audio-next.md`](results/06d-audio-next.md).
+
+## 06D-R2 Browser Send Regression
+
+- Fixed busy-state ownership in the audio Send handler without changing other shared `withButtonBusy` callers. The callback now starts before audio controls are disabled; upload state is owned/cleared inside the accepted callback.
+- Regression tests use the actual helper extracted from `Index.cshtml`; **4 Node browser-harness tests passed**. A real Chromium local-harness Send flow made exactly one POST to the mocked upload endpoint and restored controls after success.
+- Re-ran focused isolated-SQL PUT-failure then retry test: **passed** on a generated isolated SQL database. Sequential Release build: **0 warnings/errors**.
+- Evidence: [`results/06d-audio-next.md`](results/06d-audio-next.md). No S3/owner DB, migration, commit, push, or 06E work.
 
 ## Completed
 - `1A Storage Smoke Test`: Dựng `tools/ResourceLab.StorageSmoke`, unit tests `StorageBoundaryGuardTests`, và xác minh thực tế `LIST` / `PUT` / `HEAD` / `GET` (SHA-256) / `Presigned GET` + expiry / `DELETE` + `HEAD 404` trên VNPT S3 (`results/01-foundation.md`).

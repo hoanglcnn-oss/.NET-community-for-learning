@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../../src/CrmCommunity.Web/wwwroot/js/resourcelab-audio.js', import.meta.url), 'utf8');
+const viewSource = fs.readFileSync(new URL('../../src/CrmCommunity.Web/Views/ResourceLab/Index.cshtml', import.meta.url), 'utf8');
+const busyHelperSource = viewSource.match(/async function withButtonBusy\(btn, busyLabel, fn\) \{[\s\S]*?\n    \}\r?\n\r?\n    async function refreshMediaTabsFromServer/)[0]
+    .replace(/\r?\n\r?\n    async function refreshMediaTabsFromServer$/, '');
 
 class FakeElement {
     constructor(id = '') {
@@ -16,6 +19,8 @@ class FakeElement {
         this.duration = 2;
         this.paused = true;
         this.children = [];
+        this.childNodes = [];
+        this.isConnected = true;
         this.className = '';
         this.classList = { add() {}, remove() {} };
     }
@@ -36,7 +41,8 @@ class FakeElement {
     pause() { this.paused = true; }
     load() { queueMicrotask(() => this.dispatch('canplay')); }
     removeAttribute() {}
-    replaceChildren() { this.children = []; }
+    replaceChildren(...nodes) { this.children = nodes; this.childNodes = nodes; }
+    cloneNode() { return new FakeElement(`${this.id}-clone`); }
     focus() {}
     setAttribute() {}
 }
@@ -57,6 +63,7 @@ function createHarness(fetchImpl) {
             ? queried.filter(x => x.kind === 'player')
             : selector === '.audio-saved-waveform' ? queried.filter(x => x.kind === 'wave') : [],
         createElement: () => new FakeElement(),
+        createTextNode: text => ({ textContent: text }),
         addEventListener() {},
         queried
     };
@@ -84,11 +91,11 @@ function createHarness(fetchImpl) {
         fetch: fetchImpl,
         setStatusAlert: () => {},
         getLifecycleAntiForgeryToken: () => 'token',
-        withButtonBusy: async (_button, _label, fn) => fn(),
         formatBytes: size => `${size} bytes`,
         syncAllTabs: async () => true,
         WaveSurfer
     };
+    vm.runInNewContext(busyHelperSource, context);
     vm.runInNewContext(source, context);
     return { elements, windowListeners, window, document, waves, get waveCreates() { return waveCreates; } };
 }
@@ -96,7 +103,9 @@ function createHarness(fetchImpl) {
 test('active delayed upload locks draft actions and a failed response preserves its draft', async () => {
     let finishFetch;
     let requestOptions;
+    let fetchCalls = 0;
     const { elements } = createHarness((_url, options) => {
+        fetchCalls++;
         requestOptions = options;
         return new Promise(resolve => { finishFetch = resolve; });
     });
@@ -114,6 +123,7 @@ test('active delayed upload locks draft actions and a failed response preserves 
     assert.equal(send.disabled, true);
     assert.equal(requestOptions.headers.RequestVerificationToken, 'token');
     assert.ok(requestOptions.signal);
+    send.click();
     elements.get('audioDiscard').click();
     input.disabled = false;
     input.files = [{ size: 4, name: 'replacement.wav', type: 'audio/wav' }];
@@ -122,8 +132,31 @@ test('active delayed upload locks draft actions and a failed response preserves 
 
     finishFetch({ ok: false, status: 500, text: async () => 'sensitive server detail' });
     await new Promise(resolve => setImmediate(resolve));
+    assert.equal(fetchCalls, 1);
     assert.match(elements.get('audioMetadata').textContent, /test\.wav/);
     assert.equal(send.disabled, false);
+    assert.equal(input.disabled, false);
+});
+
+test('successful upload clears only its draft and restores idle controls', async () => {
+    let fetchCalls = 0;
+    const { elements } = createHarness(async () => {
+        fetchCalls++;
+        return { ok: true, status: 200, text: async () => '{"outcome":"PublishedNew"}' };
+    });
+    const input = elements.get('audioFileInput');
+    const send = elements.get('audioSend');
+    input.files = [{ size: 5, name: 'success.wav', type: 'audio/wav' }];
+    input.dispatch('change');
+    await new Promise(resolve => setImmediate(resolve));
+    send.click();
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(fetchCalls, 1);
+    assert.equal(input.disabled, false);
+    assert.equal(send.disabled, true);
+    assert.equal(elements.get('audioMetadata').textContent, '');
 });
 
 test('saved players pause each other and preview; repeated initialization and refresh cleanup manage WaveSurfer', () => {
@@ -178,4 +211,6 @@ test('leaving Audio aborts the browser request without discarding the local draf
     failFetch(error);
     await new Promise(resolve => setImmediate(resolve));
     assert.match(elements.get('audioMetadata').textContent, /keep\.wav/);
+    assert.equal(elements.get('audioFileInput').disabled, false);
+    assert.equal(elements.get('audioSend').disabled, false);
 });

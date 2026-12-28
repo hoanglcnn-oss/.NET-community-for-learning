@@ -156,7 +156,7 @@ public sealed class AudioUploadPipelineService
                     Detail: $"Upload ({ingest.SizeBytes} bytes) exceeded the workspace input limit ({workspaceInputLimit} bytes).");
             }
 
-            if (ingest.SizeBytes > _audioOptions.MaxInputSizeBytes)
+            if (ingest.SizeBytes > maxInputBytes)
             {
                 return new AudioUploadResult(
                     AudioUploadOutcome.RejectedIngest,

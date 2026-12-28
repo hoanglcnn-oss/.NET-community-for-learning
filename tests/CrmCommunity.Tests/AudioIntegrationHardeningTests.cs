@@ -82,6 +82,69 @@ public sealed class AudioIntegrationHardeningTests
         }
     }
 
+    [Fact]
+    public async Task VideoExtraction_AcceptsAboveOrdinaryAudioLimitWhileAudioModeRejectsIt_06D_X_SizeLimit()
+    {
+        const int aboveAudioLimitBytes = 25 * 1024 * 1024 + 1;
+        var workspaceRoot = Path.Combine(Path.GetTempPath(), "audio-x-size-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var workspaceOptions = new WorkspaceOptions();
+            var audioOptions = new AudioProcessingOptions();
+            Assert.Equal(25 * 1024 * 1024, audioOptions.MaxInputSizeBytes);
+            Assert.True(aboveAudioLimitBytes <= audioOptions.MaxVideoExtractionInputSizeBytes);
+            var workspace = new LocalWorkspaceManager(workspaceRoot);
+            var scanner = Substitute.For<IMalwareScanner>();
+            scanner.ScanFileAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult(new MalwareScanResult(MalwareScanVerdict.Clean)));
+            var processor = Substitute.For<IAudioProcessor>();
+            processor.InspectAsync(
+                    Arg.Any<string>(), Arg.Any<string>(), Arg.Any<long>(), AudioInputMode.VideoExtraction, Arg.Any<CancellationToken>())
+                .Returns(call =>
+                {
+                    var size = call.ArgAt<long>(2);
+                    return Task.FromResult(new AudioPreparedInspection(
+                        AudioInspectionResult.Failure(AudioInspectionFailureReason.InvalidOrCorrupt, "test stops before FFmpeg", size),
+                        call.ArgAt<string>(1),
+                        size,
+                        DateTimeOffset.UtcNow.AddMinutes(1),
+                        AudioInputMode.VideoExtraction));
+                });
+            var pipeline = new AudioUploadPipelineService(
+                new UploadIngestService(workspace, new FileSignatureInspector(), scanner, Options.Create(workspaceOptions)),
+                workspace,
+                null!,
+                processor,
+                new ObjectKeyBuilder(new ObjectStorageBoundaryGuard("poc_lab/", writeEnabled: true)),
+                null!,
+                Options.Create(audioOptions),
+                Options.Create(workspaceOptions),
+                NullLogger<AudioUploadPipelineService>.Instance);
+
+            var videoBytes = new byte[aboveAudioLimitBytes];
+            "ftypisom"u8.CopyTo(videoBytes.AsSpan(4));
+            var extracted = await pipeline.UploadAsync(new AudioUploadRequest(
+                new MemoryStream(videoBytes), "above-audio-limit.mp4", "mxh", "LAB00001", "audio-x-size", "LAB00001",
+                InputMode: AudioInputMode.VideoExtraction));
+            Assert.Equal(AudioUploadOutcome.RejectedInvalidAudio, extracted.Outcome);
+            Assert.Equal(aboveAudioLimitBytes, extracted.SourceSizeBytes);
+            await processor.Received(1).InspectAsync(
+                Arg.Any<string>(), Arg.Any<string>(), aboveAudioLimitBytes, AudioInputMode.VideoExtraction, Arg.Any<CancellationToken>());
+
+            var audioBytes = new byte[aboveAudioLimitBytes];
+            "ID3"u8.CopyTo(audioBytes);
+            var audioResult = await pipeline.UploadAsync(new AudioUploadRequest(
+                new MemoryStream(audioBytes), "above-audio-limit.mp3", "mxh", "LAB00001", "audio-x-size", "LAB00001"));
+            Assert.Equal(AudioUploadOutcome.RejectedIngest, audioResult.Outcome);
+            await processor.DidNotReceive().InspectAsync(
+                Arg.Any<string>(), Arg.Any<string>(), Arg.Any<long>(), Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            if (Directory.Exists(workspaceRoot)) Directory.Delete(workspaceRoot, recursive: true);
+        }
+    }
+
     private static string GetIsolatedConnectionString()
     {
         var source = Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")

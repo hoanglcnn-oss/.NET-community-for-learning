@@ -11,21 +11,25 @@ const helper = viewSource.match(/async function withButtonBusy\(btn, busyLabel, 
     .replace(/\r?\n\r?\n    async function refreshMediaTabsFromServer$/, '');
 let uploads = 0;
 let lastToken = null;
+let receivedExtractionMode = false;
+let receivedFileName = null;
 
 const html = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>06D-R2 browser Send harness</title></head>
+<html lang="en"><head><meta charset="utf-8"><title>06D-X video extraction browser harness</title></head>
 <body>
-  <div id="audio-pane" data-max-duration-seconds="300" data-max-input-bytes="26214400">
+  <div id="audio-pane" data-max-duration-seconds="300" data-max-input-bytes="26214400" data-max-video-duration-seconds="300" data-max-video-input-bytes="104857600">
+    <select id="audioInputMode"><option value="Audio">Audio file / Microphone</option><option value="VideoExtraction">Extract audio from video</option></select>
     <input id="audioFileInput" type="file" accept="audio/*">
-    <div id="audioPreview"><audio id="audioPlayer" controls></audio><div id="audioWaveform" hidden></div></div>
+    <p id="audioInputHelp">Audio file. <span id="audioLimits"></span></p>
+    <div id="audioRecordingControls"><button id="audioStart" type="button">Record</button></div>
+    <div id="audioPreview"><audio id="audioPlayer" controls></audio><video id="audioVideoPlayer" controls hidden></video><div id="audioWaveform" hidden></div></div>
     <div id="audioMetadata"></div>
     <button id="audioDiscard" type="button">Discard</button>
     <button id="audioSend" type="button" disabled>Send</button>
-    <button id="audioStart" type="button">Record</button>
     <button id="audioStop" type="button" disabled>Stop</button>
     <button id="audioCancel" type="button" disabled>Cancel recording</button>
     <span id="audioElapsed" hidden></span>
-    <p id="audioRecordingHelp"></p><span id="audioLimits"></span>
+    <p id="audioRecordingHelp"></p>
     <select id="audioOwnerScope"><option value="LAB00001" selected>LAB00001</option></select>
     <input id="audioContextId" value="browser-r2">
     <div id="audioStatusAlert" role="status"></div>
@@ -68,8 +72,13 @@ const server = http.createServer((request, response) => {
     if (request.method === 'POST' && request.url === '/resourcelab/audios/upload') {
         uploads++;
         lastToken = request.headers['requestverificationtoken'] ?? null;
-        request.resume();
+        const chunks = [];
+        request.on('data', chunk => chunks.push(chunk));
         request.on('end', () => {
+            const body = Buffer.concat(chunks).toString('latin1');
+            receivedExtractionMode = body.includes('name="inputMode"') && body.includes('VideoExtraction');
+            const filenameMatch = body.match(/filename="([^"]+)"/);
+            receivedFileName = filenameMatch?.[1] ?? null;
             response.writeHead(200, { 'content-type': 'application/json' });
             response.end(JSON.stringify({ outcome: 'PublishedNew' }));
         });
@@ -77,7 +86,7 @@ const server = http.createServer((request, response) => {
     }
     if (request.method === 'GET' && request.url === '/__status') {
         response.writeHead(200, { 'content-type': 'application/json' });
-        response.end(JSON.stringify({ uploads, lastToken }));
+        response.end(JSON.stringify({ uploads, lastToken, receivedExtractionMode, receivedFileName }));
         return;
     }
     if (request.method === 'POST' && request.url === '/__shutdown') {

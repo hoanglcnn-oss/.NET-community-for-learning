@@ -20,6 +20,7 @@ class FakeElement {
         this.paused = true;
         this.children = [];
         this.childNodes = [];
+        this.firstChild = { textContent: '' };
         this.isConnected = true;
         this.className = '';
         this.classList = { add() {}, remove() {} };
@@ -47,14 +48,21 @@ class FakeElement {
     setAttribute() {}
 }
 
+class FakeFormData {
+    constructor() { this.entries = []; }
+    append(name, value, filename) { this.entries.push([name, value, filename]); }
+}
+
 function createHarness(fetchImpl) {
     const ids = ['audio-pane', 'audioFileInput', 'audioPreview', 'audioPlayer', 'audioWaveform', 'audioMetadata',
         'audioDiscard', 'audioSend', 'audioStart', 'audioStop', 'audioCancel', 'audioElapsed',
-        'audioRecordingHelp', 'audioLimits', 'audioStatusAlert', 'audio-tab', 'audioOwnerScope', 'audioContextId'];
+        'audioRecordingHelp', 'audioLimits', 'audioStatusAlert', 'audio-tab', 'audioOwnerScope', 'audioContextId',
+        'audioInputMode', 'audioRecordingControls', 'audioInputHelp', 'audioVideoPlayer'];
     const elements = new Map(ids.map(id => [id, new FakeElement(id)]));
     elements.get('audio-pane').dataset = { maxDurationSeconds: '300', maxInputBytes: String(25 * 1024 * 1024) };
     elements.get('audioOwnerScope').value = 'LAB00001';
     elements.get('audioContextId').value = 'audio-r1';
+    elements.get('audioInputMode').value = 'Audio';
     const windowListeners = new Map();
     const queried = [];
     const document = {
@@ -83,7 +91,7 @@ function createHarness(fetchImpl) {
     };
     window.WaveSurfer = WaveSurfer;
     const context = {
-        document, window, console, AbortController, Blob, FormData: class { append() {} },
+        document, window, console, AbortController, Blob, FormData: FakeFormData,
         URL: { createObjectURL: () => 'blob:test', revokeObjectURL() {} },
         HTMLMediaElement: { HAVE_FUTURE_DATA: 3 },
         navigator: {}, performance: { now: () => 1 },
@@ -99,6 +107,49 @@ function createHarness(fetchImpl) {
     vm.runInNewContext(source, context);
     return { elements, windowListeners, window, document, waves, get waveCreates() { return waveCreates; } };
 }
+
+test('video extraction mode keeps the original File and submits the explicit mode once', async () => {
+    let requestOptions;
+    let fetchCalls = 0;
+    const { elements } = createHarness(async (_url, options) => {
+        fetchCalls++;
+        requestOptions = options;
+        return { ok: true, status: 200, text: async () => '{"outcome":"PublishedNew"}' };
+    });
+    const mode = elements.get('audioInputMode');
+    mode.value = 'VideoExtraction';
+    mode.dispatch('change');
+    assert.match(elements.get('audioLimits').textContent, /100 MiB/);
+    assert.equal(elements.get('audioRecordingControls').hidden, true);
+    assert.equal(elements.get('audioStart').disabled, true);
+    assert.match(elements.get('audioFileInput').accept, /\.mp4/);
+
+    let arrayBufferCalls = 0;
+    const originalFile = {
+        size: 1234,
+        name: 'original.mov',
+        type: 'video/quicktime',
+        arrayBuffer: async () => { arrayBufferCalls++; throw new Error('must not read/copy video in browser'); }
+    };
+    const input = elements.get('audioFileInput');
+    input.files = [originalFile];
+    input.dispatch('change');
+    const video = elements.get('audioVideoPlayer');
+    video.duration = 4;
+    video.dispatch('loadedmetadata');
+    const send = elements.get('audioSend');
+    assert.equal(send.disabled, false);
+    assert.equal(video.hidden, false);
+    send.click();
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(fetchCalls, 1);
+    assert.equal(arrayBufferCalls, 0);
+    assert.equal(requestOptions.body.entries.find(([key]) => key === 'file')[1], originalFile);
+    assert.deepEqual(requestOptions.body.entries.find(([key]) => key === 'inputMode').slice(0, 2), ['inputMode', 'VideoExtraction']);
+    assert.equal(input.disabled, false);
+    assert.equal(elements.get('audioInputMode').disabled, false);
+});
 
 test('active delayed upload locks draft actions and a failed response preserves its draft', async () => {
     let finishFetch;

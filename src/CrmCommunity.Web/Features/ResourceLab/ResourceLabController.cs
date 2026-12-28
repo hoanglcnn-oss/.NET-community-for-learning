@@ -204,15 +204,24 @@ public sealed class ResourceLabController(
 
     [HttpPost("/resourcelab/audios/upload")]
     [ValidateAntiForgeryToken]
-    [RequestSizeLimit(27_262_976)]
-    [RequestFormLimits(MultipartBodyLengthLimit = 27_262_976)]
+    [RequestSizeLimit(105_906_176)]
+    [RequestFormLimits(MultipartBodyLengthLimit = 105_906_176)]
     public async Task<IActionResult> UploadAudio(
         [FromForm] IFormFile? file,
         [FromForm] string? ownerScope = "LAB00001",
         [FromForm] string contextId = "audio-poc-01",
         [FromForm] string? profileId = null,
+        [FromForm] string? inputMode = null,
         CancellationToken ct = default)
     {
+        var mode = string.Equals(inputMode, nameof(AudioInputMode.VideoExtraction), StringComparison.OrdinalIgnoreCase)
+            ? AudioInputMode.VideoExtraction
+            : AudioInputMode.Audio;
+        if (!string.IsNullOrWhiteSpace(inputMode) &&
+            !string.Equals(inputMode, nameof(AudioInputMode.Audio), StringComparison.OrdinalIgnoreCase) &&
+            mode != AudioInputMode.VideoExtraction)
+            return BadRequest(new { error = "Unsupported audio input mode." });
+
         ownerScope = ownerScope?.Trim() ?? string.Empty;
         if (string.IsNullOrWhiteSpace(ownerScope) || !accessPolicy.CanAccessUnit(User, ownerScope))
         {
@@ -224,10 +233,12 @@ public sealed class ResourceLabController(
             return BadRequest(new { error = "File is required." });
         }
 
-        var maxRequestBytes = 25L * 1024 * 1024 + 1024 * 1024;
+        var maxRequestBytes = mode == AudioInputMode.VideoExtraction
+            ? 100L * 1024 * 1024 + 1024 * 1024
+            : 25L * 1024 * 1024 + 1024 * 1024;
         if (file.Length > maxRequestBytes)
         {
-            return StatusCode(StatusCodes.Status413PayloadTooLarge, new { error = "Audio upload exceeds the request size limit." });
+            return StatusCode(StatusCodes.Status413PayloadTooLarge, new { error = "Upload exceeds the request size limit for the selected mode." });
         }
 
         var safeFileName = Path.GetFileName(file.FileName);
@@ -247,7 +258,8 @@ public sealed class ResourceLabController(
                 OwnerScope: ownerScope,
                 ContextId: string.IsNullOrWhiteSpace(contextId) ? "audio-poc-01" : contextId.Trim(),
                 ContextUnit: ownerScope,
-                ProfileIdOverride: string.IsNullOrWhiteSpace(profileId) ? null : profileId.Trim()), ct);
+                ProfileIdOverride: string.IsNullOrWhiteSpace(profileId) ? null : profileId.Trim(),
+                InputMode: mode), ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -272,8 +284,11 @@ public sealed class ResourceLabController(
 
         var publicDetail = result.Outcome switch
         {
-            AudioUploadOutcome.RejectedIngest => "Audio upload could not be accepted. Check the file and try again.",
-            AudioUploadOutcome.RejectedNotAudio or AudioUploadOutcome.RejectedInvalidAudio => "The file is not valid supported audio.",
+            AudioUploadOutcome.RejectedIngest => "Upload could not be accepted. Check the file and try again.",
+            AudioUploadOutcome.RejectedNotAudio or AudioUploadOutcome.RejectedInvalidAudio =>
+                mode == AudioInputMode.VideoExtraction
+                    ? "The video is invalid, unsupported, too long, or has no valid audio stream."
+                    : "The file is not valid supported audio.",
             AudioUploadOutcome.AlreadyPending => "An upload for this audio is already in progress.",
             AudioUploadOutcome.FailedStorageOrPublish => "Audio upload could not be published. Try again later.",
             _ => null

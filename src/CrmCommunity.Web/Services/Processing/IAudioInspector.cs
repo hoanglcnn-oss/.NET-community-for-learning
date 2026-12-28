@@ -1,5 +1,11 @@
 namespace CrmCommunity.Web.Services.Processing;
 
+public enum AudioInputMode
+{
+    Audio = 0,
+    VideoExtraction = 1
+}
+
 public enum AudioInspectionFailureReason
 {
     None = 0,
@@ -44,7 +50,8 @@ public sealed record AudioInspectionResult(
     bool HasReliableDurationMetadata,
     double AverageBitrateKbps,
     long? StreamBitrateBps,
-    bool HasAttachedCoverArt)
+    bool HasAttachedCoverArt,
+    double SourceDurationSeconds = 0)
 {
     public static AudioInspectionResult Failure(
         AudioInspectionFailureReason reason,
@@ -66,10 +73,21 @@ public sealed record AudioInspectionResult(
             HasReliableDurationMetadata: false,
             AverageBitrateKbps: 0,
             StreamBitrateBps: null,
-            HasAttachedCoverArt: false);
+            HasAttachedCoverArt: false,
+            SourceDurationSeconds: 0);
 }
 
 public interface IAudioInspector
 {
     Task<AudioInspectionResult> InspectAsync(string sourceFilePath, CancellationToken ct = default);
+
+    Task<AudioInspectionResult> InspectAsync(
+        string sourceFilePath,
+        AudioInputMode mode,
+        CancellationToken ct = default) =>
+        mode == AudioInputMode.Audio
+            ? InspectAsync(sourceFilePath, ct)
+            : Task.FromResult(AudioInspectionResult.Failure(
+                AudioInspectionFailureReason.UnsupportedFormat,
+                "Video extraction inspection is not supported by this inspector."));
 }

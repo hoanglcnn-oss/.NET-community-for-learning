@@ -68,8 +68,15 @@ public sealed class AudioResourceSliceTests
         using var mp4 = new MemoryStream([0x00, 0x00, 0x00, 0x18, (byte)'f', (byte)'t', (byte)'y', (byte)'p', (byte)'i', (byte)'s', (byte)'o', (byte)'m']);
         Assert.Equal("audio/mp4", inspector.InspectAudioCandidate(mp4)?.MediaType);
 
+        using var videoMp4 = new MemoryStream([0x00, 0x00, 0x00, 0x18, (byte)'f', (byte)'t', (byte)'y', (byte)'p', (byte)'i', (byte)'s', (byte)'o', (byte)'m']);
+        Assert.Equal(ResourceObjectType.Videos, inspector.InspectVideoAudioCandidate(videoMp4)?.ResourceType);
+        using var videoMov = new MemoryStream([0x00, 0x00, 0x00, 0x18, (byte)'f', (byte)'t', (byte)'y', (byte)'p', (byte)'q', (byte)'t', (byte)' ', (byte)' ']);
+        Assert.Equal("video/quicktime", inspector.InspectVideoAudioCandidate(videoMov)?.MediaType);
+        using var videoWebm = new MemoryStream([0x1A, 0x45, 0xDF, 0xA3, 0x01]);
+        Assert.Equal(ResourceObjectType.Videos, inspector.InspectVideoAudioCandidate(videoWebm)?.ResourceType);
         using var text = new MemoryStream("not audio"u8.ToArray());
         Assert.Null(inspector.InspectAudioCandidate(text));
+        Assert.Null(inspector.InspectVideoAudioCandidate(text));
     }
 
     [Fact]

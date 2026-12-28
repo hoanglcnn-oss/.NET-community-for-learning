@@ -28,6 +28,7 @@ public sealed class AudioProcessorTests
         Assert.Equal(AudioProcessingOptions.DefaultProfileId, opts.ProfileId);
         Assert.Equal(AudioProcessingOptions.DefaultProfileVersion, opts.ProfileVersion);
         Assert.Equal(25 * 1024 * 1024, opts.MaxInputSizeBytes);
+        Assert.Equal(100 * 1024 * 1024, opts.MaxVideoExtractionInputSizeBytes);
         Assert.Equal(300, opts.MaxDurationSeconds);
         Assert.Equal(60, opts.ProcessingDeadlineSeconds);
         Assert.Equal(2, opts.MaxConcurrentJobs);
@@ -164,6 +165,50 @@ public sealed class AudioProcessorTests
         Assert.True(unknown.NeedsDurationMeasurement);
         Assert.False(unknown.Inspection.HasReliableDurationMetadata);
         Assert.True(double.IsNaN(unknown.Inspection.DurationSeconds));
+    }
+
+    [Fact]
+    public void FfprobeAudioInspector_ExtractionModeSelectsDefaultValidAudioAndKeepsOrdinaryModeStrict_06D_X()
+    {
+        var options = new AudioProcessingOptions();
+        const string video = """
+            {"format":{"format_name":"mov,mp4,m4a,3gp,3g2,mj2","duration":"4.0"},"streams":[
+              {"index":0,"codec_type":"video","codec_name":"h264","disposition":{"attached_pic":0}},
+              {"index":1,"codec_type":"audio","codec_name":"aac","channels":2,"sample_rate":"44100","duration":"3.8","disposition":{"default":0}},
+              {"index":2,"codec_type":"audio","codec_name":"aac","channels":2,"sample_rate":"48000","duration":"3.9","disposition":{"default":1}},
+              {"index":3,"codec_type":"subtitle","codec_name":"mov_text"}]}
+            """;
+
+        var extracted = FfprobeAudioInspector.ParseFfprobeJson(
+            video, 100_000, options, null, AudioInputMode.VideoExtraction).Inspection;
+        Assert.True(extracted.IsValid, extracted.Detail);
+        Assert.Equal(2, extracted.AudioStreamIndex);
+        Assert.Equal(2, extracted.AudioStreamCount);
+        Assert.Equal(3.9, extracted.DurationSeconds);
+        Assert.Equal(4.0, extracted.SourceDurationSeconds);
+        Assert.Equal(AudioInputFamily.Unknown, extracted.InputFamily);
+        var noDefault = video.Replace("\"default\":1", "\"default\":0", StringComparison.Ordinal);
+        Assert.Equal(
+            1,
+            FfprobeAudioInspector.ParseFfprobeJson(noDefault, 100_000, options, null, AudioInputMode.VideoExtraction).Inspection.AudioStreamIndex);
+
+        var ordinary = FfprobeAudioInspector.ParseFfprobeJson(video, 100_000, options, null).Inspection;
+        Assert.Equal(AudioInspectionFailureReason.RealVideoStream, ordinary.FailureReason);
+        var noAudio = video.Replace(
+            "{\"index\":1,\"codec_type\":\"audio\",\"codec_name\":\"aac\",\"channels\":2,\"sample_rate\":\"44100\",\"duration\":\"3.8\",\"disposition\":{\"default\":0}},",
+            string.Empty,
+            StringComparison.Ordinal)
+            .Replace(
+                "{\"index\":2,\"codec_type\":\"audio\",\"codec_name\":\"aac\",\"channels\":2,\"sample_rate\":\"48000\",\"duration\":\"3.9\",\"disposition\":{\"default\":1}},",
+                string.Empty,
+                StringComparison.Ordinal);
+        Assert.Equal(
+            AudioInspectionFailureReason.NoAudioStream,
+            FfprobeAudioInspector.ParseFfprobeJson(noAudio, 100_000, options, null, AudioInputMode.VideoExtraction).Inspection.FailureReason);
+        var tooLong = video.Replace("\"duration\":\"4.0\"", "\"duration\":\"301.0\"", StringComparison.Ordinal);
+        Assert.Equal(
+            AudioInspectionFailureReason.DurationTooLong,
+            FfprobeAudioInspector.ParseFfprobeJson(tooLong, 100_000, options, null, AudioInputMode.VideoExtraction).Inspection.FailureReason);
     }
 
     [Fact]
@@ -402,6 +447,87 @@ public sealed class AudioProcessorTests
                 Assert.Equal(sourceHashBefore, await Sha256FileAsync(sourcePath));
                 _output.WriteLine($"06C-I1 {fixture.Name} -> {result.OutputBytes} B, duration={result.OutputDurationSeconds:F3}s, peaks={result.Waveform.Peaks.Count}, elapsed={result.ElapsedMs}ms");
             }
+        }
+        finally
+        {
+            CleanupDir(workDir);
+        }
+    }
+
+    [EnvFact("RUN_AUDIO_TOOL_TESTS")]
+    public async Task VideoExtraction_MapsSelectedAudioOnlyAndRejectsOrdinaryVideoAndInvalidInputs_06D_X()
+    {
+        var workDir = CreateTempDir();
+        try
+        {
+            var options = CreateDefaultOptions();
+            var inspector = new FfprobeAudioInspector(Options.Create(options));
+            using var processor = new FfmpegAudioProcessor(Options.Create(options), inspector);
+            var source = Path.Combine(workDir, "two-audio.mp4");
+            await RunFfmpegHelperAsync(options.FfmpegExecutablePath,
+                $"-y -hide_banner -loglevel error -f lavfi -i color=c=blue:s=320x240:r=24:d=4 -f lavfi -i sine=frequency=440:duration=4 -f lavfi -i sine=frequency=880:duration=4 -map 0:v -map 1:a -map 2:a -c:v mpeg4 -c:a aac -disposition:a:0 0 -disposition:a:1 default -shortest \"{source}\"");
+            var sourceSize = new FileInfo(source).Length;
+            var ordinary = await inspector.InspectAsync(source);
+            Assert.Equal(AudioInspectionFailureReason.RealVideoStream, ordinary.FailureReason);
+
+            var prepared = await processor.InspectAsync(source, await Sha256FileAsync(source), sourceSize, AudioInputMode.VideoExtraction);
+            Assert.True(prepared.Inspection.IsValid, prepared.Inspection.Detail);
+            Assert.Equal(2, prepared.Inspection.AudioStreamIndex);
+            Assert.Equal(AudioInputMode.VideoExtraction, prepared.InputMode);
+            var outputDir = Path.Combine(workDir, "extract-output");
+            var result = await processor.ProcessAsync(source, outputDir, prepared, AudioInputMode.VideoExtraction);
+            Assert.True(result.IsSuccess, $"{result.FailureCode} | {result.FailureReason}");
+            Assert.Equal(AudioProcessingStrategy.Transcode, result.Strategy);
+            Assert.Equal("webm", result.OutputFormat);
+            Assert.Equal("opus", result.OutputCodec);
+            Assert.Equal(1, result.OutputChannels);
+            Assert.Equal(48000, result.OutputSampleRate);
+            Assert.InRange(result.OutputDurationSeconds, 3.5, 4.5);
+            Assert.NotNull(result.Waveform);
+            Assert.Contains(result.Waveform!.Peaks, peak => peak > 0.01f);
+            Assert.Single(Directory.GetFiles(outputDir));
+            var canonicalInspection = await inspector.InspectAsync(result.OutputPath!);
+            Assert.True(canonicalInspection.IsValid, canonicalInspection.Detail);
+            Assert.False(canonicalInspection.HasAttachedCoverArt);
+            Assert.Equal(1, canonicalInspection.AudioStreamCount);
+            Assert.True(File.Exists(source));
+            _output.WriteLine($"06D-X extraction fixture: source={sourceSize} B, canonical={result.OutputBytes} B, ratio={(double)result.OutputBytes / sourceSize:P2}");
+
+            foreach (var fixture in new[]
+                     {
+                         (Name: "video-webm", Extension: "webm", Args: "-c:v libvpx -deadline realtime -cpu-used 8 -c:a libopus -f webm"),
+                         (Name: "video-mov", Extension: "mov", Args: "-c:v mpeg4 -c:a aac -f mov")
+                     })
+            {
+                var fixturePath = Path.Combine(workDir, $"{fixture.Name}.{fixture.Extension}");
+                await RunFfmpegHelperAsync(options.FfmpegExecutablePath,
+                    $"-y -hide_banner -loglevel error -f lavfi -i color=c=red:s=160x120:r=12:d=2 -f lavfi -i sine=frequency=700:duration=2 -map 0:v -map 1:a {fixture.Args} -shortest \"{fixturePath}\"");
+                var fixturePrepared = await processor.InspectAsync(
+                    fixturePath, await Sha256FileAsync(fixturePath), new FileInfo(fixturePath).Length, AudioInputMode.VideoExtraction);
+                Assert.True(fixturePrepared.Inspection.IsValid, $"{fixture.Name}: {fixturePrepared.Inspection.Detail}");
+                var fixtureResult = await processor.ProcessAsync(
+                    fixturePath, Path.Combine(workDir, $"out-{fixture.Name}"), fixturePrepared, AudioInputMode.VideoExtraction);
+                Assert.True(fixtureResult.IsSuccess, $"{fixture.Name}: {fixtureResult.FailureCode} | {fixtureResult.FailureReason}");
+                Assert.Equal("opus", fixtureResult.OutputCodec);
+                Assert.Equal(1, fixtureResult.Inspection!.AudioStreamCount);
+            }
+
+            var noAudio = Path.Combine(workDir, "no-audio.mp4");
+            await RunFfmpegHelperAsync(options.FfmpegExecutablePath,
+                $"-y -hide_banner -loglevel error -f lavfi -i color=c=black:s=160x120:r=12:d=2 -c:v mpeg4 \"{noAudio}\"");
+            var noAudioInspection = await processor.InspectAsync(noAudio, await Sha256FileAsync(noAudio), new FileInfo(noAudio).Length, AudioInputMode.VideoExtraction);
+            Assert.Equal(AudioInspectionFailureReason.NoAudioStream, noAudioInspection.Inspection.FailureReason);
+
+            var corrupt = Path.Combine(workDir, "corrupt.mov");
+            await File.WriteAllBytesAsync(corrupt, [0, 1, 2, 3, 4, 5, 6, 7]);
+            var corruptInspection = await processor.InspectAsync(corrupt, await Sha256FileAsync(corrupt), new FileInfo(corrupt).Length, AudioInputMode.VideoExtraction);
+            Assert.False(corruptInspection.Inspection.IsValid);
+
+            var oversized = Path.Combine(workDir, "oversized.mp4");
+            await using (var file = new FileStream(oversized, FileMode.CreateNew))
+                file.SetLength(options.MaxVideoExtractionInputSizeBytes + 1);
+            var oversizedInspection = await processor.InspectAsync(oversized, new string('a', 64), new FileInfo(oversized).Length, AudioInputMode.VideoExtraction);
+            Assert.Equal(AudioInspectionFailureReason.FileTooLarge, oversizedInspection.Inspection.FailureReason);
         }
         finally
         {

@@ -5,8 +5,11 @@
     if (!pane) return;
 
     const input = document.getElementById('audioFileInput');
+    const inputMode = document.getElementById('audioInputMode');
+    const recordingControls = document.getElementById('audioRecordingControls');
     const preview = document.getElementById('audioPreview');
     const player = document.getElementById('audioPlayer');
+    const videoPlayer = document.getElementById('audioVideoPlayer');
     const waveform = document.getElementById('audioWaveform');
     const metadata = document.getElementById('audioMetadata');
     const discard = document.getElementById('audioDiscard');
@@ -18,7 +21,9 @@
     const recordingHelp = document.getElementById('audioRecordingHelp');
     const limits = {
         seconds: Number(pane.dataset.maxDurationSeconds),
-        bytes: Number(pane.dataset.maxInputBytes)
+        bytes: Number(pane.dataset.maxInputBytes),
+        videoSeconds: Number(pane.dataset.maxVideoDurationSeconds || 300),
+        videoBytes: Number(pane.dataset.maxVideoInputBytes || 100 * 1024 * 1024)
     };
     const formats = [
         { extensions: ['webm'], types: ['audio/webm', 'video/webm'] },
@@ -56,7 +61,27 @@
 
     const durationLimit = formatDuration(limits.seconds);
     const sizeLimit = `${limits.bytes / (1024 * 1024)} MiB`;
-    document.getElementById('audioLimits').textContent = `Up to ${durationLimit} and ${sizeLimit}.`;
+    const videoDurationLimit = formatDuration(limits.videoSeconds);
+    const videoSizeLimit = `${limits.videoBytes / (1024 * 1024)} MiB`;
+    function currentInputMode() {
+        return inputMode.value === 'VideoExtraction' ? 'VideoExtraction' : 'Audio';
+    }
+    function updateModeHelp() {
+        const extraction = currentInputMode() === 'VideoExtraction';
+        input.accept = extraction
+            ? '.mp4,.mov,.webm,video/mp4,video/quicktime,video/webm'
+            : '.webm,.ogg,.opus,.mp3,.m4a,.aac,.wav,audio/webm,audio/ogg,audio/opus,audio/mpeg,audio/mp4,audio/aac,audio/wav';
+        document.getElementById('audioInputHelp').firstChild.textContent = extraction
+            ? 'MP4/MOV or WebM. The original video is uploaded; only selected audio is saved. '
+            : 'WebM/Opus, Ogg/Opus, MP3, M4A/AAC, WAV/PCM. ';
+        document.getElementById('audioLimits').textContent = extraction
+            ? `Video and selected audio up to ${videoDurationLimit}; input up to ${videoSizeLimit}.`
+            : `Audio up to ${durationLimit}; input up to ${sizeLimit}.`;
+        recordingControls.hidden = extraction;
+        recordingHelp.hidden = extraction;
+        send.textContent = extraction ? 'Extract & upload' : 'Send';
+    }
+    updateModeHelp();
 
     function clearDraft() {
         if (!draft) return;
@@ -68,6 +93,11 @@
         player.pause();
         player.removeAttribute('src');
         player.load();
+        videoPlayer.pause();
+        videoPlayer.removeAttribute('src');
+        videoPlayer.load();
+        videoPlayer.hidden = true;
+        player.hidden = false;
         URL.revokeObjectURL(previous.url);
         if (previous.seekableUrl) URL.revokeObjectURL(previous.seekableUrl);
         metadata.textContent = '';
@@ -88,7 +118,7 @@
         clearDraft();
         const candidate = {
             blob, name, type, url: URL.createObjectURL(blob), events: new AbortController(),
-            ready: false, checkingVideo: inspectVideo
+            ready: false, checkingVideo: inspectVideo, mode: currentInputMode()
         };
         draft = candidate;
         updateControls();
@@ -142,6 +172,48 @@
         player.src = candidate.url;
         player.load();
         if (inspectVideo) checkForVideoTrack(candidate, checkPlayback);
+    }
+
+    function showVideoDraft(file) {
+        clearDraft();
+        const candidate = {
+            blob: file,
+            name: file.name,
+            type: file.type || 'video/mp4',
+            url: URL.createObjectURL(file),
+            events: new AbortController(),
+            ready: false,
+            mode: 'VideoExtraction'
+        };
+        draft = candidate;
+        player.hidden = true;
+        videoPlayer.hidden = false;
+        updateControls();
+        showMetadata(candidate);
+        status('info', 'Checking local video duration…');
+        videoPlayer.addEventListener('loadedmetadata', () => {
+            if (draft !== candidate) return;
+            clearTimeout(candidate.timeout);
+            if (!Number.isFinite(videoPlayer.duration) || videoPlayer.duration <= 0 ||
+                videoPlayer.duration > limits.videoSeconds) {
+                rejectDraft(`Video must have a valid duration no longer than ${videoDurationLimit}.`);
+                return;
+            }
+            candidate.duration = videoPlayer.duration;
+            candidate.ready = true;
+            updateControls();
+            showMetadata(candidate);
+            status('info', 'Video draft ready. The server will validate and extract its audio.');
+        }, { signal: candidate.events.signal });
+        videoPlayer.addEventListener('error', () => {
+            if (draft === candidate) rejectDraft('The selected video cannot be previewed in this browser. Choose another file.');
+        }, { signal: candidate.events.signal });
+        candidate.timeout = setTimeout(() => {
+            if (draft === candidate && !candidate.ready)
+                rejectDraft('The browser could not verify video duration. Choose another file.');
+        }, loadTimeoutMs);
+        videoPlayer.src = candidate.url;
+        videoPlayer.load();
     }
 
     function checkForVideoTrack(candidate, checkPlayback) {
@@ -307,6 +379,25 @@
 
     function pickFile(file) {
         if (uploadState || capture) return;
+        if (currentInputMode() === 'VideoExtraction') {
+            if (!file.size) {
+                status('danger', 'The selected video is empty.');
+                return;
+            }
+            if (file.size > limits.videoBytes) {
+                status('danger', `Video exceeds the ${videoSizeLimit} size limit.`);
+                return;
+            }
+            const extension = file.name.includes('.') ? file.name.split('.').pop().toLowerCase() : '';
+            const type = file.type.split(';')[0].trim().toLowerCase();
+            const supportedType = ['video/mp4', 'video/quicktime', 'video/webm', 'application/octet-stream', ''].includes(type);
+            if (!['mp4', 'mov', 'webm'].includes(extension) || !supportedType) {
+                status('danger', 'Choose an MP4, MOV or WebM video file.');
+                return;
+            }
+            showVideoDraft(file);
+            return;
+        }
         if (!file.size) {
             status('danger', 'The selected audio file is empty.');
             return;
@@ -340,12 +431,14 @@
     }
 
     function updateControls() {
-        start.disabled = Boolean(capture || uploadState || unavailableReason || (draft && !draft.ready));
+        const extraction = currentInputMode() === 'VideoExtraction';
+        inputMode.disabled = Boolean(capture || uploadState);
+        start.disabled = Boolean(extraction || capture || uploadState || unavailableReason || (draft && !draft.ready));
         stop.disabled = capture?.phase !== 'recording';
         cancel.disabled = !capture;
         input.disabled = Boolean(capture || uploadState);
         preview.hidden = Boolean(capture) || !draft;
-        send.disabled = Boolean(capture || uploadState || !draft?.ready);
+        send.disabled = Boolean(capture || uploadState || !draft?.ready || draft?.mode !== currentInputMode());
         discard.disabled = Boolean(capture || uploadState || !draft);
         elapsed.hidden = !capture?.recorder;
     }
@@ -519,6 +612,15 @@
         input.value = '';
         if (file && !capture) pickFile(file);
     });
+    inputMode.addEventListener('change', () => {
+        if (capture || uploadState) return;
+        clearDraft();
+        updateModeHelp();
+        updateControls();
+        status('info', currentInputMode() === 'VideoExtraction'
+            ? 'Choose an MP4, MOV or WebM video containing audio.'
+            : 'Choose an audio file or record from a microphone.');
+    });
     discard.addEventListener('click', () => {
         if (capture || uploadState) return;
         clearDraft();
@@ -537,12 +639,15 @@
         await withButtonBusy(send, 'Uploading...', async () => {
             uploadState = { candidate, controller };
             updateControls();
-            status('info', 'Uploading audio for server validation and canonical processing…');
+            status('info', candidate.mode === 'VideoExtraction'
+                ? 'Uploading video for server-side audio extraction and canonical processing…'
+                : 'Uploading audio for server validation and canonical processing…');
             try {
                 const form = new FormData();
                 form.append('file', candidate.blob, candidate.name || 'audio.webm');
                 form.append('ownerScope', ownerScope);
                 form.append('contextId', contextId);
+                form.append('inputMode', candidate.mode);
 
                 const response = await fetch('/resourcelab/audios/upload', {
                     method: 'POST',
@@ -555,7 +660,8 @@
                 try { data = JSON.parse(raw); } catch { }
 
                 if (!response.ok || !data) {
-                    status('danger', `Audio upload failed (HTTP ${response.status}): ${extractErrorMessage(raw, response.status)}`);
+                    const action = candidate.mode === 'VideoExtraction' ? 'Video audio extraction' : 'Audio upload';
+                    status('danger', `${action} failed (HTTP ${response.status}): ${extractErrorMessage(raw, response.status)}`);
                     return;
                 }
 
@@ -566,10 +672,11 @@
                     const synced = typeof syncAllTabs === 'function'
                         ? await syncAllTabs()
                         : true;
+                    const action = candidate.mode === 'VideoExtraction' ? 'Video audio extraction' : 'Audio upload';
                     status(synced ? 'success' : 'warning',
                         synced
-                            ? `Audio upload succeeded (${data.outcome}).`
-                            : `Audio upload succeeded (${data.outcome}), but the saved list could not be refreshed.`);
+                            ? `${action} succeeded (${data.outcome}).`
+                            : `${action} succeeded (${data.outcome}), but the saved list could not be refreshed.`);
                     return;
                 }
 

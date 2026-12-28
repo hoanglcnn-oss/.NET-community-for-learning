@@ -20,6 +20,12 @@ public sealed class FfprobeAudioInspector : IAudioInspector
     }
 
     public async Task<AudioInspectionResult> InspectAsync(string sourceFilePath, CancellationToken ct = default)
+        => await InspectAsync(sourceFilePath, AudioInputMode.Audio, ct);
+
+    public async Task<AudioInspectionResult> InspectAsync(
+        string sourceFilePath,
+        AudioInputMode mode,
+        CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(sourceFilePath) || !File.Exists(sourceFilePath))
         {
@@ -38,11 +44,14 @@ public sealed class FfprobeAudioInspector : IAudioInspector
                 fileInfo.Length);
         }
 
-        if (fileInfo.Length > _options.MaxInputSizeBytes)
+        var maxInput = mode == AudioInputMode.VideoExtraction
+            ? _options.MaxVideoExtractionInputSizeBytes
+            : _options.MaxInputSizeBytes;
+        if (fileInfo.Length > maxInput)
         {
             return AudioInspectionResult.Failure(
                 AudioInspectionFailureReason.FileTooLarge,
-                $"Source audio size {fileInfo.Length} bytes exceeds MaxInputSizeBytes ({_options.MaxInputSizeBytes} bytes).",
+                $"Source size {fileInfo.Length} bytes exceeds the mode input limit ({maxInput} bytes).",
                 fileInfo.Length);
         }
 
@@ -83,7 +92,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
                 fileInfo.Length);
         }
 
-        var parsed = ParseFfprobeJson(probe.Stdout, fileInfo.Length, _options, ebmlDocType);
+        var parsed = ParseFfprobeJson(probe.Stdout, fileInfo.Length, _options, ebmlDocType, mode);
         if (!parsed.Inspection.IsValid)
         {
             return parsed.Inspection;
@@ -189,7 +198,8 @@ public sealed class FfprobeAudioInspector : IAudioInspector
         string json,
         long fileSizeBytes,
         AudioProcessingOptions options,
-        string? ebmlDocType)
+        string? ebmlDocType,
+        AudioInputMode mode = AudioInputMode.Audio)
     {
         try
         {
@@ -218,7 +228,9 @@ public sealed class FfprobeAudioInspector : IAudioInspector
             JsonElement? audioStream = null;
             var audioStreamIndex = -1;
             var audioStreamCount = 0;
+            var validAudioStreams = new List<(JsonElement Stream, int Index, bool IsDefault)>();
             var hasRealVideo = false;
+            var maxRealVideoDuration = 0d;
             var hasAttachedCoverArt = false;
             var streamCounter = 0;
 
@@ -241,20 +253,23 @@ public sealed class FfprobeAudioInspector : IAudioInspector
                     else
                     {
                         hasRealVideo = true;
+                        var streamDuration = ParseDouble(stream, "duration");
+                        if (double.IsFinite(streamDuration) && streamDuration > maxRealVideoDuration)
+                            maxRealVideoDuration = streamDuration;
                     }
                 }
                 else if (string.Equals(codecType, "audio", StringComparison.OrdinalIgnoreCase))
                 {
                     audioStreamCount++;
-                    if (audioStream is null)
-                    {
-                        audioStream = stream;
-                        audioStreamIndex = currentIdx;
-                    }
+                    var streamCodec = GetString(stream, "codec_name");
+                    if (!string.IsNullOrWhiteSpace(streamCodec) &&
+                        GetInt(stream, "channels") > 0 &&
+                        ParseLongNullable(stream, "sample_rate").GetValueOrDefault() > 0)
+                        validAudioStreams.Add((stream, currentIdx, IsDefaultStream(stream)));
                 }
             }
 
-            if (hasRealVideo)
+            if (mode == AudioInputMode.Audio && hasRealVideo)
             {
                 return new AudioProbeParseOutcome(
                     AudioInspectionResult.Failure(
@@ -262,6 +277,46 @@ public sealed class FfprobeAudioInspector : IAudioInspector
                         "Real video stream found in container; attached cover art is allowed but video is not.",
                         fileSizeBytes),
                     false);
+            }
+
+            if (mode == AudioInputMode.VideoExtraction)
+            {
+                var format = (containerFormat ?? string.Empty).ToLowerInvariant();
+                var supportedVideoContainer =
+                    (format.Contains("webm", StringComparison.Ordinal) &&
+                     string.Equals(ebmlDocType, "webm", StringComparison.OrdinalIgnoreCase)) ||
+                    format.Split(',').Any(part => part is "mov" or "mp4" or "m4a" or "3gp" or "3g2" or "mj2");
+                if (!supportedVideoContainer || !hasRealVideo)
+                    return new AudioProbeParseOutcome(AudioInspectionResult.Failure(
+                        AudioInspectionFailureReason.UnsupportedFormat,
+                        "Extraction accepts only MP4/MOV or WebM files containing a real video stream.",
+                        fileSizeBytes), false);
+                var sourceVideoDuration = Math.Max(formatDuration, maxRealVideoDuration);
+                if (!double.IsFinite(sourceVideoDuration) || sourceVideoDuration <= 0)
+                    return new AudioProbeParseOutcome(AudioInspectionResult.Failure(
+                        AudioInspectionFailureReason.InvalidDuration,
+                        "Video duration metadata is missing or invalid.",
+                        fileSizeBytes), false);
+                if (sourceVideoDuration > options.MaxDurationSeconds)
+                    return new AudioProbeParseOutcome(AudioInspectionResult.Failure(
+                        AudioInspectionFailureReason.DurationTooLong,
+                        $"Video duration {sourceVideoDuration:F2}s exceeds MaxDurationSeconds ({options.MaxDurationSeconds}s).",
+                        fileSizeBytes), false);
+                formatDuration = sourceVideoDuration;
+
+                var selected = validAudioStreams.FirstOrDefault(item => item.IsDefault);
+                if (selected.Stream.ValueKind == JsonValueKind.Undefined)
+                    selected = validAudioStreams.FirstOrDefault();
+                if (selected.Stream.ValueKind != JsonValueKind.Undefined)
+                {
+                    audioStream = selected.Stream;
+                    audioStreamIndex = selected.Index;
+                }
+            }
+            else if (validAudioStreams.Count > 0)
+            {
+                audioStream = validAudioStreams[0].Stream;
+                audioStreamIndex = validAudioStreams[0].Index;
             }
 
             if (audioStream is null)
@@ -288,7 +343,9 @@ public sealed class FfprobeAudioInspector : IAudioInspector
                     false);
             }
 
-            if (!TryClassifyFamily(containerFormat, codec, ebmlDocType, out var family, out var familyError))
+            var family = AudioInputFamily.Unknown;
+            if (mode == AudioInputMode.Audio &&
+                !TryClassifyFamily(containerFormat, codec, ebmlDocType, out family, out var familyError))
             {
                 return new AudioProbeParseOutcome(
                     AudioInspectionResult.Failure(
@@ -297,7 +354,6 @@ public sealed class FfprobeAudioInspector : IAudioInspector
                         fileSizeBytes),
                     false);
             }
-
             var reliableDuration = double.IsFinite(formatDuration) && formatDuration > 0;
             if (reliableDuration)
             {
@@ -312,9 +368,25 @@ public sealed class FfprobeAudioInspector : IAudioInspector
                 }
             }
 
-            var duration = reliableDuration ? formatDuration : double.NaN;
+            var selectedAudioDuration = mode == AudioInputMode.VideoExtraction
+                ? ParseDouble(audio, "duration")
+                : formatDuration;
+            if (mode == AudioInputMode.VideoExtraction &&
+                (!double.IsFinite(selectedAudioDuration) || selectedAudioDuration <= 0))
+                selectedAudioDuration = formatDuration;
+            if (double.IsFinite(selectedAudioDuration) && selectedAudioDuration > options.MaxDurationSeconds)
+                return new AudioProbeParseOutcome(
+                    AudioInspectionResult.Failure(
+                        AudioInspectionFailureReason.DurationTooLong,
+                        $"Selected audio duration {selectedAudioDuration:F2}s exceeds MaxDurationSeconds ({options.MaxDurationSeconds}s).",
+                        fileSizeBytes),
+                    false);
+
+            var duration = double.IsFinite(selectedAudioDuration) && selectedAudioDuration > 0
+                ? selectedAudioDuration
+                : double.NaN;
             var averageBitrateKbps = reliableDuration
-                ? fileSizeBytes * 8.0 / duration / 1000.0
+                ? fileSizeBytes * 8.0 / Math.Max(duration, 0.001) / 1000.0
                 : double.NaN;
 
             var result = new AudioInspectionResult(
@@ -330,10 +402,11 @@ public sealed class FfprobeAudioInspector : IAudioInspector
                 Channels: channels,
                 SampleRate: sampleRate,
                 DurationSeconds: duration,
-                HasReliableDurationMetadata: reliableDuration,
+                HasReliableDurationMetadata: reliableDuration && double.IsFinite(duration),
                 AverageBitrateKbps: averageBitrateKbps,
                 StreamBitrateBps: ParseLongNullable(audio, "bit_rate"),
-                HasAttachedCoverArt: hasAttachedCoverArt);
+                HasAttachedCoverArt: hasAttachedCoverArt,
+                SourceDurationSeconds: formatDuration);
 
             return new AudioProbeParseOutcome(result, !reliableDuration);
         }
@@ -347,6 +420,15 @@ public sealed class FfprobeAudioInspector : IAudioInspector
                 false);
         }
     }
+
+    private static bool IsDefaultStream(JsonElement stream) =>
+        stream.TryGetProperty("disposition", out var disposition) &&
+        disposition.ValueKind == JsonValueKind.Object &&
+        disposition.TryGetProperty("default", out var defaultValue) &&
+        ((defaultValue.ValueKind == JsonValueKind.Number &&
+          defaultValue.TryGetInt32(out var number) && number == 1) ||
+         (defaultValue.ValueKind == JsonValueKind.String &&
+          string.Equals(defaultValue.GetString(), "1", StringComparison.Ordinal)));
 
     internal static bool IsAttachedPicture(JsonElement stream)
     {

@@ -331,17 +331,39 @@
     </div>
 
     <div class="tab-pane fade" id="audio-pane" role="tabpanel" aria-labelledby="audio-tab"
-         data-max-duration-seconds="300" data-max-input-bytes="26214400">
+         data-max-duration-seconds="300" data-max-input-bytes="26214400"
+         data-max-video-input-bytes="104857600" data-max-video-duration-seconds="300">
         <div class="card">
             <div class="card-body">
-                <label class="form-label" for="audioFileInput">Audio file</label>
-                <input class="form-control" type="file" id="audioFileInput" aria-describedby="audioInputHelp"
-                       accept=".webm,.ogg,.opus,.mp3,.m4a,.aac,.wav,audio/webm,audio/ogg,audio/opus,audio/mpeg,audio/mp4,audio/aac,audio/wav" />
-                <p id="audioInputHelp" class="form-text mb-0">
-                    WebM/Opus, Ogg/Opus, MP3, M4A/AAC, WAV/PCM. <span id="audioLimits"></span>
-                </p>
+                <div class="mb-3">
+                    <label class="form-label" for="audioInputMode">Input mode</label>
+                    <select class="form-select" id="audioInputMode">
+                        <option value="Audio">Audio file / Microphone</option>
+                        <option value="VideoExtraction">Extract audio from video</option>
+                    </select>
+                </div>
 
-                <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
+                <div class="row g-3 align-items-end">
+                    <div class="col-md-4">
+                        <label class="form-label" for="audioFileInput">File</label>
+                        <input class="form-control" type="file" id="audioFileInput" aria-describedby="audioInputHelp"
+                               accept=".webm,.ogg,.opus,.mp3,.m4a,.aac,.wav,audio/webm,audio/ogg,audio/opus,audio/mpeg,audio/mp4,audio/aac,audio/wav" />
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label" for="audioOwnerScope">OwnerScope / Unit</label>
+                        <select class="form-select" id="audioOwnerScope">
+                            <option value="LAB00001">LAB00001 (Owner/Member only)</option>
+                            <option value="LAB00002">LAB00002 (Shared Lab)</option>
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label" for="audioContextId">ContextId</label>
+                        <input class="form-control" id="audioContextId" value="audio-poc-01" />
+                    </div>
+                </div>
+                <p id="audioInputHelp" class="form-text mb-0 mt-2">WebM/Opus, Ogg/Opus, MP3, M4A/AAC, WAV/PCM. <span id="audioLimits"></span></p>
+
+                <div id="audioRecordingControls" class="d-flex flex-wrap align-items-center gap-2 mt-3">
                     <button class="btn btn-sm btn-outline-primary" type="button" id="audioStart" aria-describedby="audioRecordingHelp">Start recording</button>
                     <button class="btn btn-sm btn-outline-primary" type="button" id="audioStop" disabled>Stop</button>
                     <button class="btn btn-sm btn-outline-secondary" type="button" id="audioCancel" disabled>Cancel</button>
@@ -349,24 +371,11 @@
                 </div>
                 <p class="form-text mb-0" id="audioRecordingHelp">Microphone recording uses WebM/Opus.</p>
 
-                <div class="row g-2 mt-3">
-                    <div class="col-md-4">
-                        <label class="form-label small mb-1" for="audioOwnerScope">OwnerScope / Unit</label>
-                        <select class="form-select form-select-sm" id="audioOwnerScope">
-                            <option value="LAB00001">LAB00001 (Owner/Member only)</option>
-                            <option value="LAB00002">LAB00002 (Shared Lab)</option>
-                        </select>
-                    </div>
-                    <div class="col-md-4">
-                        <label class="form-label small mb-1" for="audioContextId">ContextId</label>
-                        <input class="form-control form-control-sm" id="audioContextId" value="audio-poc-01" />
-                    </div>
-                </div>
-
                 <div id="audioPreview" class="border rounded p-3 mt-3" hidden>
                     <p id="audioMetadata" class="small text-break mb-2"></p>
                     <div id="audioWaveform" class="mb-2" aria-hidden="true" hidden></div>
                     <audio id="audioPlayer" class="w-100 d-block" controls preload="auto" aria-label="Audio preview"></audio>
+                    <video id="audioVideoPlayer" class="w-100 d-block" controls preload="metadata" aria-label="Local video preview" hidden></video>
                     <div class="d-flex flex-wrap gap-2 mt-2">
                         <button class="btn btn-sm btn-outline-secondary" type="button" id="audioDiscard">Discard</button>
                         <button class="btn btn-sm btn-primary" type="button" id="audioSend" aria-describedby="audioSendHelp" disabled>Send</button>

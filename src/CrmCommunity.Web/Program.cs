@@ -23,15 +23,28 @@ builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, relo
 var storageOptions = builder.Configuration
     .GetSection(StorageOptions.SectionName)
     .Get<StorageOptions>() ?? new StorageOptions();
+var workspaceOptions = builder.Configuration
+    .GetSection(WorkspaceOptions.SectionName)
+    .Get<WorkspaceOptions>() ?? new WorkspaceOptions();
+var audioOptions = builder.Configuration
+    .GetSection(AudioProcessingOptions.SectionName)
+    .Get<AudioProcessingOptions>() ?? new AudioProcessingOptions();
+var maxRequestBytes = new[]
+{
+    storageOptions.MaxFileSizeBytes,
+    workspaceOptions.MaxUploadSizeBytes,
+    workspaceOptions.MaxVideoSizeBytes,
+    audioOptions.MaxVideoExtractionInputSizeBytes
+}.Max() + (1024 * 1024);
 
 builder.WebHost.ConfigureKestrel(options =>
 {
-    options.Limits.MaxRequestBodySize = storageOptions.MaxFileSizeBytes + (1024 * 1024);
+    options.Limits.MaxRequestBodySize = maxRequestBytes;
 });
 
 builder.Services.Configure<FormOptions>(options =>
 {
-    options.MultipartBodyLengthLimit = storageOptions.MaxFileSizeBytes + (1024 * 1024);
+    options.MultipartBodyLengthLimit = maxRequestBytes;
 });
 
 builder.Services.Configure<StorageOptions>(builder.Configuration.GetSection(StorageOptions.SectionName));

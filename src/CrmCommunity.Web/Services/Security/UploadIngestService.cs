@@ -46,7 +46,9 @@ public sealed class UploadIngestService
     public async Task<UploadIngestResult> IngestAsync(
         Stream content,
         CancellationToken ct = default,
-        ResourceObjectType? expectedType = null)
+        ResourceObjectType? expectedType = null,
+        long? maxInputSizeBytes = null,
+        bool videoToAudioExtraction = false)
     {
         var uploadId = Guid.NewGuid().ToString("N");
         var sourcePath = _workspace.GetUploadSourcePath(uploadId);
@@ -70,7 +72,7 @@ public sealed class UploadIngestService
                 while ((read = await content.ReadAsync(buffer, ct)) > 0)
                 {
                     totalBytes += read;
-                    if (totalBytes > _options.MaxUploadSizeBytes)
+                    if (totalBytes > (maxInputSizeBytes ?? _options.MaxUploadSizeBytes))
                     {
                         await fs.DisposeAsync();
                         _workspace.CleanupUpload(uploadId);
@@ -81,7 +83,7 @@ public sealed class UploadIngestService
                             totalBytes,
                             null,
                             null,
-                            $"Payload exceeded MaxUploadSizeBytes ({_options.MaxUploadSizeBytes}).");
+                            $"Payload exceeded the configured input limit ({maxInputSizeBytes ?? _options.MaxUploadSizeBytes}).");
                     }
 
                     await fs.WriteAsync(buffer.AsMemory(0, read), ct);
@@ -110,9 +112,11 @@ public sealed class UploadIngestService
             throw;
         }
 
-        var detected = expectedType == ResourceObjectType.Audios
-            ? _signatureInspector.InspectAudioCandidate(sourcePath)
-            : _signatureInspector.InspectFile(sourcePath);
+        var detected = videoToAudioExtraction
+            ? _signatureInspector.InspectVideoAudioCandidate(sourcePath)
+            : expectedType == ResourceObjectType.Audios
+                ? _signatureInspector.InspectAudioCandidate(sourcePath)
+                : _signatureInspector.InspectFile(sourcePath);
         if (detected is null)
         {
             _workspace.CleanupUpload(uploadId);

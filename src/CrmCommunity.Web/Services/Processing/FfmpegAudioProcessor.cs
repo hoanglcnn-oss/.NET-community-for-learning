@@ -28,14 +28,57 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
         string sourceFilePath,
         string outputDirectory,
         CancellationToken ct = default) =>
-        ProcessCoreAsync(sourceFilePath, outputDirectory, preparedInspection: null, ct);
+        ProcessCoreAsync(sourceFilePath, outputDirectory, preparedInspection: null, AudioInputMode.Audio, ct);
+
+    public Task<AudioProcessingResult> ProcessAsync(
+        string sourceFilePath,
+        string outputDirectory,
+        AudioInputMode mode,
+        CancellationToken ct = default) =>
+        ProcessCoreAsync(sourceFilePath, outputDirectory, preparedInspection: null, mode, ct);
 
     public Task<AudioProcessingResult> ProcessAsync(
         string sourceFilePath,
         string outputDirectory,
         AudioPreparedInspection preparedInspection,
         CancellationToken ct = default) =>
-        ProcessCoreAsync(sourceFilePath, outputDirectory, preparedInspection, ct);
+        ProcessCoreAsync(sourceFilePath, outputDirectory, preparedInspection, preparedInspection.InputMode, ct);
+
+    public Task<AudioProcessingResult> ProcessAsync(
+        string sourceFilePath,
+        string outputDirectory,
+        AudioPreparedInspection preparedInspection,
+        AudioInputMode mode,
+        CancellationToken ct = default) =>
+        ProcessCoreAsync(sourceFilePath, outputDirectory, preparedInspection, mode, ct);
+
+    public async Task<AudioPreparedInspection> InspectAsync(
+        string sourceFilePath,
+        string sourceSha256,
+        long sourceSizeBytes,
+        AudioInputMode mode,
+        CancellationToken ct = default)
+    {
+        var deadlineUtc = DateTimeOffset.UtcNow.AddSeconds(Math.Max(0, _options.ProcessingDeadlineSeconds));
+        using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var remaining = deadlineUtc - DateTimeOffset.UtcNow;
+        if (remaining <= TimeSpan.Zero)
+            throw new TimeoutException("Audio processing deadline elapsed before inspection.");
+        deadlineCts.CancelAfter(remaining);
+
+        await _concurrencyGate.WaitAsync(deadlineCts.Token);
+        try
+        {
+            var inspection = await _inspector.InspectAsync(sourceFilePath, mode, deadlineCts.Token);
+            if (inspection.FileSizeBytes != sourceSizeBytes)
+                throw new InvalidDataException("Audio inspection size does not match the ingested payload.");
+            return new AudioPreparedInspection(inspection, sourceSha256, sourceSizeBytes, deadlineUtc, mode);
+        }
+        finally
+        {
+            _concurrencyGate.Release();
+        }
+    }
 
     public async Task<AudioPreparedInspection> InspectAsync(
         string sourceFilePath,
@@ -68,6 +111,7 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
         string sourceFilePath,
         string outputDirectory,
         AudioPreparedInspection? preparedInspection,
+        AudioInputMode mode,
         CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(outputDirectory))
@@ -126,6 +170,8 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
             AudioInspectionResult inspection;
             if (preparedInspection is not null)
             {
+                if (preparedInspection.InputMode != mode)
+                    return Failure("PreparedInspectionMismatch", "Prepared inspection mode does not match the requested processing mode.", preparedInspection.Inspection, null, sw.ElapsedMilliseconds);
                 try
                 {
                     var sourceInfo = new FileInfo(fullSource);
@@ -170,7 +216,7 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
             {
                 try
                 {
-                    inspection = await _inspector.InspectAsync(fullSource, deadlineToken);
+                    inspection = await _inspector.InspectAsync(fullSource, mode, deadlineToken);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -197,7 +243,7 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
                     sw.ElapsedMilliseconds);
             }
 
-            var strategy = ShouldPreserve(inspection, _options)
+            var strategy = mode == AudioInputMode.Audio && ShouldPreserve(inspection, _options)
                 ? AudioProcessingStrategy.Preserve
                 : AudioProcessingStrategy.Transcode;
 
@@ -792,6 +838,7 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
         FfmpegExecutablePath = source.FfmpegExecutablePath,
         FfprobeExecutablePath = source.FfprobeExecutablePath,
         MaxInputSizeBytes = long.MaxValue,
+        MaxVideoExtractionInputSizeBytes = long.MaxValue,
         MaxDurationSeconds = int.MaxValue,
         ProcessingDeadlineSeconds = source.ProcessingDeadlineSeconds,
         MaxConcurrentJobs = source.MaxConcurrentJobs,

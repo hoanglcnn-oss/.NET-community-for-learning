@@ -15,7 +15,8 @@ public sealed record AudioUploadRequest(
     string ContextId,
     string ContextUnit,
     string? ProfileIdOverride = null,
-    string? ProfileVersionOverride = null);
+    string? ProfileVersionOverride = null,
+    AudioInputMode InputMode = AudioInputMode.Audio);
 
 public enum AudioUploadOutcome
 {
@@ -101,7 +102,16 @@ public sealed class AudioUploadPipelineService
                 Detail: validationError);
         }
 
-        var ingest = await _ingestService.IngestAsync(request.Content, ct, ResourceObjectType.Audios);
+        var videoExtraction = request.InputMode == AudioInputMode.VideoExtraction;
+        var maxInputBytes = videoExtraction
+            ? _audioOptions.MaxVideoExtractionInputSizeBytes
+            : _audioOptions.MaxInputSizeBytes;
+        var ingest = await _ingestService.IngestAsync(
+            request.Content,
+            ct,
+            ResourceObjectType.Audios,
+            maxInputBytes,
+            videoExtraction);
         if (ingest.Status != UploadIngestStatus.Accepted)
         {
             return new AudioUploadResult(
@@ -117,7 +127,9 @@ public sealed class AudioUploadPipelineService
 
         try
         {
-            if (ingest.DetectedType?.ResourceType != ResourceObjectType.Audios)
+            if (videoExtraction
+                    ? ingest.DetectedType?.ResourceType != ResourceObjectType.Videos
+                    : ingest.DetectedType?.ResourceType != ResourceObjectType.Audios)
             {
                 return new AudioUploadResult(
                     AudioUploadOutcome.RejectedNotAudio,
@@ -125,10 +137,15 @@ public sealed class AudioUploadPipelineService
                     AttachmentId: null,
                     SourceSha256: ingest.SourceSha256,
                     SourceSizeBytes: ingest.SizeBytes,
-                    Detail: $"Detected type '{ingest.DetectedType?.ResourceType}' is not audio.");
+                    Detail: videoExtraction
+                        ? "Extraction input must be a supported video container."
+                        : $"Detected type '{ingest.DetectedType?.ResourceType}' is not audio.");
             }
 
-            if (ingest.SizeBytes > _workspaceOptions.MaxAudioSizeBytes)
+            var workspaceInputLimit = videoExtraction
+                ? _workspaceOptions.MaxVideoSizeBytes
+                : _workspaceOptions.MaxAudioSizeBytes;
+            if (ingest.SizeBytes > workspaceInputLimit)
             {
                 return new AudioUploadResult(
                     AudioUploadOutcome.RejectedIngest,
@@ -136,7 +153,7 @@ public sealed class AudioUploadPipelineService
                     AttachmentId: null,
                     SourceSha256: ingest.SourceSha256,
                     SourceSizeBytes: ingest.SizeBytes,
-                    Detail: $"Audio payload ({ingest.SizeBytes} bytes) exceeded MaxAudioSizeBytes ({_workspaceOptions.MaxAudioSizeBytes} bytes).");
+                    Detail: $"Upload ({ingest.SizeBytes} bytes) exceeded the workspace input limit ({workspaceInputLimit} bytes).");
             }
 
             if (ingest.SizeBytes > _audioOptions.MaxInputSizeBytes)
@@ -147,7 +164,7 @@ public sealed class AudioUploadPipelineService
                     AttachmentId: null,
                     SourceSha256: ingest.SourceSha256,
                     SourceSizeBytes: ingest.SizeBytes,
-                    Detail: $"Audio payload ({ingest.SizeBytes} bytes) exceeded MaxInputSizeBytes ({_audioOptions.MaxInputSizeBytes} bytes).");
+                    Detail: $"Upload ({ingest.SizeBytes} bytes) exceeded the mode input limit ({maxInputBytes} bytes).");
             }
 
             if (ingest.SizeBytes != new FileInfo(ingest.SourcePath!).Length)
@@ -158,7 +175,7 @@ public sealed class AudioUploadPipelineService
                     AttachmentId: null,
                     SourceSha256: ingest.SourceSha256,
                     SourceSizeBytes: ingest.SizeBytes,
-                    Detail: "Ingested audio source changed after hashing; upload was rejected.");
+                    Detail: "Ingested source changed after hashing; upload was rejected.");
             }
 
             var profileId = string.IsNullOrWhiteSpace(request.ProfileIdOverride)
@@ -192,11 +209,18 @@ public sealed class AudioUploadPipelineService
             AudioPreparedInspection prepared;
             try
             {
-                prepared = await _audioProcessor.InspectAsync(
-                    ingest.SourcePath!,
-                    ingest.SourceSha256!,
-                    ingest.SizeBytes,
-                    ct);
+                prepared = request.InputMode == AudioInputMode.Audio
+                    ? await _audioProcessor.InspectAsync(
+                        ingest.SourcePath!,
+                        ingest.SourceSha256!,
+                        ingest.SizeBytes,
+                        ct)
+                    : await _audioProcessor.InspectAsync(
+                        ingest.SourcePath!,
+                        ingest.SourceSha256!,
+                        ingest.SizeBytes,
+                        request.InputMode,
+                        ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -288,7 +312,9 @@ public sealed class AudioUploadPipelineService
             try
             {
                 var outputDir = _workspace.GetProcessingOutputDirectory(jobId);
-                var processed = await _audioProcessor.ProcessAsync(ingest.SourcePath!, outputDir, prepared, ct);
+                var processed = request.InputMode == AudioInputMode.Audio
+                    ? await _audioProcessor.ProcessAsync(ingest.SourcePath!, outputDir, prepared, ct)
+                    : await _audioProcessor.ProcessAsync(ingest.SourcePath!, outputDir, prepared, request.InputMode, ct);
                 if (!processed.IsSuccess || string.IsNullOrWhiteSpace(processed.OutputPath))
                 {
                     await _registry.MarkFailedIfStillPendingAsync(reserve.ResourceId, CancellationToken.None);
@@ -316,9 +342,10 @@ public sealed class AudioUploadPipelineService
 
                 if (string.IsNullOrWhiteSpace(processed.OutputCodec) ||
                     !double.IsFinite(processed.OutputDurationSeconds) ||
-                    processed.OutputDurationSeconds <= 0)
+                    processed.OutputDurationSeconds <= 0 ||
+                    processed.OutputDurationSeconds > _audioOptions.MaxDurationSeconds)
                 {
-                    throw new InvalidOperationException("Canonical audio output is missing required codec/duration metadata.");
+                    throw new InvalidOperationException("Canonical audio output is missing valid codec/duration metadata or exceeds the configured duration limit.");
                 }
 
                 IReadOnlyList<float>? peaks = processed.Waveform is { Peaks.Count: > 0 } waveform
@@ -411,6 +438,11 @@ public sealed class AudioUploadPipelineService
                     canonicalObject,
                     processed.Inspection ?? inspection,
                     "Published canonical audio.webm.");
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                await _registry.MarkFailedIfStillPendingAsync(reserve.ResourceId, CancellationToken.None);
+                throw;
             }
             catch (Exception ex)
             {

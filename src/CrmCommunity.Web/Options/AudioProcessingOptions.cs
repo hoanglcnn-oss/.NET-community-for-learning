@@ -14,6 +14,7 @@ public sealed class AudioProcessingOptions
 
     // Production-safe enforceable defaults for standalone audio processing.
     public long MaxInputSizeBytes { get; set; } = 25 * 1024 * 1024; // 25 MiB
+    public long MaxVideoExtractionInputSizeBytes { get; set; } = 100 * 1024 * 1024; // 100 MiB
     public int MaxDurationSeconds { get; set; } = 300;
     public int ProcessingDeadlineSeconds { get; set; } = 60;
     public int MaxConcurrentJobs { get; set; } = 2;

@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Diagnostics;
 using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Features.ResourceLab;
@@ -18,11 +19,16 @@ using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
+using Xunit.Abstractions;
 
 namespace CrmCommunity.Tests;
 
 public sealed class AudioIntegrationHardeningTests
 {
+    private readonly ITestOutputHelper _output;
+
+    public AudioIntegrationHardeningTests(ITestOutputHelper output) => _output = output;
+
     [Fact]
     public async Task UploadAudio_RequiresAntiforgeryAttributeAndSanitizesMalwareDetails()
     {
@@ -230,6 +236,125 @@ public sealed class AudioIntegrationHardeningTests
             await cleanup.Database.EnsureDeletedAsync();
             if (Directory.Exists(workspaceRoot)) Directory.Delete(workspaceRoot, recursive: true);
         }
+    }
+
+    [EnvFact("RUN_SQL_TESTS")]
+    public async Task VideoExtraction_PublishesOneCanonicalAudioAndDeduplicatesOnlyWithinScope_06D_X()
+    {
+        var conn = GetIsolatedConnectionString();
+        var dbOptions = new DbContextOptionsBuilder<ResourceLabDbContext>()
+            .UseSqlServer(conn, sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
+            .Options;
+        var workDir = Path.Combine(Path.GetTempPath(), "audio-x-sql-" + Guid.NewGuid().ToString("N"));
+        var workspaceRoot = Path.Combine(workDir, "workspace");
+        Directory.CreateDirectory(workDir);
+        var sourcePath = Path.Combine(workDir, "source.mp4");
+        var outputPath = Path.Combine(workDir, "canonical.webm");
+        try
+        {
+            await RunProcessAsync("ffmpeg",
+                $"-y -hide_banner -loglevel error -f lavfi -i color=c=blue:s=320x240:r=24:d=3 -f lavfi -i sine=frequency=550:duration=3 -map 0:v -map 1:a -c:v mpeg4 -c:a aac -shortest \"{sourcePath}\"");
+            var sourceBytes = await File.ReadAllBytesAsync(sourcePath);
+            var workspace = new LocalWorkspaceManager(workspaceRoot);
+            var workspaceOptions = new WorkspaceOptions();
+            var audioOptions = new AudioProcessingOptions();
+            var scanner = Substitute.For<IMalwareScanner>();
+            scanner.ScanFileAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult(new MalwareScanResult(MalwareScanVerdict.Clean)));
+            var inspector = new FfprobeAudioInspector(Options.Create(audioOptions));
+            using var processor = new FfmpegAudioProcessor(Options.Create(audioOptions), inspector);
+            var stored = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            var storage = Substitute.For<IObjectStorageAdapter>();
+            storage.PutObjectAsync(Arg.Any<string>(), Arg.Any<Stream>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns(async call =>
+                {
+                    var key = call.ArgAt<string>(0);
+                    await using var input = call.ArgAt<Stream>(1);
+                    using var output = new MemoryStream();
+                    await input.CopyToAsync(output);
+                    stored.Add(key, output.ToArray());
+                    return new ObjectPutResult(key, "etag");
+                });
+            storage.HeadObjectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns(call =>
+                {
+                    var key = call.ArgAt<string>(0);
+                    return Task.FromResult<ObjectHeadResult?>(stored.TryGetValue(key, out var bytes)
+                        ? new ObjectHeadResult(key, bytes.Length, "audio/webm", "etag")
+                        : null);
+                });
+
+            async Task<AudioUploadResult> UploadAsync(string scope, byte[]? payload = null, CancellationToken token = default)
+            {
+                await using var db = new ResourceLabDbContext(dbOptions);
+                var pipeline = new AudioUploadPipelineService(
+                    new UploadIngestService(workspace, new FileSignatureInspector(), scanner, Options.Create(workspaceOptions)),
+                    workspace,
+                    new ResourceRegistryService(db, TimeProvider.System),
+                    processor,
+                    new ObjectKeyBuilder(new ObjectStorageBoundaryGuard("poc_lab/", writeEnabled: true)),
+                    storage,
+                    Options.Create(audioOptions),
+                    Options.Create(workspaceOptions),
+                    NullLogger<AudioUploadPipelineService>.Instance);
+                return await pipeline.UploadAsync(new AudioUploadRequest(
+                    new MemoryStream(payload ?? sourceBytes), "source.mp4", "mxh", scope, "video-audio-x", scope,
+                    InputMode: AudioInputMode.VideoExtraction), token);
+            }
+
+            await using (var db = new ResourceLabDbContext(dbOptions))
+                await db.Database.MigrateAsync();
+            var first = await UploadAsync("LAB00001");
+            Assert.Equal(AudioUploadOutcome.PublishedNew, first.Outcome);
+            Assert.Equal(sourceBytes.LongLength, first.SourceSizeBytes);
+            Assert.NotNull(first.CanonicalObject);
+            Assert.Equal(first.CanonicalObject!.SizeBytes, stored[first.CanonicalObject.ObjectKey].LongLength);
+            Assert.Single(stored);
+            await File.WriteAllBytesAsync(outputPath, stored[first.CanonicalObject.ObjectKey]);
+            var outputInspection = await inspector.InspectAsync(outputPath);
+            Assert.True(outputInspection.IsValid, outputInspection.Detail);
+            Assert.Equal("opus", outputInspection.Codec);
+            Assert.Equal(1, outputInspection.AudioStreamCount);
+            Assert.Empty(Directory.EnumerateFiles(workspaceRoot, "*", SearchOption.AllDirectories));
+
+            using (var canceled = new CancellationTokenSource())
+            {
+                canceled.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    UploadAsync("LAB00001", sourceBytes, canceled.Token));
+            }
+            Assert.Empty(Directory.EnumerateFiles(workspaceRoot, "*", SearchOption.AllDirectories));
+
+            var reused = await UploadAsync("LAB00001");
+            Assert.Equal(AudioUploadOutcome.ReusedReady, reused.Outcome);
+            Assert.Equal(first.ResourceId, reused.ResourceId);
+            Assert.Single(stored);
+            var crossScope = await UploadAsync("LAB00002");
+            Assert.Equal(AudioUploadOutcome.PublishedNew, crossScope.Outcome);
+            Assert.NotEqual(first.ResourceId, crossScope.ResourceId);
+            Assert.Equal(2, stored.Count);
+            _output.WriteLine($"06D-X SQL fake-storage fixture: source video={sourceBytes.LongLength} B; canonical audio={first.CanonicalObject.SizeBytes} B; extraction ratio={(double)first.CanonicalObject.SizeBytes / sourceBytes.LongLength:P2}; objects={stored.Count}");
+        }
+        finally
+        {
+            if (Directory.Exists(workDir)) Directory.Delete(workDir, recursive: true);
+        }
+    }
+
+    private static async Task RunProcessAsync(string executable, string arguments)
+    {
+        using var process = Process.Start(new ProcessStartInfo
+        {
+            FileName = executable,
+            Arguments = arguments,
+            UseShellExecute = false,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        }) ?? throw new InvalidOperationException($"Could not start {executable}.");
+        var error = await process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException($"{executable} exited {process.ExitCode}: {error}");
     }
 
     [EnvFact("RUN_SQL_TESTS")]

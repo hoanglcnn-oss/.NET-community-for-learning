@@ -59,7 +59,8 @@ public sealed record AudioPreparedInspection(
     AudioInspectionResult Inspection,
     string SourceSha256,
     long SourceSizeBytes,
-    DateTimeOffset DeadlineUtc);
+    DateTimeOffset DeadlineUtc,
+    AudioInputMode InputMode = AudioInputMode.Audio);
 
 public interface IAudioProcessor
 {
@@ -70,10 +71,29 @@ public interface IAudioProcessor
         CancellationToken ct = default) =>
         throw new NotSupportedException("Prepared audio inspection is not supported by this processor.");
 
+    Task<AudioPreparedInspection> InspectAsync(
+        string sourceFilePath,
+        string sourceSha256,
+        long sourceSizeBytes,
+        AudioInputMode mode,
+        CancellationToken ct = default) =>
+        mode == AudioInputMode.Audio
+            ? InspectAsync(sourceFilePath, sourceSha256, sourceSizeBytes, ct)
+            : throw new NotSupportedException("Video extraction inspection is not supported by this processor.");
+
     Task<AudioProcessingResult> ProcessAsync(
         string sourceFilePath,
         string outputDirectory,
         CancellationToken ct = default);
+
+    Task<AudioProcessingResult> ProcessAsync(
+        string sourceFilePath,
+        string outputDirectory,
+        AudioInputMode mode,
+        CancellationToken ct = default) =>
+        mode == AudioInputMode.Audio
+            ? ProcessAsync(sourceFilePath, outputDirectory, ct)
+            : throw new NotSupportedException("Video extraction processing is not supported by this processor.");
 
     // Reuses a prior input inspection only when the processor verifies the source path,
     // byte size, and SHA-256 against the exact ingested payload.
@@ -83,4 +103,14 @@ public interface IAudioProcessor
         AudioPreparedInspection preparedInspection,
         CancellationToken ct = default) =>
         ProcessAsync(sourceFilePath, outputDirectory, ct);
+
+    Task<AudioProcessingResult> ProcessAsync(
+        string sourceFilePath,
+        string outputDirectory,
+        AudioPreparedInspection preparedInspection,
+        AudioInputMode mode,
+        CancellationToken ct = default) =>
+        preparedInspection.InputMode == mode
+            ? ProcessAsync(sourceFilePath, outputDirectory, preparedInspection, ct)
+            : throw new InvalidOperationException("Prepared inspection mode does not match the requested mode.");
 }

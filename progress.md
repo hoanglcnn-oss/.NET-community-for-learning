@@ -1,8 +1,8 @@
 # ResourceLab PoC Progress
 
-- **Current Slice:** `06D — Audio Resource Integration`
-- **Current Step:** `06D-R2 checkpoint — browser Send regression fixed and verified`
-- **Next Step:** Owner review; do not proceed to 06E without direction.
+- **Current Slice:** `06D-X — Video-to-Audio Extraction`
+- **Current Step:** `06D-X checkpoint — implementation and focused verification complete`
+- **Next Step:** Owner review, particularly ClamAV 100 MiB daemon limits; do not proceed to 06E without direction.
 - **Baseline:** `59a5e92` (06C checkpoint) for 06C.5; `8ceda5a0` (06B checkpoint) for 06C; `(not) legacy docs/ResourceLab_06-07_Handoff_v0.1.md` for 06B; `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md` for slices 01–05.
 
 ## 06C.5 Processing Profile Identity Normalization
@@ -50,6 +50,14 @@
 - Regression tests use the actual helper extracted from `Index.cshtml`; **4 Node browser-harness tests passed**. A real Chromium local-harness Send flow made exactly one POST to the mocked upload endpoint and restored controls after success.
 - Re-ran focused isolated-SQL PUT-failure then retry test: **passed** on a generated isolated SQL database. Sequential Release build: **0 warnings/errors**.
 - Evidence: [`results/06d-audio-next.md`](results/06d-audio-next.md). No S3/owner DB, migration, commit, push, or 06E work.
+
+## 06D-X Video-to-Audio Extraction
+
+- Added explicit Audio vs VideoExtraction modes. MP4/MOV and WebM are signature-gated then FFprobe-validated; extraction selects default valid audio (or first valid), maps it explicitly, always transcodes audio-only, and rejects invalid/no-audio/oversized/over-duration input. Ordinary audio continues to reject real video and retains its 25 MiB cap.
+- Reused existing audio ingest/ClamAV/hash, shared processing deadline and semaphore, canonical pipeline/object layout, metadata/waveform/delivery and scoped dedup. No schema/migration changes. UI has mode-specific limits, native local video preview, aligned controls, original File upload and the R2 busy-state/draft protections.
+- Focused AudioProcessor + audio SQL integration + candidate signature tests: **22 passed** with real FFmpeg synthetic MP4/MOV/WebM fixtures and isolated SQL/fake storage. Same-scope reuse and cross-scope separation verified. Synthetic SQL fixture: 41,969 B video → 24,851 B canonical audio (59.21% extraction ratio; not ordinary audio compression ratio).
+- Chromium actual Send flow through local mock: one POST, explicit extraction mode/original filename/token, success and controls restored. Node browser tests: **5/5 passed**. Existing synthetic HLS processor regression: **1 passed**. Other filtered video tests: **8 passed, 15 environment-gated skips**.
+- Evidence: [`results/06d-x-video-to-audio.md`](results/06d-x-video-to-audio.md). No S3, owner DB migration, 06E benchmark, commit or push. Deployment review remains for ClamAV daemon size/throughput settings; app remains fail-closed.
 
 ## Completed
 - `1A Storage Smoke Test`: Dựng `tools/ResourceLab.StorageSmoke`, unit tests `StorageBoundaryGuardTests`, và xác minh thực tế `LIST` / `PUT` / `HEAD` / `GET` (SHA-256) / `Presigned GET` + expiry / `DELETE` + `HEAD 404` trên VNPT S3 (`results/01-foundation.md`).

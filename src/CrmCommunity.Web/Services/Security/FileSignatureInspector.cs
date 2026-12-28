@@ -55,6 +55,30 @@ public sealed class FileSignatureInspector
         return DetectAudioCandidateContainer(header.AsSpan(0, bytesRead));
     }
 
+    public DetectedFileType? InspectVideoAudioCandidate(string filePath)
+    {
+        using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        return InspectVideoAudioCandidate(fs);
+    }
+
+    public DetectedFileType? InspectVideoAudioCandidate(Stream stream)
+    {
+        if (!stream.CanRead)
+            throw new ArgumentException("Stream must be readable.", nameof(stream));
+        if (stream.CanSeek)
+            stream.Position = 0;
+
+        var header = new byte[32];
+        var bytesRead = ReadUpTo(stream, header);
+        if (stream.CanSeek)
+            stream.Position = 0;
+        if (bytesRead < 4)
+            return null;
+
+        var detected = DetectAdditionalContainerFormats(header.AsSpan(0, bytesRead));
+        return detected?.ResourceType == ResourceObjectType.Videos ? detected : null;
+    }
+
     public DetectedFileType? Inspect(Stream stream)
     {
         if (!stream.CanRead)

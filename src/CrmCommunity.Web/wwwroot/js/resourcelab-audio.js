@@ -244,6 +244,52 @@
         waveform.hidden = true;
     }
 
+    function renderSavedWaveform(container) {
+        if (!container || !window.WaveSurfer) return;
+
+        let peaks;
+        try {
+            peaks = JSON.parse(container.dataset.peaks || 'null');
+        } catch {
+            return;
+        }
+
+        if (!Array.isArray(peaks) || peaks.length === 0 ||
+            peaks.length > 2048 ||
+            peaks.some(peak => !Number.isFinite(peak) || peak < 0 || peak > 1)) return;
+        const media = container.parentElement?.querySelector('[data-saved-audio-player]');
+        if (!media) return;
+        if (container.dataset.waveInitialized === 'true') return;
+
+        try {
+            container.hidden = false;
+            container.dataset.waveInitialized = 'true';
+            const wave = WaveSurfer.create({
+                container,
+                media,
+                peaks: [Float32Array.from(peaks)],
+                duration: Number(container.dataset.duration) || undefined,
+                height: 48,
+                barWidth: 2,
+                waveColor: '#8d99a8',
+                progressColor: '#0d6efd'
+            });
+            wave.on('error', () => {
+                container.hidden = true;
+                wave.destroy();
+            });
+        } catch {
+            container.dataset.waveInitialized = 'false';
+            container.hidden = true;
+        }
+    }
+
+    function initSavedAudio() {
+        document.querySelectorAll('.audio-saved-waveform').forEach(renderSavedWaveform);
+    }
+
+    window.resourceLabInitSavedAudio = initSavedAudio;
+
     function pickFile(file) {
         if (!file.size) {
             status('danger', 'The selected audio file is empty.');
@@ -431,8 +477,59 @@
         status('info', 'Audio draft discarded.');
         input.focus();
     });
-    send.addEventListener('click', () => {
-        if (!capture && draft?.ready) status('info', 'Audio draft marked ready to send on this page.');
+    send.addEventListener('click', async () => {
+        if (capture || !draft?.ready || send.disabled) return;
+
+        const candidate = draft;
+        const ownerScope = document.getElementById('audioOwnerScope')?.value || 'LAB00001';
+        const contextId = document.getElementById('audioContextId')?.value?.trim() || 'audio-poc-01';
+        const output = document.getElementById('audioMetadata');
+
+        await withButtonBusy(send, 'Uploading...', async () => {
+            status('info', 'Uploading audio for server validation and canonical processing…');
+            try {
+                const form = new FormData();
+                form.append('file', candidate.blob, candidate.name || 'audio.webm');
+                form.append('ownerScope', ownerScope);
+                form.append('contextId', contextId);
+
+                const response = await fetch('/resourcelab/audios/upload', {
+                    method: 'POST',
+                    body: form
+                });
+                const raw = await response.text();
+                let data = null;
+                try { data = JSON.parse(raw); } catch { }
+
+                if (!response.ok || !data) {
+                    status('danger', `Audio upload failed (HTTP ${response.status}): ${extractErrorMessage(raw, response.status)}`);
+                    return;
+                }
+
+                if (data.outcome === 'PublishedNew' ||
+                    data.outcome === 'ReusedReady' ||
+                    data.outcome === 'RestoredFromPendingDeletion') {
+                    clearDraft();
+                    const synced = typeof syncAllTabs === 'function'
+                        ? await syncAllTabs()
+                        : true;
+                    status(synced ? 'success' : 'warning',
+                        synced
+                            ? `Audio upload succeeded (${data.outcome}).`
+                            : `Audio upload succeeded (${data.outcome}), but the saved list could not be refreshed.`);
+                    return;
+                }
+
+                output.textContent = data.detail || data.outcome || raw;
+                status(data.outcome === 'AlreadyPending' ? 'info' : 'danger',
+                    data.outcome === 'AlreadyPending'
+                        ? 'Another request is processing this audio resource.'
+                        : `Audio upload was not accepted: ${data.detail || data.outcome || 'unknown outcome'}`);
+            } catch (error) {
+                status('danger', `Audio upload connection error: ${error?.message || 'Network error'}`);
+            }
+        });
+        updateControls();
     });
     start.addEventListener('click', startCapture);
     stop.addEventListener('click', () => finishCapture(capture));
@@ -455,4 +552,6 @@
         document.getElementById('audioStatusAlert').replaceChildren();
         document.getElementById('audioStatusAlert').className = '';
     });
+
+    initSavedAudio();
 })();

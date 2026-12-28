@@ -243,6 +243,9 @@ namespace CrmCommunity.Web.Data.ResourceLab.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("AudioMetadataJson")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<string>("ContentType")
                         .IsRequired()
                         .HasMaxLength(128)
@@ -257,6 +260,9 @@ namespace CrmCommunity.Web.Data.ResourceLab.Migrations
 
                     b.Property<DateTimeOffset?>("DeletedAtUtc")
                         .HasColumnType("datetimeoffset");
+
+                    b.Property<double?>("DurationSeconds")
+                        .HasColumnType("float");
 
                     b.Property<int?>("Height")
                         .HasColumnType("int");

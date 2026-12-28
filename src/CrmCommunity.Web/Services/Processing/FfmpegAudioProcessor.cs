@@ -24,10 +24,24 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
         _concurrencyGate = new SemaphoreSlim(Math.Max(1, _options.MaxConcurrentJobs));
     }
 
-    public async Task<AudioProcessingResult> ProcessAsync(
+    public Task<AudioProcessingResult> ProcessAsync(
         string sourceFilePath,
         string outputDirectory,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        ProcessCoreAsync(sourceFilePath, outputDirectory, preparedInspection: null, ct);
+
+    public Task<AudioProcessingResult> ProcessAsync(
+        string sourceFilePath,
+        string outputDirectory,
+        AudioPreparedInspection preparedInspection,
+        CancellationToken ct = default) =>
+        ProcessCoreAsync(sourceFilePath, outputDirectory, preparedInspection, ct);
+
+    private async Task<AudioProcessingResult> ProcessCoreAsync(
+        string sourceFilePath,
+        string outputDirectory,
+        AudioPreparedInspection? preparedInspection,
+        CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(outputDirectory))
         {
@@ -80,17 +94,62 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
             }
 
             AudioInspectionResult inspection;
-            try
+            if (preparedInspection is not null)
             {
-                inspection = await _inspector.InspectAsync(fullSource, deadlineToken);
+                try
+                {
+                    var sourceInfo = new FileInfo(fullSource);
+                    var expectedHash = preparedInspection.SourceSha256?.Trim();
+                    if (!sourceInfo.Exists ||
+                        sourceInfo.Length != preparedInspection.SourceSizeBytes ||
+                        expectedHash is null ||
+                        expectedHash.Length != 64 ||
+                        !expectedHash.All(char.IsAsciiHexDigit))
+                    {
+                        return Failure(
+                            "PreparedInspectionMismatch",
+                            "Prepared inspection does not match the source file size or expected hash format.",
+                            preparedInspection.Inspection,
+                            null,
+                            sw.ElapsedMilliseconds);
+                    }
+
+                    var actualHash = Convert.ToHexStringLower(await ComputeSha256Async(fullSource, deadlineToken));
+                    if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return Failure(
+                            "PreparedInspectionMismatch",
+                            "Source file content changed after inspection; refusing to reuse stale inspection.",
+                            preparedInspection.Inspection,
+                            null,
+                            sw.ElapsedMilliseconds);
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    return Failure("ProcessingTimeout", $"Processing deadline of {_options.ProcessingDeadlineSeconds}s exceeded during source verification.", null, null, sw.ElapsedMilliseconds);
+                }
+
+                inspection = preparedInspection.Inspection;
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            else
             {
-                throw;
-            }
-            catch (OperationCanceledException)
-            {
-                return Failure("ProcessingTimeout", $"Processing deadline of {_options.ProcessingDeadlineSeconds}s exceeded during inspection.", null, null, sw.ElapsedMilliseconds);
+                try
+                {
+                    inspection = await _inspector.InspectAsync(fullSource, deadlineToken);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    return Failure("ProcessingTimeout", $"Processing deadline of {_options.ProcessingDeadlineSeconds}s exceeded during inspection.", null, null, sw.ElapsedMilliseconds);
+                }
             }
 
             if (TryDeadlineFailure(ct, deadlineToken, sw, inspection, null, out var deadlineResult))

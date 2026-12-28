@@ -809,6 +809,16 @@ public sealed class ResourceGarbageCollectionService(
         var finalNow = timeProvider.GetUtcNow();
         if (remainingNonDeleted == 0 && failedCount == 0)
         {
+            // Terminal GC finalization clears audio metadata while keeping soft-deleted metadata intact.
+            if (locked.ResourceType == ResourceObjectType.Audios)
+            {
+                await db.ResourceObjects
+                    .Where(o => o.ResourceId == resourceId && o.Status == ResourceObjectStatus.Deleted)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(o => o.DurationSeconds, (double?)null)
+                        .SetProperty(o => o.AudioMetadataJson, (string?)null), ct);
+            }
+
             locked.Status = ResourceStatus.Deleted;
             locked.DeletedAtUtc = finalNow;
             locked.LastDeleteError = null;

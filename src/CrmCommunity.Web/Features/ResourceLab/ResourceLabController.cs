@@ -16,9 +16,11 @@ public sealed class ResourceLabController(
     ImageUploadPipelineService uploadPipeline,
     DocumentUploadPipelineService documentUploadPipeline,
     VideoUploadPipelineService videoUploadPipeline,
+    AudioUploadPipelineService audioUploadPipeline,
     ImageDeliveryService deliveryService,
     DocumentDeliveryService documentDeliveryService,
     VideoDeliveryService videoDeliveryService,
+    AudioDeliveryService audioDeliveryService,
     VideoJobStatusService videoJobStatusService,
     LifecycleQueryService lifecycleQueryService,
     ResourceLifecycleService lifecycleService,
@@ -40,6 +42,7 @@ public sealed class ResourceLabController(
         var attachments = await deliveryService.ListAccessibleAttachmentsAsync(User, ct);
         ViewData["Documents"] = await documentDeliveryService.ListAccessibleDocumentsAsync(User, ct);
         ViewData["Videos"] = await videoDeliveryService.ListAccessibleVideosAsync(User, ct);
+        ViewData["Audios"] = await audioDeliveryService.ListAccessibleAudiosAsync(User, ct);
         return View(attachments);
     }
 
@@ -197,6 +200,191 @@ public sealed class ResourceLabController(
             sourceSizeBytes = result.SourceSizeBytes,
             detail = result.Detail
         });
+    }
+
+    [HttpPost("/resourcelab/audios/upload")]
+    [RequestSizeLimit(27_262_976)]
+    [RequestFormLimits(MultipartBodyLengthLimit = 27_262_976)]
+    public async Task<IActionResult> UploadAudio(
+        [FromForm] IFormFile? file,
+        [FromForm] string? ownerScope = "LAB00001",
+        [FromForm] string contextId = "audio-poc-01",
+        [FromForm] string? profileId = null,
+        CancellationToken ct = default)
+    {
+        ownerScope = ownerScope?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(ownerScope) || !accessPolicy.CanAccessUnit(User, ownerScope))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (file is null || file.Length <= 0)
+        {
+            return BadRequest(new { error = "File is required." });
+        }
+
+        var maxRequestBytes = 25L * 1024 * 1024 + 1024 * 1024;
+        if (file.Length > maxRequestBytes)
+        {
+            return StatusCode(StatusCodes.Status413PayloadTooLarge, new { error = "Audio upload exceeds the request size limit." });
+        }
+
+        var safeFileName = Path.GetFileName(file.FileName);
+        if (string.IsNullOrWhiteSpace(safeFileName))
+        {
+            safeFileName = "audio.webm";
+        }
+
+        await using var stream = file.OpenReadStream();
+        var result = await audioUploadPipeline.UploadAsync(new AudioUploadRequest(
+            Content: stream,
+            FileName: safeFileName,
+            OwnerModule: "mxh",
+            OwnerScope: ownerScope,
+            ContextId: string.IsNullOrWhiteSpace(contextId) ? "audio-poc-01" : contextId.Trim(),
+            ContextUnit: ownerScope,
+            ProfileIdOverride: string.IsNullOrWhiteSpace(profileId) ? null : profileId.Trim()), ct);
+
+        var statusCode = result.Outcome switch
+        {
+            AudioUploadOutcome.PublishedNew or
+            AudioUploadOutcome.ReusedReady or
+            AudioUploadOutcome.RestoredFromPendingDeletion => StatusCodes.Status200OK,
+            AudioUploadOutcome.AlreadyPending => StatusCodes.Status202Accepted,
+            AudioUploadOutcome.FailedStorageOrPublish => StatusCodes.Status500InternalServerError,
+            _ => StatusCodes.Status400BadRequest
+        };
+
+        return StatusCode(statusCode, new
+        {
+            outcome = result.Outcome.ToString(),
+            resourceId = result.ResourceId,
+            attachmentId = result.AttachmentId,
+            sourceSha256 = result.SourceSha256,
+            sourceSizeBytes = result.SourceSizeBytes,
+            detail = result.Detail,
+            canonicalObject = result.CanonicalObject,
+            inspection = result.Inspection
+        });
+    }
+
+    [HttpGet("/resourcelab/audios/{attachmentId:guid}/meta")]
+    public async Task<IActionResult> GetAudioMetadata(Guid attachmentId, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        Response.Headers.XContentTypeOptions = "nosniff";
+        var result = await audioDeliveryService.GetAudioMetadataAsync(attachmentId, User, ct);
+        return result.Status switch
+        {
+            DeliveryStatus.Ok => Ok(result.Value),
+            DeliveryStatus.Forbidden => StatusCode(StatusCodes.Status403Forbidden),
+            _ => NotFound()
+        };
+    }
+
+    [HttpGet("/resourcelab/audios/{attachmentId:guid}/content")]
+    [HttpHead("/resourcelab/audios/{attachmentId:guid}/content")]
+    public async Task<IActionResult> GetAudioContent(
+        Guid attachmentId,
+        [FromQuery] string? disposition = null,
+        [FromQuery] string? mode = null,
+        CancellationToken ct = default)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        Response.Headers.XContentTypeOptions = "nosniff";
+
+        var isHead = HttpMethods.IsHead(Request.Method);
+        var resolved = await audioDeliveryService.ResolveAuthorizedAudioAsync(attachmentId, User, ct);
+        if (resolved.Status == DeliveryStatus.Forbidden)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (resolved.Status != DeliveryStatus.Ok || resolved.Value is null)
+        {
+            return NotFound();
+        }
+
+        var audio = resolved.Value;
+        var totalLength = audio.Meta.CanonicalSizeBytes;
+        var isAttachment = string.Equals(disposition, "attachment", StringComparison.OrdinalIgnoreCase);
+        var contentType = string.IsNullOrWhiteSpace(audio.Meta.ContentType) ? "audio/webm" : audio.Meta.ContentType;
+        if (string.Equals(mode, "presigned", StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest(new { error = "Audio delivery is proxy-only; presigned URLs are not supported." });
+        }
+
+        Response.Headers.AcceptRanges = "bytes";
+        Response.Headers.ContentDisposition = BuildSafeContentDisposition(audio.Meta.FileName, isAttachment, "audio.webm");
+        if (!string.IsNullOrWhiteSpace(audio.Meta.ETag))
+        {
+            Response.Headers.ETag = audio.Meta.ETag;
+        }
+
+        if (isHead)
+        {
+            Response.ContentType = contentType;
+            Response.ContentLength = totalLength;
+            return new EmptyResult();
+        }
+
+        var parsedRange = HttpByteRangeParser.Parse(
+            Request.Headers.Range.ToString(),
+            Request.Headers.IfRange.ToString(),
+            totalLength);
+
+        if (parsedRange.Kind == ByteRangeResolution.Unsatisfiable)
+        {
+            Response.Headers.ContentRange = $"bytes */{totalLength}";
+            return StatusCode(StatusCodes.Status416RangeNotSatisfiable);
+        }
+
+        var s3Range = parsedRange.Kind == ByteRangeResolution.Partial
+            ? new ObjectByteRange(parsedRange.Start, parsedRange.End)
+            : null;
+
+        ObjectReadResult? opened;
+        try
+        {
+            opened = await audioDeliveryService.OpenContentAsync(audio, s3Range, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to read audio content for attachment {AttachmentId} ({ObjectKey}).", attachmentId, audio.ObjectKey);
+            return StatusCode(StatusCodes.Status502BadGateway, new { error = "Failed to read audio content from storage." });
+        }
+
+        if (opened is null)
+        {
+            return NotFound();
+        }
+
+        var expectedLength = parsedRange.ContentLength;
+        if (opened.ContentLength != expectedLength)
+        {
+            logger.LogWarning(
+                "Storage response length mismatch for audio attachment {AttachmentId} ({ObjectKey}): expected {ExpectedLength}, got {ActualLength}.",
+                attachmentId,
+                audio.ObjectKey,
+                expectedLength,
+                opened.ContentLength);
+            await opened.DisposeAsync();
+            return StatusCode(StatusCodes.Status502BadGateway, new { error = "Storage response length mismatch." });
+        }
+
+        HttpContext.Response.RegisterForDisposeAsync(opened);
+        if (parsedRange.Kind == ByteRangeResolution.Partial)
+        {
+            Response.StatusCode = StatusCodes.Status206PartialContent;
+            Response.Headers.ContentRange = $"bytes {parsedRange.Start}-{parsedRange.End}/{totalLength}";
+        }
+
+        Response.ContentLength = expectedLength;
+        return File(opened.Content, contentType, enableRangeProcessing: false);
     }
 
     [HttpGet("/resourcelab/videos/jobs/{jobId:guid}")]
@@ -503,7 +691,7 @@ public sealed class ResourceLabController(
         return File(opened.Content, "application/pdf", enableRangeProcessing: false);
     }
 
-    private static string BuildSafeContentDisposition(string? rawFileName, bool isAttachment)
+    private static string BuildSafeContentDisposition(string? rawFileName, bool isAttachment, string defaultFileName = "document.pdf")
     {
         var baseName = Path.GetFileName(rawFileName ?? string.Empty);
         var cleaned = new StringBuilder(baseName.Length);
@@ -518,7 +706,7 @@ public sealed class ResourceLabController(
         var safeName = cleaned.ToString().Trim();
         if (string.IsNullOrWhiteSpace(safeName))
         {
-            safeName = "document.pdf";
+            safeName = defaultFileName;
         }
 
         var asciiBuilder = new StringBuilder(safeName.Length);

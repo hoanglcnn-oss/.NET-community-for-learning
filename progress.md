@@ -1,8 +1,8 @@
 # ResourceLab PoC Progress
 
-- **Current Slice:** `06C.5 — Processing Profile Identity Normalization`
-- **Current Step:** `06C.5 checkpoint — implementation and targeted verification complete`
-- **Next Step:** `Owner review of 06C.5 checkpoint before 06D (not implemented).`
+- **Current Slice:** `06D — Audio Resource Integration`
+- **Current Step:** `06D.4 checkpoint — implementation and focused verification complete`
+- **Next Step:** Owner review; apply the additive audio metadata migration only in an explicitly approved database deployment.
 - **Baseline:** `59a5e92` (06C checkpoint) for 06C.5; `8ceda5a0` (06B checkpoint) for 06C; `(not) legacy docs/ResourceLab_06-07_Handoff_v0.1.md` for 06B; `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md` for slices 01–05.
 
 ## 06C.5 Processing Profile Identity Normalization
@@ -20,9 +20,18 @@
 
 ## 06B Browser Recording
 
-- **06B.1–06B.2:** Audio tab with a shared local draft for files and browser-recorded WebM/Opus. File checks and native playback run in the browser. The trial limits are 5 minutes and 25 MiB. Send marks the draft ready on the page.
+- **06B.1–06B.2:** Audio tab with a shared local draft for files and browser-recorded WebM/Opus. File checks and native playback run in the browser. The trial limits are 5 minutes and 25 MiB. The 06D integration upgrades Send to server upload/canonical publication.
 - **06B.3–06B.4:** Client-generated waveform peaks drive the native player. Cleanup covers draft replacement, cancellation, tab changes, navigation, and late microphone grants. Browsers that omit WebM duration receive a seekable local playback copy when needed.
 - **06B.5:** Release build, default test suite, and desktop browser evidence are recorded in [`results/06b-browser-recording.md`](results/06b-browser-recording.md). Physical device and permission prompt acceptance remain pending.
+
+## 06D Audio Resource Integration
+
+- **06D.1:** Added `ResourceObjectType.Audios`, canonical `audios/…/audio.webm` keys, nullable `DurationSeconds` and `AudioMetadataJson`, additive migration `20261228120000_AddAudioResourceMetadata`, typed metadata validation/serialization, and authoritative audio candidate/FFprobe classification.
+- **06D.2:** Added synchronous `AudioUploadPipelineService` with fail-closed ingest/malware scan, profile identity enforcement (`audio-webm-opus-mono` / `"1"`), source inspection before dedup, prepared-inspection hash/size verification, expected inventory before PUT, S3 HEAD verification, metadata-before-Ready ordering, scoped reuse/restore/AlreadyPending outcomes, and partial-failure inventory retention.
+- **06D.3:** Added authenticated proxy-only `AudioDeliveryService` and audio metadata/content endpoints with Active + Ready + unit authorization, canonical Verified inventory selection, safe disposition, ETag, `HEAD`, byte ranges (`206`/`416`), and storage-length mismatch `502`. Audio presigned mode is explicitly rejected.
+- **06D.4:** Added ResourceLab server upload, saved-audio listing, native playback fallback, stored WaveSurfer peaks, tab count/refresh integration, lifecycle terminal metadata clearing, and `audios` orphan-key mapping.
+- **Verification:** Web build passed with `0 errors / 0 warnings`; JavaScript syntax check passed; focused audio contract tests passed `8/8`; full test suite passed `115`, skipped `103`, failed `0`. SQL/FFmpeg/S3 integration tests were skipped by the existing environment gates; owner DB migration was not applied. Changes remain uncommitted.
+- **Evidence:** [`results/06d-audio-resource-integration.md`](results/06d-audio-resource-integration.md). Browser E2E and real storage/media integration remain pending; no acceptance claim is made.
 
 ## Completed
 - `1A Storage Smoke Test`: Dựng `tools/ResourceLab.StorageSmoke`, unit tests `StorageBoundaryGuardTests`, và xác minh thực tế `LIST` / `PUT` / `HEAD` / `GET` (SHA-256) / `Presigned GET` + expiry / `DELETE` + `HEAD 404` trên VNPT S3 (`results/01-foundation.md`).

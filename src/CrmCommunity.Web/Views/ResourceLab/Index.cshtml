@@ -7,6 +7,7 @@
     var allowedUnits = ViewData["AllowedUnits"] as IReadOnlyList<string> ?? [];
     var documents = ViewData["Documents"] as IReadOnlyList<DocumentMetaDto> ?? [];
     var videos = ViewData["Videos"] as IReadOnlyList<VideoMetaDto> ?? [];
+    var audios = ViewData["Audios"] as IReadOnlyList<AudioMetaDto> ?? [];
     var isLifecycleAdmin = ViewData["IsLifecycleAdmin"] as bool? ?? false;
     var lifecycleOverview = ViewData["LifecycleOverview"] as LifecycleOverviewDto;
     var defaultGcBatchLimit = ViewData["DefaultGcBatchLimit"] as int? ?? 20;
@@ -48,7 +49,7 @@
     </li>
     <li class="nav-item" role="presentation">
         <button class="nav-link" id="audio-tab" data-bs-toggle="tab" data-bs-target="#audio-pane" type="button" role="tab" aria-controls="audio-pane" aria-selected="false">
-            Audio
+            Audio (@audios.Count)
         </button>
     </li>
     <li class="nav-item" role="presentation">
@@ -348,6 +349,20 @@
                 </div>
                 <p class="form-text mb-0" id="audioRecordingHelp">Microphone recording uses WebM/Opus.</p>
 
+                <div class="row g-2 mt-3">
+                    <div class="col-md-4">
+                        <label class="form-label small mb-1" for="audioOwnerScope">OwnerScope / Unit</label>
+                        <select class="form-select form-select-sm" id="audioOwnerScope">
+                            <option value="LAB00001">LAB00001 (Owner/Member only)</option>
+                            <option value="LAB00002">LAB00002 (Shared Lab)</option>
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small mb-1" for="audioContextId">ContextId</label>
+                        <input class="form-control form-control-sm" id="audioContextId" value="audio-poc-01" />
+                    </div>
+                </div>
+
                 <div id="audioPreview" class="border rounded p-3 mt-3" hidden>
                     <p id="audioMetadata" class="small text-break mb-2"></p>
                     <div id="audioWaveform" class="mb-2" aria-hidden="true" hidden></div>
@@ -356,10 +371,47 @@
                         <button class="btn btn-sm btn-outline-secondary" type="button" id="audioDiscard">Discard</button>
                         <button class="btn btn-sm btn-primary" type="button" id="audioSend" aria-describedby="audioSendHelp" disabled>Send</button>
                     </div>
-                    <div id="audioSendHelp" class="form-text mb-0">Send marks the draft ready on this page.</div>
+                    <div id="audioSendHelp" class="form-text mb-0">Send uploads the draft to the server for validation and canonical processing.</div>
                 </div>
                 <div id="audioStatusAlert" role="status" aria-atomic="true"></div>
             </div>
+        </div>
+
+        <div id="audiosListContainer" class="mt-3">
+        @if (audios.Count == 0)
+        {
+            <div class="alert alert-secondary">Chưa có audio Ready nào trong phạm vi quyền của tài khoản hiện tại.</div>
+        }
+        else
+        {
+            <div class="row g-3">
+                @foreach (var audio in audios)
+                {
+                    var audioContentUrl = $"/resourcelab/audios/{audio.AttachmentId}/content";
+                    var audioMetaUrl = $"/resourcelab/audios/{audio.AttachmentId}/meta";
+                    <div class="col-md-6 col-lg-4" data-audio-attachment-id="@audio.AttachmentId">
+                        <div class="card h-100">
+                            <div class="card-body">
+                                <h6 class="card-title text-truncate" title="@audio.FileName">@audio.FileName</h6>
+                                <div class="small text-muted mb-2">
+                                    Unit: <code>@audio.ContextUnit</code> | Context: <code>@audio.ContextId</code><br />
+                                    Codec: <code>@audio.Codec</code> | Channels: <code>@audio.Channels</code> | Rate: <code>@audio.SampleRate Hz</code><br />
+                                    Duration: <code>@audio.DurationSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) s</code> |
+                                    Canonical: <code>@audio.CanonicalSizeBytes B</code> (Source: <code>@audio.SourceSizeBytes B</code>)
+                                </div>
+                                <div class="audio-saved-waveform mb-2" hidden aria-hidden="true"
+                                     data-peaks="@System.Text.Json.JsonSerializer.Serialize(audio.WaveformPeaks)"
+                                     data-duration="@audio.DurationSeconds.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture)"></div>
+                                <audio class="w-100 d-block" controls preload="metadata" src="@audioContentUrl" data-saved-audio-player aria-label="@audio.FileName"></audio>
+                                <div class="d-flex gap-2 flex-wrap mt-2">
+                                    <a class="btn btn-sm btn-outline-dark" href="@audioMetaUrl" target="_blank" rel="noopener">Meta</a>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                }
+            </div>
+        }
         </div>
     </div>
 
@@ -589,7 +641,7 @@
 @section Scripts {
 <script src="~/lib/hls/hls.min.js"></script>
 <script>
-    const RESOURCE_TYPES = ['Images', 'Documents', 'Videos'];
+    const RESOURCE_TYPES = ['Images', 'Documents', 'Videos', 'Audios'];
     const RESOURCE_STATUSES = ['Pending', 'Ready', 'Failed', 'PendingDeletion', 'Deleting', 'Deleted', 'Unavailable'];
     const GC_BLOCK_REASONS = ['None', 'NotFound', 'StatusNotEligible', 'HasActiveReferences', 'HasRetainedReferences', 'OnHold', 'HasConflictingJob', 'FailedGracePeriodNotElapsed'];
     const ORPHAN_CLASSIFICATIONS = ['ConfirmedTracked', 'ProtectedInFlightOrGrace', 'ExistingResourceMissingInventory', 'UnparseableOrForeignKey', 'CandidateOrphan'];
@@ -682,7 +734,7 @@
         const html = await resp.text();
         const doc = new DOMParser().parseFromString(html, 'text/html');
 
-        for (const containerId of ['deliveryListContainer', 'documentsListContainer', 'videosListContainer']) {
+        for (const containerId of ['deliveryListContainer', 'documentsListContainer', 'videosListContainer', 'audiosListContainer']) {
             const nextEl = doc.getElementById(containerId);
             const currEl = document.getElementById(containerId);
             if (nextEl && currEl) {
@@ -690,12 +742,16 @@
             }
         }
 
-        for (const tabId of ['delivery-tab', 'documents-tab', 'videos-tab', 'lifecycle-tab']) {
+        for (const tabId of ['delivery-tab', 'documents-tab', 'videos-tab', 'audio-tab', 'lifecycle-tab']) {
             const nextTab = doc.getElementById(tabId);
             const currTab = document.getElementById(tabId);
             if (nextTab && currTab) {
                 currTab.textContent = nextTab.textContent;
             }
+        }
+
+        if (typeof window.resourceLabInitSavedAudio === 'function') {
+            window.resourceLabInitSavedAudio();
         }
     }
 

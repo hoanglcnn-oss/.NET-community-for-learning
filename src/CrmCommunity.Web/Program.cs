@@ -41,6 +41,7 @@ builder.Services.Configure<MalwareScannerOptions>(builder.Configuration.GetSecti
 builder.Services.Configure<ImageProcessingOptions>(builder.Configuration.GetSection(ImageProcessingOptions.SectionName));
 builder.Services.Configure<DocumentProcessingOptions>(builder.Configuration.GetSection(DocumentProcessingOptions.SectionName));
 builder.Services.Configure<VideoProcessingOptions>(builder.Configuration.GetSection(VideoProcessingOptions.SectionName));
+builder.Services.Configure<AudioProcessingOptions>(builder.Configuration.GetSection(AudioProcessingOptions.SectionName));
 builder.Services.Configure<LifecycleOptions>(builder.Configuration.GetSection(LifecycleOptions.SectionName));
 builder.Services.AddSingleton<ObjectStorageBoundaryGuard>();
 builder.Services.AddSingleton<ObjectKeyBuilder>();
@@ -53,6 +54,8 @@ builder.Services.AddSingleton<IImageProcessor, SkiaImageProcessor>();
 builder.Services.AddSingleton<IDocumentProcessor, PdfDocumentProcessor>();
 builder.Services.AddSingleton<IVideoInspector, FfprobeVideoInspector>();
 builder.Services.AddSingleton<IVideoProcessor, FfmpegHlsVideoProcessor>();
+builder.Services.AddSingleton<IAudioInspector, FfprobeAudioInspector>();
+builder.Services.AddSingleton<IAudioProcessor, FfmpegAudioProcessor>();
 builder.Services.AddSingleton<ActiveVideoJobTracker>();
 builder.Services.AddSingleton<ActiveGcResourceTracker>();
 builder.Services.AddSingleton(TimeProvider.System);
@@ -77,12 +80,14 @@ builder.Services.AddScoped<LifecycleQueryService>();
 builder.Services.AddScoped<ImageUploadPipelineService>();
 builder.Services.AddScoped<DocumentUploadPipelineService>();
 builder.Services.AddScoped<VideoUploadPipelineService>();
+builder.Services.AddScoped<AudioUploadPipelineService>();
 builder.Services.AddScoped<VideoJobExecutionService>();
 builder.Services.AddHostedService<VideoProcessingWorker>();
 builder.Services.AddSingleton<IResourceAccessPolicy, PoCResourceAccessPolicy>();
 builder.Services.AddScoped<ImageDeliveryService>();
 builder.Services.AddScoped<DocumentDeliveryService>();
 builder.Services.AddScoped<VideoDeliveryService>();
+builder.Services.AddScoped<AudioDeliveryService>();
 builder.Services.AddScoped<VideoJobStatusService>();
 
 builder.Services.AddIdentity<CommunityUser, IdentityRole<Guid>>(options =>

@@ -14,6 +14,8 @@ public sealed class ResourceObject
     public ImageRoleFlags? ImageRoles { get; set; }
     public int? Width { get; set; }
     public int? Height { get; set; }
+    public double? DurationSeconds { get; set; }
+    public string? AudioMetadataJson { get; set; }
     public DateTimeOffset? DeletedAtUtc { get; set; }
     public string? DeleteMarker { get; set; }
     public string? LastDeleteError { get; set; }

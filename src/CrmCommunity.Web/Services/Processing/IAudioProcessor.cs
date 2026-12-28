@@ -55,10 +55,24 @@ public sealed record AudioProcessingResult(
             Waveform: null);
 }
 
+public sealed record AudioPreparedInspection(
+    AudioInspectionResult Inspection,
+    string SourceSha256,
+    long SourceSizeBytes);
+
 public interface IAudioProcessor
 {
     Task<AudioProcessingResult> ProcessAsync(
         string sourceFilePath,
         string outputDirectory,
         CancellationToken ct = default);
+
+    // Reuses a prior input inspection only when the processor verifies the source path,
+    // byte size, and SHA-256 against the exact ingested payload.
+    Task<AudioProcessingResult> ProcessAsync(
+        string sourceFilePath,
+        string outputDirectory,
+        AudioPreparedInspection preparedInspection,
+        CancellationToken ct = default) =>
+        ProcessAsync(sourceFilePath, outputDirectory, ct);
 }

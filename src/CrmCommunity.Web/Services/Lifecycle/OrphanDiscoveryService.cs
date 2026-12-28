@@ -408,6 +408,7 @@ public sealed class OrphanDiscoveryService(
                 "images" => ResourceObjectType.Images,
                 "documents" => ResourceObjectType.Documents,
                 "videos" => ResourceObjectType.Videos,
+                "audios" => ResourceObjectType.Audios,
                 _ => (ResourceObjectType?)null
             };
 

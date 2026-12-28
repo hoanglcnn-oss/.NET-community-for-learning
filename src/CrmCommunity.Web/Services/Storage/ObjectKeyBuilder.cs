@@ -6,7 +6,8 @@ public enum ResourceObjectType
 {
     Images,
     Documents,
-    Videos
+    Videos,
+    Audios
 }
 
 public sealed partial class ObjectKeyBuilder
@@ -35,6 +36,7 @@ public sealed partial class ObjectKeyBuilder
             ResourceObjectType.Images => "images",
             ResourceObjectType.Documents => "documents",
             ResourceObjectType.Videos => "videos",
+            ResourceObjectType.Audios => "audios",
             _ => throw new ArgumentOutOfRangeException(nameof(resourceType), resourceType, "Unsupported resource type.")
         };
 
@@ -61,6 +63,7 @@ public sealed partial class ObjectKeyBuilder
             ResourceObjectType.Images => "images",
             ResourceObjectType.Documents => "documents",
             ResourceObjectType.Videos => "videos",
+            ResourceObjectType.Audios => "audios",
             _ => throw new ArgumentOutOfRangeException(nameof(resourceType), resourceType, "Unsupported resource type.")
         };
 

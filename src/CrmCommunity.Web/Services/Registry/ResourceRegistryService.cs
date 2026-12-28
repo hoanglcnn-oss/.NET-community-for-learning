@@ -2,6 +2,7 @@ using System.Data;
 using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
+using CrmCommunity.Web.Services.Processing;
 using CrmCommunity.Web.Services.Storage;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -781,6 +782,36 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
         await db.SaveChangesAsync(ct);
     }
 
+    public async Task MarkAudioObjectVerifiedAsync(
+        Guid resourceId,
+        string objectKey,
+        double durationSeconds,
+        AudioObjectMetadata metadata,
+        CancellationToken ct = default)
+    {
+        if (!double.IsFinite(durationSeconds) || durationSeconds <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(durationSeconds), "DurationSeconds must be finite and positive.");
+        }
+
+        if (!AudioObjectMetadata.TryValidate(metadata, out var validationError))
+        {
+            throw new ArgumentException(validationError, nameof(metadata));
+        }
+
+        var json = AudioObjectMetadata.Serialize(metadata);
+
+        var obj = await db.ResourceObjects
+            .FirstOrDefaultAsync(o => o.ResourceId == resourceId && o.ObjectKey == objectKey, ct)
+            ?? throw new InvalidOperationException(
+                $"ResourceObject '{objectKey}' for Resource '{resourceId}' not found.");
+
+        obj.DurationSeconds = durationSeconds;
+        obj.AudioMetadataJson = json;
+        obj.Status = ResourceObjectStatus.Verified;
+        await db.SaveChangesAsync(ct);
+    }
+
     public async Task<Guid> MarkReadyAsync(
         Guid resourceId,
         string contextId,
@@ -810,7 +841,16 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
 
         var requiredObjects = await db.ResourceObjects
             .Where(o => o.ResourceId == resourceId && o.IsRequired)
-            .Select(o => new { o.ObjectKey, o.Status, o.ImageRoles, o.Width, o.Height })
+            .Select(o => new
+            {
+                o.ObjectKey,
+                o.Status,
+                o.ImageRoles,
+                o.Width,
+                o.Height,
+                o.DurationSeconds,
+                o.AudioMetadataJson
+            })
             .ToListAsync(ct);
 
         if (requiredObjects.Count != expectedRequiredCount ||
@@ -818,6 +858,26 @@ public sealed class ResourceRegistryService(ResourceLabDbContext db, TimeProvide
         {
             throw new InvalidOperationException(
                 $"Cannot mark Resource '{resourceId}' Ready: expected {expectedRequiredCount} Verified required object(s), found {requiredObjects.Count} required ({requiredObjects.Count(s => s.Status == ResourceObjectStatus.Verified)} Verified).");
+        }
+
+        if (resource.ResourceType == ResourceObjectType.Audios)
+        {
+            foreach (var obj in requiredObjects)
+            {
+                if (!obj.DurationSeconds.HasValue ||
+                    !double.IsFinite(obj.DurationSeconds.Value) ||
+                    obj.DurationSeconds.Value <= 0)
+                {
+                    throw new InvalidOperationException(
+                        $"Cannot mark audio Resource '{resourceId}' Ready: object '{obj.ObjectKey}' is missing a valid DurationSeconds.");
+                }
+
+                if (!AudioObjectMetadata.TryParse(obj.AudioMetadataJson, out _, out var audioError))
+                {
+                    throw new InvalidOperationException(
+                        $"Cannot mark audio Resource '{resourceId}' Ready: object '{obj.ObjectKey}' has invalid AudioMetadataJson ({audioError}).");
+                }
+            }
         }
 
         if (resource.ResourceType == ResourceObjectType.Images)

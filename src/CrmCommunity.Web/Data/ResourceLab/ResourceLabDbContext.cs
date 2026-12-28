@@ -80,6 +80,8 @@ public sealed class ResourceLabDbContext(DbContextOptions<ResourceLabDbContext> 
             entity.Property(x => x.ContentType).HasMaxLength(128).IsRequired();
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
             entity.Property(x => x.OutputHash).HasColumnType("char(64)").HasMaxLength(64).IsFixedLength();
+            entity.Property(x => x.DurationSeconds).HasColumnType("float");
+            entity.Property(x => x.AudioMetadataJson).HasColumnType("nvarchar(max)");
             entity.Property(x => x.DeleteMarker).HasMaxLength(128);
             entity.Property(x => x.LastDeleteError).HasMaxLength(1000);
 

@@ -43,7 +43,10 @@ public sealed class UploadIngestService
         _options = options.Value;
     }
 
-    public async Task<UploadIngestResult> IngestAsync(Stream content, CancellationToken ct = default)
+    public async Task<UploadIngestResult> IngestAsync(
+        Stream content,
+        CancellationToken ct = default,
+        ResourceObjectType? expectedType = null)
     {
         var uploadId = Guid.NewGuid().ToString("N");
         var sourcePath = _workspace.GetUploadSourcePath(uploadId);
@@ -107,7 +110,9 @@ public sealed class UploadIngestService
             throw;
         }
 
-        var detected = _signatureInspector.InspectFile(sourcePath);
+        var detected = expectedType == ResourceObjectType.Audios
+            ? _signatureInspector.InspectAudioCandidate(sourcePath)
+            : _signatureInspector.InspectFile(sourcePath);
         if (detected is null)
         {
             _workspace.CleanupUpload(uploadId);
@@ -126,6 +131,7 @@ public sealed class UploadIngestService
             ResourceObjectType.Images => _options.MaxImageSizeBytes,
             ResourceObjectType.Documents => _options.MaxDocumentSizeBytes,
             ResourceObjectType.Videos => _options.MaxVideoSizeBytes,
+            ResourceObjectType.Audios => _options.MaxAudioSizeBytes,
             _ => _options.MaxUploadSizeBytes
         };
 

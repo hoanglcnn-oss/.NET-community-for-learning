@@ -105,6 +105,14 @@ public sealed class VideoUploadPipelineTests : IDisposable
             Assert.Contains("Unsupported video processing profile", r.Detail);
         }
 
+        // 2b. Legacy -v1 profile ID is no longer accepted for new active uploads
+        await using (var ms = new MemoryStream(mp4Header))
+        {
+            var r = await pipeline.UploadAsync(new VideoUploadRequest(ms, "clip.mp4", "mxh", "LAB00001", "c1", "LAB00001", ProfileIdOverride: "video-hls-h264-v1"));
+            Assert.Equal(VideoUploadOutcome.RejectedInvalidVideo, r.Outcome);
+            Assert.Contains("Unsupported video processing profile", r.Detail);
+        }
+
         // 3. Invalid FFprobe inspection -> RejectedInvalidVideo before SQL, sanitized Detail (no host path / raw ffprobe stderr)
         inspector.InspectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(VideoInspectionResult.Failure(

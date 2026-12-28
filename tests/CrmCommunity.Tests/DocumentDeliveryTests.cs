@@ -612,7 +612,7 @@ public sealed class DocumentDeliveryTests
     {
         var hash = Convert.ToHexStringLower(SHA256.HashData(Guid.NewGuid().ToByteArray()));
         var reserve = await registry.ReserveOrReuseAsync(new ReserveResourceRequest(
-            "mxh", unit, ResourceObjectType.Images, hash, 1024, "image-webp-v1", "1", "post-3c-img", unit, fileName));
+            "mxh", unit, ResourceObjectType.Images, hash, 1024, "image-webp", "1", "post-3c-img", unit, fileName));
 
         var feedKey = $"poc_lab/mxh/{unit}/images/{reserve.ResourceId:N}/feed.webp";
         var outHash = Convert.ToHexStringLower(SHA256.HashData("webp"u8.ToArray()));

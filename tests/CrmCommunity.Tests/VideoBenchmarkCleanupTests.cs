@@ -136,7 +136,7 @@ public sealed class VideoBenchmarkCleanupTests
                 {
                     Id = jobAId,
                     ResourceId = resAId,
-                    JobType = "video-hls-h264-v1",
+                    JobType = "video-hls-transcode",
                     Status = ResourceJobStatus.Succeeded,
                     ContextId = "demo-post-01",
                     ContextUnit = "LAB00001",
@@ -149,7 +149,7 @@ public sealed class VideoBenchmarkCleanupTests
                 {
                     Id = jobCId,
                     ResourceId = resCId,
-                    JobType = "video-hls-h264-v1",
+                    JobType = "video-hls-transcode",
                     Status = ResourceJobStatus.Succeeded,
                     ContextId = benchContextId,
                     ContextUnit = "LAB00002",
@@ -306,7 +306,7 @@ public sealed class VideoBenchmarkCleanupTests
                 {
                     Id = jobDId,
                     ResourceId = resDId,
-                    JobType = "video-hls-h264-v1",
+                    JobType = "video-hls-transcode",
                     Status = ResourceJobStatus.Succeeded,
                     ContextId = benchContextId,
                     ContextUnit = "LAB00002",
@@ -319,7 +319,7 @@ public sealed class VideoBenchmarkCleanupTests
                 {
                     Id = jobEId,
                     ResourceId = resEId,
-                    JobType = "video-hls-h264-v1",
+                    JobType = "video-hls-transcode",
                     Status = ResourceJobStatus.Succeeded,
                     ContextId = "demo-post-02",
                     ContextUnit = "LAB00001",
@@ -332,7 +332,7 @@ public sealed class VideoBenchmarkCleanupTests
                 {
                     Id = jobFId,
                     ResourceId = resFId,
-                    JobType = "video-hls-h264-v1",
+                    JobType = "video-hls-transcode",
                     Status = ResourceJobStatus.Failed,
                     ContextId = benchContextId,
                     ContextUnit = "LAB00002",
@@ -443,7 +443,7 @@ public sealed class VideoBenchmarkCleanupTests
         ResourceType = ResourceObjectType.Videos,
         SourceHash = sourceHash,
         SourceSizeBytes = 1024,
-        ProfileId = "video-hls-h264-v1",
+        ProfileId = "video-hls-h264",
         ProfileVersion = "1",
         Status = status,
         CreatedAtUtc = now,

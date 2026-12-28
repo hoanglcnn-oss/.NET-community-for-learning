@@ -59,7 +59,7 @@ public sealed class ImageDeliveryAndUiTests
         var registry = new ResourceRegistryService(seedDb, TimeProvider.System);
         var hash = Convert.ToHexStringLower(SHA256.HashData(Guid.NewGuid().ToByteArray()));
         var reserve = await registry.ReserveOrReuseAsync(new ReserveResourceRequest(
-            "mxh", "LAB00001", ResourceObjectType.Images, hash, 1024, "image-webp-v1", "1", "post-2d", "LAB00001", "secret-board.webp"));
+            "mxh", "LAB00001", ResourceObjectType.Images, hash, 1024, "image-webp", "1", "post-2d", "LAB00001", "secret-board.webp"));
 
         var thumbKey = $"poc_lab/mxh/LAB00001/images/{reserve.ResourceId:N}/thumbnail.webp";
         var feedKey = $"poc_lab/mxh/LAB00001/images/{reserve.ResourceId:N}/feed.webp";

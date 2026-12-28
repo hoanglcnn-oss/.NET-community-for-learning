@@ -226,7 +226,7 @@ public sealed class ImageDedupConcurrencySecurityTests : IDisposable
 
         await using var s3 = new MemoryStream(bytes);
         var r3 = await pipeline.UploadAsync(new ImageUploadRequest(
-            s3, "a.jpg", "mxh", scopeA, "p3", scopeA, ProfileIdOverride: "image-webp-v1", ProfileVersionOverride: "2"));
+            s3, "a.jpg", "mxh", scopeA, "p3", scopeA, ProfileIdOverride: "image-webp", ProfileVersionOverride: "2"));
 
         Assert.Equal(ImageUploadOutcome.PublishedNew, r1.Outcome);
         Assert.Equal(ImageUploadOutcome.PublishedNew, r2.Outcome);

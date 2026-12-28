@@ -16,9 +16,12 @@ public enum ImageProcessingStrategy
 public sealed class ImageProcessingOptions
 {
     public const string SectionName = "ImageProcessing";
-    public const string FixedProfileId = "image-webp-v1";
-    public const string AdaptiveProfileId = "image-adaptive-v1";
+    public const string FixedProfileId = "image-webp";
+    public const string AdaptiveProfileId = "image-adaptive";
     public const string DefaultProfileVersion = "1";
+
+    // Read-only compatibility for Fixed resources created before profile ID normalization.
+    internal const string LegacyFixedProfileId = "image-webp-v1";
 
     public string ProfileId { get; set; } = AdaptiveProfileId;
     public string ProfileVersion { get; set; } = DefaultProfileVersion;

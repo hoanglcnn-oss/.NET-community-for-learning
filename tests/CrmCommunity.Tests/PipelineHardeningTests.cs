@@ -57,7 +57,7 @@ public sealed class PipelineHardeningTests : IDisposable
         var hash = NewSha256Hex();
 
         var reserve = await registry.ReserveOrReuseAsync(new ReserveResourceRequest(
-            "mxh", scope, ResourceObjectType.Images, hash, 1024, "image-webp-v1", "1", "post-h1", scope, "h1.jpg"));
+            "mxh", scope, ResourceObjectType.Images, hash, 1024, "image-webp", "1", "post-h1", scope, "h1.jpg"));
 
         // 0 objects in inventory -> must throw
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
@@ -146,7 +146,7 @@ public sealed class PipelineHardeningTests : IDisposable
         // Compensation guard: calling MarkFailedIfStillPendingAsync on a Ready resource must return false and keep Ready
         var dummyHash = NewSha256Hex();
         var readyReserve = await registry.ReserveOrReuseAsync(new ReserveResourceRequest(
-            "mxh", scope, ResourceObjectType.Images, dummyHash, 512, "image-webp-v1", "1", "post-h2b", scope, "ok.jpg"));
+            "mxh", scope, ResourceObjectType.Images, dummyHash, 512, "image-webp", "1", "post-h2b", scope, "ok.jpg"));
         var readyKey = $"poc_lab/mxh/{scope}/images/{readyReserve.ResourceId:N}/full.webp";
         await registry.RecordExpectedObjectsAsync(readyReserve.ResourceId, [new ExpectedResourceObject(readyKey, "full", "image/webp", true)]);
         await registry.MarkObjectStoredAsync(readyReserve.ResourceId, readyKey, 512, NewSha256Hex());

@@ -95,7 +95,7 @@ public sealed class OrphanDiscoverySqlServerTests
 
             // 1. ConfirmedTracked resource + object
             var trackedRes = await registry.ReserveOrReuseAsync(new ReserveResourceRequest(
-                "mxh", scope, ResourceObjectType.Images, NewSha256Hex(), 2048, "image-adaptive-v1", "1", "post-1", scope, "tracked.jpg"));
+                "mxh", scope, ResourceObjectType.Images, NewSha256Hex(), 2048, "image-adaptive", "1", "post-1", scope, "tracked.jpg"));
             var trackedKey = $"poc_lab/mxh/{scope}/images/{trackedRes.ResourceId:N}/full.webp";
             await registry.RecordExpectedObjectsAsync(trackedRes.ResourceId,
                 [new ExpectedResourceObject(trackedKey, "full", "image/webp", true, ImageRoleFlagsExtensions.All, 800, 600)]);
@@ -109,7 +109,7 @@ public sealed class OrphanDiscoverySqlServerTests
             // 3. Pending resource / Active job (even if LastModifiedUtc > 24h old!) -> ProtectedInFlightOrGrace
             var jobId = Guid.NewGuid();
             var pendingVid = await registry.ReserveVideoOrReuseAsync(
-                new ReserveResourceRequest("mxh", scope, ResourceObjectType.Videos, NewSha256Hex(), 4096, "video-hls-h264-v1", "1", "post-v", scope, "vid.mp4"),
+                new ReserveResourceRequest("mxh", scope, ResourceObjectType.Videos, NewSha256Hex(), 4096, "video-hls-h264", "1", "post-v", scope, "vid.mp4"),
                 jobId,
                 "VideoHls",
                 $"processing/{jobId:N}",
@@ -320,7 +320,7 @@ public sealed class OrphanDiscoverySqlServerTests
                 await using var rDb = CreateContext();
                 var reg = new ResourceRegistryService(rDb, clock);
                 var res = await reg.ReserveOrReuseAsync(new ReserveResourceRequest(
-                    "mxh", scope, ResourceObjectType.Images, NewSha256Hex(), 1024, "image-adaptive-v1", "1", "post-c", scope, "c.jpg"));
+                    "mxh", scope, ResourceObjectType.Images, NewSha256Hex(), 1024, "image-adaptive", "1", "post-c", scope, "c.jpg"));
                 var lc = new ResourceLifecycleService(rDb, reg, opts, clock);
                 return (res.ResourceId, lc);
             });
@@ -432,7 +432,7 @@ public sealed class OrphanDiscoverySqlServerTests
                             ResourceType = ResourceObjectType.Images,
                             SourceHash = NewSha256Hex(),
                             SourceSizeBytes = 2048,
-                            ProfileId = "image-adaptive-v1",
+                            ProfileId = "image-adaptive",
                             ProfileVersion = "1",
                             Status = ResourceStatus.Pending,
                             CreatedAtUtc = now,

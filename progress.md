@@ -1,9 +1,16 @@
 # ResourceLab PoC Progress
 
-- **Current Slice:** `06C — Standalone Audio Processing`
-- **Current Step:** `06C checkpoint — implementation and targeted verification complete`
-- **Next Step:** `Owner review of 06C checkpoint before 06D (not implemented).`
-- **Baseline:** `8ceda5a0` (06B checkpoint) for 06C; `(not) legacy docs/ResourceLab_06-07_Handoff_v0.1.md` for 06B; `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md` for slices 01–05.
+- **Current Slice:** `06C.5 — Processing Profile Identity Normalization`
+- **Current Step:** `06C.5 checkpoint — implementation and targeted verification complete`
+- **Next Step:** `Owner review of 06C.5 checkpoint before 06D (not implemented).`
+- **Baseline:** `59a5e92` (06C checkpoint) for 06C.5; `8ceda5a0` (06B checkpoint) for 06C; `(not) legacy docs/ResourceLab_06-07_Handoff_v0.1.md` for 06B; `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md` for slices 01–05.
+
+## 06C.5 Processing Profile Identity Normalization
+
+- **Normalized active IDs:** `image-webp-v1 -> image-webp`, `image-adaptive-v1 -> image-adaptive`, `doc-pdf-preserve-v1 -> doc-pdf-preserve`, `doc-pdf-lossless-v1 -> doc-pdf-lossless`, `doc-pdf-balanced-v1 -> doc-pdf-balanced`, `video-hls-h264-v1 -> video-hls-h264`; `audio-webm-opus-mono` unchanged. All `ProfileVersion` values remain separate (`"1"`).
+- **Active code/config/UI/tests:** Updated option constants, `appsettings.json`, ResourceLab document profile `<option>` values, active test fixtures, and `VideoBenchmarkCleanupTests` job/profile fixtures. `ImageDeliveryService` keeps a read-only fallback for pre-migration Fixed resources with legacy ID `image-webp-v1`; new active uploads accept only normalized IDs.
+- **Data migration:** `20261228031351_NormalizeProcessingProfileIds` updates `ProfileId` for all resource statuses, after pre-detecting duplicate resulting active identities under `UX_Resources_ActiveIdentity` and aborting with `THROW 51000` rather than merging/deleting. Preserves IDs, versions, hashes, attachments, objects, keys, jobs, lifecycle metadata, and schema/index. `Down` fails fast with `NotSupportedException`; rollback requires backup restore or reviewed manual reconciliation.
+- **Verification:** Focused `ProcessingProfileNormalizationTests` passed (`5/5`: pure ID/resolver checks + isolated-DB migration/normalization/metadata preservation + collision abort + registry scoped identity/version separation + canonical/legacy Fixed delivery); existing focused image SQL tests passed on isolated DB (`4/4`); Release build succeeded; no full regression/browser/media benchmark/real S3, and migration was not applied to owner `ResourceLabDb`. Evidence: [`results/06c5-profile-normalization.md`](results/06c5-profile-normalization.md).
 
 ## 06C Standalone Audio Processing
 

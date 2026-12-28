@@ -3,7 +3,7 @@ namespace CrmCommunity.Web.Options;
 public sealed class VideoProcessingOptions
 {
     public const string SectionName = "VideoProcessing";
-    public const string DefaultProfileId = "video-hls-h264-v1";
+    public const string DefaultProfileId = "video-hls-h264";
     public const string DefaultProfileVersion = "1";
 
     public string ProfileId { get; set; } = DefaultProfileId;

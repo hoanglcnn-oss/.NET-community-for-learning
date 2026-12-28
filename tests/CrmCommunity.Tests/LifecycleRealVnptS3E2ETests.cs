@@ -232,20 +232,20 @@ public sealed class LifecycleRealVnptS3E2ETests
         {
             // === 5E-I1: Multi-type real upload (Image 2 objects, PDF 1 object, Video HLS 8 objects = 11 objects) ===
             var (imgResId, imgAttId, imgObjs) = await SeedAndPutObjectsAsync(
-                db, scopedStorage, keyBuilder, runScope, ResourceObjectType.Images, "image-adaptive-v1", "5e-photo.jpg",
+                db, scopedStorage, keyBuilder, runScope, ResourceObjectType.Images, "image-adaptive", "5e-photo.jpg",
                 [
                     ("thumbnail.webp", "thumbnail", "image/webp", CreateSampleWebp(320, 240), ImageRoleFlags.Thumbnail, 320, 240),
                     ("full.webp", "full", "image/webp", CreateSampleWebp(1280, 960), ImageRoleFlags.Feed | ImageRoleFlags.Full, 1280, 960)
                 ]);
 
             var (pdfResId, pdfAttId, pdfObjs) = await SeedAndPutObjectsAsync(
-                db, scopedStorage, keyBuilder, runScope, ResourceObjectType.Documents, "doc-pdf-lossless-v1", "5e-doc.pdf",
+                db, scopedStorage, keyBuilder, runScope, ResourceObjectType.Documents, "doc-pdf-lossless", "5e-doc.pdf",
                 [
                     ("final.pdf", "canonical", "application/pdf", Encoding.ASCII.GetBytes("%PDF-1.4\n%5E-Test\n%%EOF\n"), null, null, null)
                 ]);
 
             var (vidResId, vidAttId, vidObjs) = await SeedAndPutObjectsAsync(
-                db, scopedStorage, keyBuilder, runScope, ResourceObjectType.Videos, "video-hls-h264-v1", "5e-clip.mp4",
+                db, scopedStorage, keyBuilder, runScope, ResourceObjectType.Videos, "video-hls-h264", "5e-clip.mp4",
                 [
                     ("poster.webp", "poster", "image/webp", CreateSampleWebp(640, 360), null, 640, 360),
                     ("master.m3u8", "master", "application/vnd.apple.mpegurl", Encoding.UTF8.GetBytes("#EXTM3U\n"), null, null, null),
@@ -310,7 +310,7 @@ public sealed class LifecycleRealVnptS3E2ETests
 
             // === 5E-I3 (a): Partial Delete Retry/Reconcile ===
             var (retryResId, retryAttId, retryObjs) = await SeedAndPutObjectsAsync(
-                db, scopedStorage, keyBuilder, runScope, ResourceObjectType.Images, "image-adaptive-v1", "5e-retry.jpg",
+                db, scopedStorage, keyBuilder, runScope, ResourceObjectType.Images, "image-adaptive", "5e-retry.jpg",
                 [
                     ("thumbnail.webp", "thumbnail", "image/webp", CreateSampleWebp(320, 240), ImageRoleFlags.Thumbnail, 320, 240),
                     ("full.webp", "full", "image/webp", CreateSampleWebp(800, 600), ImageRoleFlags.Feed | ImageRoleFlags.Full, 800, 600)
@@ -334,7 +334,7 @@ public sealed class LifecycleRealVnptS3E2ETests
 
             // === 5E-I3 (b): Real Unavailable Verification (HEAD 404) ===
             var (unavailResId, _, unavailObjs) = await SeedAndPutObjectsAsync(
-                db, scopedStorage, keyBuilder, runScope, ResourceObjectType.Images, "image-adaptive-v1", "5e-unavail.jpg",
+                db, scopedStorage, keyBuilder, runScope, ResourceObjectType.Images, "image-adaptive", "5e-unavail.jpg",
                 [
                     ("thumbnail.webp", "thumbnail", "image/webp", CreateSampleWebp(320, 240), ImageRoleFlags.Thumbnail, 320, 240),
                     ("full.webp", "full", "image/webp", CreateSampleWebp(800, 600), ImageRoleFlags.Feed | ImageRoleFlags.Full, 800, 600)

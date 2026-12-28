@@ -94,7 +94,7 @@ public sealed class ResourceLifecycleSqlServerTests
         string contextId = "post-1")
     {
         var registry = new ResourceRegistryService(db, timeProvider);
-        var req = new ReserveResourceRequest("mxh", scope, ResourceObjectType.Images, hash, 2048, "image-adaptive-v1", "1", contextId, scope, "photo.jpg");
+        var req = new ReserveResourceRequest("mxh", scope, ResourceObjectType.Images, hash, 2048, "image-adaptive", "1", contextId, scope, "photo.jpg");
         var res = await registry.ReserveOrReuseAsync(req);
         var key = $"poc_lab/mxh/{scope}/images/{res.ResourceId:N}/full.webp";
         await registry.RecordExpectedObjectsAsync(res.ResourceId, [new ExpectedResourceObject(key, "full", "image/webp", true, ImageRoleFlagsExtensions.All, 800, 600)]);
@@ -119,7 +119,7 @@ public sealed class ResourceLifecycleSqlServerTests
 
             var registry = new ResourceRegistryService(db, clock);
             var reuse = await registry.ReserveOrReuseAsync(
-                new ReserveResourceRequest("mxh", scope, ResourceObjectType.Images, hash, 2048, "image-adaptive-v1", "1", "post-2", scope, "photo2.jpg"));
+                new ReserveResourceRequest("mxh", scope, ResourceObjectType.Images, hash, 2048, "image-adaptive", "1", "post-2", scope, "photo2.jpg"));
             var att2 = reuse.AttachmentId!.Value;
 
             var lifecycle = new ResourceLifecycleService(db, registry, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), clock);
@@ -175,7 +175,7 @@ public sealed class ResourceLifecycleSqlServerTests
             var (resourceId, att1) = await SeedReadyResourceAsync(db, clock, scope, hash, "post-1");
             var registry = new ResourceRegistryService(db, clock);
             var att2 = (await registry.ReserveOrReuseAsync(
-                new ReserveResourceRequest("mxh", scope, ResourceObjectType.Images, hash, 2048, "image-adaptive-v1", "1", "post-2", scope, "p2.jpg"))).AttachmentId!.Value;
+                new ReserveResourceRequest("mxh", scope, ResourceObjectType.Images, hash, 2048, "image-adaptive", "1", "post-2", scope, "p2.jpg"))).AttachmentId!.Value;
 
             var lifecycle = new ResourceLifecycleService(db, registry, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), clock);
             await lifecycle.SoftDeleteAttachmentAsync(att1);
@@ -283,7 +283,7 @@ public sealed class ResourceLifecycleSqlServerTests
             // Case B: Failed resource respects active jobs, holds, and 1-hour FailedGracePeriod.
             var jobId = Guid.NewGuid();
             var vidReserve = await registry.ReserveVideoOrReuseAsync(
-                new ReserveResourceRequest("mxh", scope, ResourceObjectType.Videos, NewSha256Hex(), 4096, "video-hls-h264-v1", "1", "post-v", scope, "clip.mp4"),
+                new ReserveResourceRequest("mxh", scope, ResourceObjectType.Videos, NewSha256Hex(), 4096, "video-hls-h264", "1", "post-v", scope, "clip.mp4"),
                 jobId,
                 "VideoHls",
                 $"processing/{jobId:N}",
@@ -362,7 +362,7 @@ public sealed class ResourceLifecycleSqlServerTests
                 await using var reuseDb = CreateContext();
                 var reg = new ResourceRegistryService(reuseDb, clock);
                 return await reg.ReserveOrReuseAsync(
-                    new ReserveResourceRequest("mxh", scope, ResourceObjectType.Images, hash, 2048, "image-adaptive-v1", "1", "post-new", scope, "new.jpg"));
+                    new ReserveResourceRequest("mxh", scope, ResourceObjectType.Images, hash, 2048, "image-adaptive", "1", "post-new", scope, "new.jpg"));
             });
 
             await Task.Delay(300);
@@ -422,7 +422,7 @@ public sealed class ResourceLifecycleSqlServerTests
                 var reg = new ResourceRegistryService(db, clock);
                 barrier.SignalAndWait();
                 return await reg.ReserveOrReuseAsync(
-                    new ReserveResourceRequest("mxh", scope, ResourceObjectType.Images, hash, 2048, "image-adaptive-v1", "1", "post-race", scope, "race.jpg"));
+                    new ReserveResourceRequest("mxh", scope, ResourceObjectType.Images, hash, 2048, "image-adaptive", "1", "post-race", scope, "race.jpg"));
             });
 
             var tRelease = Task.Run(async () =>
@@ -524,7 +524,7 @@ public sealed class ResourceLifecycleSqlServerTests
             Assert.Equal(ResourceStatus.Deleting, restoreDeleting.ResourceStatus);
 
             var reserveAfterDeleting = await reg1B.ReserveOrReuseAsync(
-                new ReserveResourceRequest("mxh", scope, ResourceObjectType.Images, hashB, 2048, "image-adaptive-v1", "1", "post-rev-b2", scope, "new.jpg"));
+                new ReserveResourceRequest("mxh", scope, ResourceObjectType.Images, hashB, 2048, "image-adaptive", "1", "post-rev-b2", scope, "new.jpg"));
             Assert.Equal(ReservationOutcome.ReservedNew, reserveAfterDeleting.Outcome);
             Assert.NotEqual(resB, reserveAfterDeleting.ResourceId);
         }

@@ -83,7 +83,7 @@ public sealed partial class LifecycleEndpointsAndUiTests
     {
         var registry = new ResourceRegistryService(db, TimeProvider.System);
         var res = await registry.ReserveOrReuseAsync(new ReserveResourceRequest(
-            "mxh", unit, ResourceObjectType.Images, NewSha256Hex(), 2048, "image-adaptive-v1", "1", $"ctx-{unit}", unit, fileName));
+            "mxh", unit, ResourceObjectType.Images, NewSha256Hex(), 2048, "image-adaptive", "1", $"ctx-{unit}", unit, fileName));
         var key = $"poc_lab/mxh/{unit}/images/{res.ResourceId:N}/full.webp";
         await registry.RecordExpectedObjectsAsync(res.ResourceId,
             [new ExpectedResourceObject(key, "full", "image/webp", true, ImageRoleFlagsExtensions.All, 800, 600)]);

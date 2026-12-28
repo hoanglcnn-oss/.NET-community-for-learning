@@ -128,7 +128,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
     {
         var registry = new ResourceRegistryService(db, clock);
         var res = await registry.ReserveOrReuseAsync(new ReserveResourceRequest(
-            "mxh", scope, ResourceObjectType.Images, NewSha256Hex(), 4096, "image-adaptive-v1", "1", "post-gc", scope, "img.jpg"));
+            "mxh", scope, ResourceObjectType.Images, NewSha256Hex(), 4096, "image-adaptive", "1", "post-gc", scope, "img.jpg"));
 
         var key1 = $"poc_lab/mxh/{scope}/images/{res.ResourceId:N}/thumbnail.webp";
         var key2 = $"poc_lab/mxh/{scope}/images/{res.ResourceId:N}/full.webp";
@@ -165,7 +165,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
 
             // Seed a Failed resource with 1 Expected object (0 bytes) and 1 Verified object (750 bytes).
             var failedRes = await registry.ReserveOrReuseAsync(new ReserveResourceRequest(
-                "mxh", scope, ResourceObjectType.Documents, NewSha256Hex(), 2048, "doc-pdf-lossless-v1", "1", "post-f", scope, "doc.pdf"));
+                "mxh", scope, ResourceObjectType.Documents, NewSha256Hex(), 2048, "doc-pdf-lossless", "1", "post-f", scope, "doc.pdf"));
             var expKey = $"poc_lab/mxh/{scope}/documents/{failedRes.ResourceId:N}/expected.pdf";
             var verKey = $"poc_lab/mxh/{scope}/documents/{failedRes.ResourceId:N}/final.pdf";
             await registry.RecordExpectedObjectsAsync(failedRes.ResourceId,
@@ -812,7 +812,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
             await lifecycle.SoftDeleteAttachmentAsync(retainedAtt);
 
             var failedRes = await registry.ReserveOrReuseAsync(new ReserveResourceRequest(
-                "mxh", scope, ResourceObjectType.Documents, NewSha256Hex(), 1024, "doc-pdf-lossless-v1", "1", "post-f", scope, "f.pdf"));
+                "mxh", scope, ResourceObjectType.Documents, NewSha256Hex(), 1024, "doc-pdf-lossless", "1", "post-f", scope, "f.pdf"));
             await registry.MarkFailedAsync(failedRes.ResourceId);
 
             // Advance 1 minute -> failed still within 1h grace, retained still within 7d retention.

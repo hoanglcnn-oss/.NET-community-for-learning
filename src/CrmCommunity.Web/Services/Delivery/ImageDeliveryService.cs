@@ -191,9 +191,10 @@ public sealed class ImageDeliveryService(
             obj = verifiedObjects.FirstOrDefault(o =>
                 o.ImageRoles.HasValue && (o.ImageRoles.Value & requestedFlag) != 0);
         }
-        else if (string.Equals(attachment.Resource.ProfileId, ImageProcessingOptions.FixedProfileId, StringComparison.Ordinal))
+        else if (string.Equals(attachment.Resource.ProfileId, ImageProcessingOptions.FixedProfileId, StringComparison.Ordinal) ||
+                 string.Equals(attachment.Resource.ProfileId, ImageProcessingOptions.LegacyFixedProfileId, StringComparison.Ordinal))
         {
-            // Legacy Fixed compatibility fallback by physical Role
+            // Legacy Fixed compatibility fallback by physical Role (current and pre-normalization IDs)
             obj = verifiedObjects.FirstOrDefault(o =>
                 string.Equals(o.Role, normalizedRole, StringComparison.OrdinalIgnoreCase));
         }

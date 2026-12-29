@@ -112,8 +112,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
         }
 
         // Một số WebM từ browser không có duration metadata: thiếu metadata không có nghĩa duration bằng 0.
-        // Đo phần audio decode tối đa MaxDurationSeconds + 1; phần dư 1 giây cho phép phát hiện vượt giới hạn.
-        // Kết quả đo dùng để validate duration, nhưng không biến metadata thiếu thành metadata đáng tin cho Preserve.
+        // Duration đo được dùng để validate; nó không biến metadata thiếu thành metadata đáng tin cho Preserve.
         var measured = await MeasureDecodedDurationAsync(
             fullPath,
             parsed.Inspection.AudioStreamIndex,
@@ -160,8 +159,6 @@ public sealed class FfprobeAudioInspector : IAudioInspector
                 fileInfo.Length);
         }
 
-        // Đây là bitrate ước lượng từ toàn bộ file bytes, không phải bitrate riêng của audio stream.
-        // Với video extraction, file nguồn còn chứa video nên không dùng giá trị này như audio stream bitrate.
         var avgKbps = fileInfo.Length * 8.0 / measured.DurationSeconds / 1000.0;
         return parsed.Inspection with
         {
@@ -404,9 +401,9 @@ public sealed class FfprobeAudioInspector : IAudioInspector
             var duration = double.IsFinite(selectedAudioDuration) && selectedAudioDuration > 0
                 ? selectedAudioDuration
                 : double.NaN;
+            // Estimate = toàn bộ file bytes / duration. Với VideoExtraction nó gồm cả video;
+            // container overhead/cover art cũng nằm trong size. Không nhầm với bitrate riêng của audio stream.
             var averageBitrateKbps = reliableDuration
-                // File-size estimate có thể gồm container overhead/cover art; StreamBitrateBps bên dưới
-                // là metadata riêng của stream nếu nguồn cung cấp, không thay thế estimate này.
                 ? fileSizeBytes * 8.0 / Math.Max(duration, 0.001) / 1000.0
                 : double.NaN;
 
@@ -501,8 +498,8 @@ public sealed class FfprobeAudioInspector : IAudioInspector
 
     internal static string? ParseEbmlDocType(ReadOnlySpan<byte> bytes)
     {
-        // EBML DocType nằm trong header element. Parse có giới hạn và fail closed khi header/VINT
-        // malformed, unknown-sized hoặc vượt buffer; không giả định toàn bộ Matroska/WebM đã được parse.
+        // Kiểm tra EBML signature, header size hữu hạn (tối đa 4 KiB, nằm trong buffer), rồi quét
+        // element ID/size để tìm DocType dài 1–32 byte. Không xác thực toàn bộ EBML structure/segment.
         if (bytes.Length < 5 ||
             bytes[0] != 0x1A || bytes[1] != 0x45 || bytes[2] != 0xDF || bytes[3] != 0xA3)
         {

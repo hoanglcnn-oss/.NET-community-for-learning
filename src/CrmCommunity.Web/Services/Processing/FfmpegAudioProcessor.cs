@@ -422,8 +422,7 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
                         sw.ElapsedMilliseconds);
                 }
 
-                // So sánh theo tolerance hiện hành; không gán rationale cho các giá trị 0.5s/2% ở đây.
-                // Đây không phải cam kết về perceptual quality.
+                // Xác minh duration canonical không lệch quá tolerance hiện hành so với source đã inspect.
                 var durationTolerance = Math.Max(0.5, inspection.DurationSeconds * 0.02);
                 if (Math.Abs(outputInspection.DurationSeconds - inspection.DurationSeconds) > durationTolerance)
                 {
@@ -538,8 +537,9 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
 
     internal static bool ShouldPreserve(AudioInspectionResult inspection, AudioProcessingOptions options)
     {
-        // Đây là eligibility policy, không phải quality guarantee: chỉ giữ nguyên bytes cho WebM/Opus
-        // mono/rate canonical, một audio stream, duration metadata đáng tin và bitrate estimate trong ceiling.
+        // Tránh re-encode input đã đạt canonical technical profile: preserve copy giữ bytes nguyên vẹn
+        // thay vì đưa Opus qua thêm một vòng encode lossy. Đây là eligibility policy, không phải quality guarantee.
+        // Điều kiện còn yêu cầu một audio stream, duration metadata đáng tin và bitrate estimate trong ceiling.
         // Ceiling là configurable trial assumption. Mọi output vẫn qua profile probe và strict decode verification.
         return inspection.IsValid &&
                inspection.InputFamily == AudioInputFamily.WebmOpus &&
@@ -842,7 +842,10 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
     {
         // Chỉ classify deadline khi caller chưa hủy; các điểm gọi trước publication làm mandatory stage fail.
         result = null;
-        callerCt.ThrowIfCancellationRequested();
+        if (callerCt.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(callerCt);
+        }
 
         if (!deadlineToken.IsCancellationRequested)
         {
@@ -873,6 +876,9 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
             strategy,
             elapsedMs);
 
+    // Output inspector không dùng giới hạn admission của source: source size/duration được validate trước
+    // processing. Output vẫn phải qua kiểm tra profile tại đây, strict decode và workspace guard trước File.Move;
+    // UploadPipeline mới là boundary publication lên storage/database.
     private static AudioProcessingOptions CreateVerificationOptions(AudioProcessingOptions source) => new()
     {
         ProfileId = source.ProfileId,
@@ -1030,7 +1036,11 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
             await AudioSubprocess.SafeAwaitAsync(monitorTask);
             await AudioSubprocess.SafeAwaitAsync(stdoutTask);
             await AudioSubprocess.SafeAwaitAsync(stderrTask);
-            callerCt.ThrowIfCancellationRequested();
+            if (callerCt.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(callerCt);
+            }
+
             return new TranscodeRunOutcome(-1, "Processing deadline exceeded.", true, false, false);
         }
 

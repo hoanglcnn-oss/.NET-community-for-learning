@@ -1,9 +1,16 @@
 # ResourceLab PoC Progress
 
-- **Current Slice:** `06D-M — Unified Media Tab`
-- **Current Step:** `06D-M checkpoint — implementation and focused verification complete`
-- **Next Step:** Owner review, particularly ClamAV 100 MiB daemon limits; do not proceed to 06E without direction.
+- **Current Slice:** `06E — Audio Benchmark & Evidence`
+- **Current Step:** `06E local benchmark checkpoint — complete`
+- **Next Step:** Owner-provided consented speech dataset and explicitly authorized isolated S3/SQL delivery run are still needed for representative quality and integration evidence; stop before Slice 07.
 - **Baseline:** `59a5e92` (06C checkpoint) for 06C.5; `8ceda5a0` (06B checkpoint) for 06C; `(not) legacy docs/ResourceLab_06-07_Handoff_v0.1.md` for 06B; `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md` for slices 01–05.
+
+## 06E Audio Benchmark & Evidence
+
+- **Baseline:** `d7926802a5b1dd91c5d3c878acbaa169c8153a2f`.
+- **Completed:** Added `tools/ResourceLab.AudioBenchmark`, reusing production `FfprobeAudioInspector`/`FfmpegAudioProcessor`, with local Original/Always Transcode/Adaptive runs, three repetitions, a reusable owner-input manifest/template, technical synthetic dataset preparation, separate video extraction measurements, CSV/JSON outputs and representative pairs under ignored `benchmark-output/06e-audio/`. Updated only the stale Media help text to distinguish 10-minute HLS from 5-minute extraction. Evidence: [`results/06e-audio-benchmark.md`](results/06e-audio-benchmark.md).
+- **Results:** 20/20 synthetic inputs valid; 180/180 audio-policy runs and 9/9 extraction runs succeeded. Adaptive preserved 2/20, transcoded 18/20; aggregate output was 14,214,589 B vs 14,218,797 B Always Transcode and 51,933,035 B Original. Local timings and projections are recorded in the report/artifacts. These fixtures are tones/noise/silence, not speech-quality evidence. Benchmark self-tests passed; focused `AudioProcessorTests` passed 14/14; Release web/tool builds passed with 0 warnings/errors; `git diff --check` passed.
+- **Limits:** S3/SQL/ClamAV/delivery/browser/range/dedup integration is **NOT VERIFIED**; no integration gate, owner database, or production storage was touched. Need owner-provided consented Vietnamese speech and authorized isolated integration conditions before quality or delivery conclusions. No production policy/profile/schema/migration changes; no Slice 07 work.
 
 ## 06C.5 Processing Profile Identity Normalization
 

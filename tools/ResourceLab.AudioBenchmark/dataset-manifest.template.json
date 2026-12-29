@@ -1,0 +1,18 @@
+{
+  "samples": [
+    {
+      "sampleId": "owner-sample-001",
+      "sourceCategory": "browser-microphone|speech-condition|wav-pcm|mp3|m4a-aac|ogg-opus|optimized-webm-opus|other",
+      "filePath": "relative/or/absolute/path/to/audio-file",
+      "referenceTranscript": null
+    }
+  ],
+  "videoExtractionSamples": [
+    {
+      "sampleId": "owner-video-001",
+      "sourceCategory": "video-to-audio",
+      "filePath": "relative/or/absolute/path/to/video-file",
+      "referenceTranscript": null
+    }
+  ]
+}

@@ -49,3 +49,13 @@ await checks.verifyMicrophone();
 - Cancellation does not imply server rollback. Deliberate retries retain existing backend attachment/dedup semantics, not request idempotency.
 - Existing ClamAV daemon 100 MiB deployment limits/throughput still need operations review; fail-closed scanning is unchanged.
 - No new libraries, schema/migration/key/profile changes, real S3 writes/deletes, owner DB mutation, STT/subtitles, benchmark, commit or push. Stopped at **06D-M**; no 06E work.
+
+## 06D-M corrective checkpoint
+
+Baseline: `98f5ad82c3399aa2bdb17268b66be011744d7973` (clean working tree).
+
+- Fixed output-specific browser duration handling. Audio and extraction remain 300 seconds; HLS uses its existing 600-second server limit. Both selected Video output changes and explicit intent changes recompute submit eligibility against the chosen mode without replacing/discarding the selected file. Unknown duration remains server-authoritative. A 420-second video is eligible for HLS, blocked for extraction, and eligible again after switching back.
+- A Video/HLS submission is blocked while any prior `pendingJob` remains unresolved (including after cancellation, polling timeout or status connection failure). The original Resume Polling job ID remains owned and available. Audio and extraction submissions do not change `pendingJob`. Existing `AlreadyPending` success behavior remains: clear the completed pending job, preserve the source draft, and require explicit resubmission to attach.
+- Added focused duration/output/intent and pending ownership regressions. They failed before the fixes; after the fixes the complete existing Media/Audio browser suite passed: **25/25**. This suite extracts and uses the production `withButtonBusy` helper; delayed-submit duplicate-click tests continue to verify its real guard and control restoration.
+- Release web build passed with **0 warnings/errors**. `node --check` passed for the Media module and browser tests/fixtures. `git diff --check` passed (Git only reported existing LF→CRLF normalization notices).
+- Scope stayed frontend/test/docs only: no backend, processor, schema/profile/migration/object-key, dependency, owner DB or real S3 changes; no exhaustive regression campaign, commit/push or 06E work.

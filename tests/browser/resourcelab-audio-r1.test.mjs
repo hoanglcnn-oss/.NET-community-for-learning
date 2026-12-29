@@ -64,7 +64,13 @@ export function createHarness(fetchImpl, { microphone = false } = {}) {
         'mediaCancelUpload', 'mediaFilter', 'mediaRefresh', 'hlsVideoElement', 'videoUploadResult',
         'videoPollResumeWrap', 'videoResumePollBtn', 'audioRecordingControls', 'audioInputHelp', 'audioVideoPlayer'];
     const elements = new Map(ids.map(id => [id, new FakeElement(id)]));
-    elements.get('media-pane').dataset = { maxDurationSeconds: '300', maxInputBytes: String(25 * 1024 * 1024) };
+    elements.get('media-pane').dataset = {
+        maxDurationSeconds: '300',
+        maxInputBytes: String(25 * 1024 * 1024),
+        maxVideoInputBytes: String(100 * 1024 * 1024),
+        maxVideoDurationSeconds: '300',
+        maxVideoHlsDurationSeconds: '600'
+    };
     elements.get('audioOwnerScope').value = 'LAB00001';
     elements.get('audioContextId').value = 'audio-r1';
     elements.get('mediaFilter').value = 'All';
@@ -606,4 +612,112 @@ test('late local preview events cannot replace active upload status', async () =
     assert.equal(elements.get('audioStatusAlert').textContent, uploading);
     finish(published());
     await tick();
+});
+
+test('420-second video remains valid for HLS; switching to extraction blocks submission without losing draft', async () => {
+    let submissions = 0;
+    const { elements } = createHarness(async () => {
+        submissions++;
+        return published();
+    });
+    const probe = elements.get('audioVideoPlayer');
+    probe.duration = 420;
+    probe.videoWidth = 1280;
+    probe.videoHeight = 720;
+    const file = { name: '420-seconds.mp4', type: 'video/mp4', size: 1000 };
+    elements.get('audioFileInput').files = [file];
+    elements.get('audioFileInput').dispatch('change');
+    await tick();
+
+    assert.equal(elements.get('audioSend').disabled, false, '420s HLS must remain selectable');
+    assert.match(elements.get('audioMetadata').textContent, /420-seconds\.mp4/);
+    elements.get('mediaOutput').value = 'VideoExtraction';
+    elements.get('mediaOutput').dispatch('change');
+    assert.equal(elements.get('audioSend').disabled, true, '420s extraction must not be submittable');
+    assert.match(elements.get('audioMetadata').textContent, /420-seconds\.mp4/, 'output switch must keep the file');
+    elements.get('mediaOutput').value = 'Video';
+    elements.get('mediaOutput').dispatch('change');
+    assert.equal(elements.get('audioSend').disabled, false, 'switching back restores valid HLS submission');
+    assert.match(elements.get('audioMetadata').textContent, /420-seconds\.mp4/);
+    elements.get('audioSend').click();
+    await tick();
+    assert.equal(submissions, 1);
+});
+
+test('inconclusive 420-second input revalidates explicit Video versus VideoExtraction intent', async () => {
+    const { elements } = createHarness(async () => published());
+    elements.get('audioVideoPlayer').duration = 420;
+    elements.get('audioVideoPlayer').videoWidth = undefined;
+    elements.get('audioVideoPlayer').videoHeight = undefined;
+    elements.get('audioFileInput').files = [{ name: 'intent.webm', type: '', size: 1000 }];
+    elements.get('audioFileInput').dispatch('change');
+    await tick();
+    assert.equal(elements.get('mediaIntentWrap').hidden, false);
+
+    elements.get('mediaIntent').value = 'Video';
+    elements.get('mediaIntent').dispatch('change');
+    assert.equal(elements.get('audioSend').disabled, false);
+    elements.get('mediaIntent').value = 'VideoExtraction';
+    elements.get('mediaIntent').dispatch('change');
+    assert.equal(elements.get('audioSend').disabled, true);
+    assert.match(elements.get('audioMetadata').textContent, /intent\.webm/);
+    elements.get('mediaIntent').value = 'Video';
+    elements.get('mediaIntent').dispatch('change');
+    assert.equal(elements.get('audioSend').disabled, false);
+    assert.match(elements.get('audioMetadata').textContent, /intent\.webm/);
+});
+
+test('unresolved pending HLS job is preserved across replacement Video and Audio submissions', async () => {
+    const posts = [];
+    const jobRequests = [];
+    let jobStatus = 'Running';
+    const { elements } = createHarness(async (url, options) => {
+        if (options.method === 'POST') {
+            posts.push(url);
+            return { ...published(), text: async () => url.includes('/videos/')
+                ? '{"outcome":"QueuedNew","jobId":"owned-job"}' : '{"outcome":"PublishedNew"}' };
+        }
+        jobRequests.push(url);
+        return { ok: true, json: async () => ({ status: jobStatus }) };
+    });
+    const probe = elements.get('audioVideoPlayer');
+    probe.videoWidth = 640;
+    probe.videoHeight = 360;
+    elements.get('audioFileInput').files = [{ name: 'first.mp4', type: 'video/mp4', size: 100 }];
+    elements.get('audioFileInput').dispatch('change');
+    await tick();
+    elements.get('audioSend').click();
+    await tick();
+    assert.deepEqual(posts, ['/resourcelab/videos/upload']);
+
+    // Poll once to expose the owned job, then cancel only the browser status request.
+    elements.get('mediaCancelUpload').click();
+    await tick();
+    assert.equal(elements.get('videoResumePollBtn').disabled, false);
+
+    probe.duration = 2;
+    probe.videoWidth = 640;
+    probe.videoHeight = 360;
+    elements.get('audioFileInput').files = [{ name: 'second.mp4', type: 'video/mp4', size: 100 }];
+    elements.get('audioFileInput').dispatch('change');
+    await tick();
+    elements.get('audioSend').click();
+    await tick();
+    assert.deepEqual(posts, ['/resourcelab/videos/upload'], 'new HLS submission must be blocked while prior job unresolved');
+    assert.equal(elements.get('videoResumePollBtn').disabled, false);
+
+    probe.videoWidth = 0;
+    probe.videoHeight = 0;
+    elements.get('audioFileInput').files = [{ name: 'independent.wav', type: 'audio/wav', size: 100 }];
+    elements.get('audioFileInput').dispatch('change');
+    await tick();
+    elements.get('audioSend').click();
+    await tick();
+    assert.deepEqual(posts, ['/resourcelab/videos/upload', '/resourcelab/audios/upload']);
+    assert.equal(elements.get('videoResumePollBtn').disabled, false, 'Audio request must not overwrite or lock pending HLS job');
+    jobStatus = 'Succeeded';
+    elements.get('videoResumePollBtn').click();
+    await tick();
+    assert.equal(jobRequests.at(-1), '/resourcelab/videos/jobs/owned-job', 'Resume must still target original pending job');
+    assert.deepEqual(posts, ['/resourcelab/videos/upload', '/resourcelab/audios/upload']);
 });

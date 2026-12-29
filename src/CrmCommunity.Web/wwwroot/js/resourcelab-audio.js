@@ -26,6 +26,7 @@
         seconds: Number(pane.dataset.maxDurationSeconds),
         bytes: Number(pane.dataset.maxInputBytes),
         videoSeconds: Number(pane.dataset.maxVideoDurationSeconds || 300),
+        videoHlsSeconds: Number(pane.dataset.maxVideoHlsDurationSeconds || 600),
         videoBytes: Number(pane.dataset.maxVideoInputBytes || 100 * 1024 * 1024)
     };
     const loadTimeoutMs = 15000;
@@ -59,6 +60,7 @@
     const durationLimit = formatDuration(limits.seconds);
     const sizeLimit = `${limits.bytes / (1024 * 1024)} MiB`;
     const videoDurationLimit = formatDuration(limits.videoSeconds);
+    const videoHlsDurationLimit = formatDuration(limits.videoHlsSeconds);
     const videoSizeLimit = `${limits.videoBytes / (1024 * 1024)} MiB`;
     function clearDraft() {
         if (!draft) return;
@@ -192,8 +194,9 @@
             outputChoice.value = 'Video';
             intentChoice.value = '';
             candidate.ready = kind === 'Video';
-            if (candidate.duration > limits.videoSeconds) {
-                rejectDraft(`Media exceeds the ${videoDurationLimit} duration limit.`);
+            const maxDuration = candidate.mode === 'VideoExtraction' ? limits.videoSeconds : limits.videoHlsSeconds;
+            if (candidate.duration > maxDuration) {
+                rejectDraft(`Video exceeds the ${candidate.mode === 'VideoExtraction' ? videoDurationLimit : videoHlsDurationLimit} duration limit.`);
                 return;
             }
             updateControls();
@@ -665,7 +668,16 @@
         if (capture || uploadState) return;
         if (draft?.kind !== 'Video') return;
         draft.mode = outputChoice.value === 'VideoExtraction' ? 'VideoExtraction' : 'Video';
+        const durationLimitSeconds = draft.mode === 'VideoExtraction' ? limits.videoSeconds : limits.videoHlsSeconds;
+        draft.ready = !Number.isFinite(draft.duration) || draft.duration <= durationLimitSeconds;
         updateControls();
+        if (!draft.ready) {
+            status('danger', `Video exceeds the ${draft.mode === 'VideoExtraction' ? videoDurationLimit : videoHlsDurationLimit} duration limit for this output. Choose another output or file.`);
+        } else {
+            status('info', draft.mode === 'VideoExtraction'
+                ? 'Video metadata is within the audio extraction limit. Submit to extract canonical audio.'
+                : 'Video metadata is within the HLS limit. Submit to process the video.');
+        }
     });
     intentChoice.addEventListener('change', () => {
         if (capture || uploadState || draft?.kind !== 'Unknown') return;
@@ -685,7 +697,11 @@
             }
         } else {
             draft.mode = mode;
-            draft.ready = true;
+            const durationLimitSeconds = mode === 'VideoExtraction' ? limits.videoSeconds : limits.videoHlsSeconds;
+            draft.ready = !Number.isFinite(draft.duration) || draft.duration <= durationLimitSeconds;
+            if (!draft.ready) {
+                status('danger', `Video exceeds the ${mode === 'VideoExtraction' ? videoDurationLimit : videoHlsDurationLimit} duration limit for this output.`);
+            }
         }
         updateControls();
     });
@@ -700,6 +716,10 @@
         if (capture || uploadState || !draft?.ready || send.disabled) return;
         if (pendingJob?.candidate === draft) {
             status('info', 'This video already has a job. Use Resume Polling; no second upload was sent.');
+            return;
+        }
+        if (draft.mode === 'Video' && pendingJob) {
+            status('warning', `Video job ${pendingJob.jobId} is still unresolved. Resume polling before submitting another video.`);
             return;
         }
 

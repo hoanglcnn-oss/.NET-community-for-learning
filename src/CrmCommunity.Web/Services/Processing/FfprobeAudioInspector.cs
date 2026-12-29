@@ -10,6 +10,12 @@ internal sealed record AudioProbeParseOutcome(
     AudioInspectionResult Inspection,
     bool NeedsDurationMeasurement);
 
+/// <summary>
+/// Pipeline: kiểm tra file/size → đọc EBML DocType giới hạn → probe metadata → validate stream,
+/// container/codec và duration theo Audio/VideoExtraction → đo duration bằng decode có giới hạn khi thiếu.
+/// Đây là inspection, không phải full decode validation; không upload, publish S3 hay ghi database.
+/// Không tin extension/MIME thay cho container và codec thực tế do FFprobe báo.
+/// </summary>
 public sealed class FfprobeAudioInspector : IAudioInspector
 {
     private readonly AudioProcessingOptions _options;
@@ -27,6 +33,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
         AudioInputMode mode,
         CancellationToken ct = default)
     {
+        // Hai mode dùng input-size và validation policy khác nhau; giới hạn extraction là giới hạn video nguồn.
         if (string.IsNullOrWhiteSpace(sourceFilePath) || !File.Exists(sourceFilePath))
         {
             return AudioInspectionResult.Failure(
@@ -55,6 +62,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
                 fileInfo.Length);
         }
 
+        // FFprobe nhận diện container, còn DocType giúp phân biệt WebM với Matroska khi family cần được xác minh.
         var ebmlDocType = TryReadEbmlDocType(fullPath);
         var probeArgs = BuildProbeArguments(fullPath);
         var probeTimeout = TimeSpan.FromSeconds(Math.Max(1, _options.FfprobeTimeoutSeconds));
@@ -103,7 +111,9 @@ public sealed class FfprobeAudioInspector : IAudioInspector
             return parsed.Inspection;
         }
 
-        // Firefox-style WebM may omit duration metadata. Measure bounded decoded duration instead of assuming zero.
+        // Một số WebM từ browser không có duration metadata: thiếu metadata không có nghĩa duration bằng 0.
+        // Đo phần audio decode tối đa MaxDurationSeconds + 1; phần dư 1 giây cho phép phát hiện vượt giới hạn.
+        // Kết quả đo dùng để validate duration, nhưng không biến metadata thiếu thành metadata đáng tin cho Preserve.
         var measured = await MeasureDecodedDurationAsync(
             fullPath,
             parsed.Inspection.AudioStreamIndex,
@@ -150,6 +160,8 @@ public sealed class FfprobeAudioInspector : IAudioInspector
                 fileInfo.Length);
         }
 
+        // Đây là bitrate ước lượng từ toàn bộ file bytes, không phải bitrate riêng của audio stream.
+        // Với video extraction, file nguồn còn chứa video nên không dùng giá trị này như audio stream bitrate.
         var avgKbps = fileInfo.Length * 8.0 / measured.DurationSeconds / 1000.0;
         return parsed.Inspection with
         {
@@ -173,6 +185,8 @@ public sealed class FfprobeAudioInspector : IAudioInspector
         int audioStreamIndex,
         int maxDurationSeconds)
     {
+        // Giới hạn decode tới cap + 1s để phát hiện input vượt policy mà không decode toàn file dài tùy ý.
+        // Chỉ map audio stream đã chọn; đây là duration measurement, không tạo artifact canonical.
         var boundedSeconds = Math.Max(1, maxDurationSeconds) + 1;
         return
         [
@@ -246,6 +260,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
                 var codecType = GetString(stream, "codec_type");
                 if (string.Equals(codecType, "video", StringComparison.OrdinalIgnoreCase))
                 {
+                    // Attached cover art được báo như video stream nhưng không phải video hình ảnh cần reject.
                     if (IsAttachedPicture(stream))
                     {
                         hasAttachedCoverArt = true;
@@ -281,6 +296,8 @@ public sealed class FfprobeAudioInspector : IAudioInspector
 
             if (mode == AudioInputMode.VideoExtraction)
             {
+                // Extraction chỉ nhận MP4/MOV hoặc WebM có real video; chọn audio default nếu có,
+                // nếu không thì lấy audio stream hợp lệ đầu tiên. Audio mode không cho real video.
                 var format = (containerFormat ?? string.Empty).ToLowerInvariant();
                 var supportedVideoContainer =
                     (format.Contains("webm", StringComparison.Ordinal) &&
@@ -344,6 +361,8 @@ public sealed class FfprobeAudioInspector : IAudioInspector
             }
 
             var family = AudioInputFamily.Unknown;
+            // Audio upload yêu cầu một cặp container–codec được hỗ trợ. Extraction chỉ cần stream audio
+            // hợp lệ để transcode, nên không giới hạn source audio vào các family của upload audio thường.
             if (mode == AudioInputMode.Audio &&
                 !TryClassifyFamily(containerFormat, codec, ebmlDocType, out family, out var familyError))
             {
@@ -386,6 +405,8 @@ public sealed class FfprobeAudioInspector : IAudioInspector
                 ? selectedAudioDuration
                 : double.NaN;
             var averageBitrateKbps = reliableDuration
+                // File-size estimate có thể gồm container overhead/cover art; StreamBitrateBps bên dưới
+                // là metadata riêng của stream nếu nguồn cung cấp, không thay thế estimate này.
                 ? fileSizeBytes * 8.0 / Math.Max(duration, 0.001) / 1000.0
                 : double.NaN;
 
@@ -455,6 +476,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
     {
         try
         {
+            // Chỉ đọc tối đa phần header đầu 4 KiB để lấy DocType; đây không phải full EBML parser.
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             Span<byte> buffer = stackalloc byte[4096];
             var total = 0;
@@ -479,6 +501,8 @@ public sealed class FfprobeAudioInspector : IAudioInspector
 
     internal static string? ParseEbmlDocType(ReadOnlySpan<byte> bytes)
     {
+        // EBML DocType nằm trong header element. Parse có giới hạn và fail closed khi header/VINT
+        // malformed, unknown-sized hoặc vượt buffer; không giả định toàn bộ Matroska/WebM đã được parse.
         if (bytes.Length < 5 ||
             bytes[0] != 0x1A || bytes[1] != 0x45 || bytes[2] != 0xDF || bytes[3] != 0xA3)
         {
@@ -533,6 +557,8 @@ public sealed class FfprobeAudioInspector : IAudioInspector
         out bool unknown,
         bool preserveMarker)
     {
+        // EBML VINT bắt đầu bằng bit marker xác định độ dài; giữ marker cho element ID,
+        // bỏ marker cho size/value. Giá trị all-ones ở size biểu thị unknown length và bị caller reject.
         value = 0;
         unknown = false;
         if (pos >= bytes.Length)
@@ -586,6 +612,8 @@ public sealed class FfprobeAudioInspector : IAudioInspector
         out AudioInputFamily family,
         out string? error)
     {
+        // FFprobe format_name và codec_name được kiểm tra cùng nhau: extension/MIME không xác nhận payload.
+        // WebM còn cần DocType webm vì FFprobe có thể gọi cả WebM và Matroska là matroska,webm.
         family = AudioInputFamily.Unknown;
         error = null;
         var format = (containerFormat ?? string.Empty).ToLowerInvariant();

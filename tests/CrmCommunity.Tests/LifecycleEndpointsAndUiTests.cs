@@ -259,7 +259,9 @@ public sealed partial class LifecycleEndpointsAndUiTests
             Assert.Contains("syncAllTabs", html);
             Assert.Contains("id=\"deliveryListContainer\"", html);
             Assert.Contains("id=\"documentsListContainer\"", html);
-            Assert.Contains("id=\"videosListContainer\"", html);
+            Assert.Contains("id=\"media-tab\"", html);
+            Assert.Contains("id=\"savedMediaList\"", html);
+            Assert.Contains("id=\"mediaFilter\"", html);
             Assert.Contains("id=\"gcDryRunMaxCount\"", html);
             Assert.Contains("id=\"lifecycleSummaryContainer\"", html);
             Assert.Contains("id=\"lifecycleRawJsonDetails\"", html);

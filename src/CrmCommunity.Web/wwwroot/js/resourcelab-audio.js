@@ -1,12 +1,15 @@
 (() => {
     'use strict';
 
-    const pane = document.getElementById('audio-pane');
+    const pane = document.getElementById('media-pane');
     if (!pane) return;
 
     const input = document.getElementById('audioFileInput');
-    const inputMode = document.getElementById('audioInputMode');
-    const recordingControls = document.getElementById('audioRecordingControls');
+    const outputChoice = document.getElementById('mediaOutput');
+    const intentChoice = document.getElementById('mediaIntent');
+    const ownerScopeControl = document.getElementById('audioOwnerScope');
+    const contextControl = document.getElementById('audioContextId');
+    const cancelUpload = document.getElementById('mediaCancelUpload');
     const preview = document.getElementById('audioPreview');
     const player = document.getElementById('audioPlayer');
     const videoPlayer = document.getElementById('audioVideoPlayer');
@@ -25,13 +28,6 @@
         videoSeconds: Number(pane.dataset.maxVideoDurationSeconds || 300),
         videoBytes: Number(pane.dataset.maxVideoInputBytes || 100 * 1024 * 1024)
     };
-    const formats = [
-        { extensions: ['webm'], types: ['audio/webm', 'video/webm'] },
-        { extensions: ['ogg', 'opus'], types: ['audio/ogg', 'audio/opus', 'application/ogg'] },
-        { extensions: ['mp3'], types: ['audio/mpeg', 'audio/mp3'] },
-        { extensions: ['m4a', 'aac'], types: ['audio/mp4', 'audio/x-m4a', 'audio/m4a', 'audio/aac', 'audio/x-aac', 'video/mp4'] },
-        { extensions: ['wav'], types: ['audio/wav', 'audio/wave', 'audio/x-wav', 'audio/vnd.wave'] }
-    ];
     const loadTimeoutMs = 15000;
     const permissionWaitMs = 30000;
     const recordingType = 'audio/webm;codecs=opus';
@@ -39,6 +35,7 @@
     let capture = null;
     let uploadState = null;
     let disposed = false;
+    let pendingJob = null;
     const lifecycleEvents = new AbortController();
     const savedWaves = new Map();
     const savedPlayers = new Set();
@@ -63,26 +60,6 @@
     const sizeLimit = `${limits.bytes / (1024 * 1024)} MiB`;
     const videoDurationLimit = formatDuration(limits.videoSeconds);
     const videoSizeLimit = `${limits.videoBytes / (1024 * 1024)} MiB`;
-    function currentInputMode() {
-        return inputMode.value === 'VideoExtraction' ? 'VideoExtraction' : 'Audio';
-    }
-    function updateModeHelp() {
-        const extraction = currentInputMode() === 'VideoExtraction';
-        input.accept = extraction
-            ? '.mp4,.mov,.webm,video/mp4,video/quicktime,video/webm'
-            : '.webm,.ogg,.opus,.mp3,.m4a,.aac,.wav,audio/webm,audio/ogg,audio/opus,audio/mpeg,audio/mp4,audio/aac,audio/wav';
-        document.getElementById('audioInputHelp').firstChild.textContent = extraction
-            ? 'MP4/MOV or WebM. The original video is uploaded; only selected audio is saved. '
-            : 'WebM/Opus, Ogg/Opus, MP3, M4A/AAC, WAV/PCM. ';
-        document.getElementById('audioLimits').textContent = extraction
-            ? `Video and selected audio up to ${videoDurationLimit}; input up to ${videoSizeLimit}.`
-            : `Audio up to ${durationLimit}; input up to ${sizeLimit}.`;
-        recordingControls.hidden = extraction;
-        recordingHelp.hidden = extraction;
-        send.textContent = extraction ? 'Extract & upload' : 'Send';
-    }
-    updateModeHelp();
-
     function clearDraft() {
         if (!draft) return;
         const previous = draft;
@@ -97,7 +74,7 @@
         videoPlayer.removeAttribute('src');
         videoPlayer.load();
         videoPlayer.hidden = true;
-        player.hidden = false;
+        player.hidden = true;
         URL.revokeObjectURL(previous.url);
         if (previous.seekableUrl) URL.revokeObjectURL(previous.seekableUrl);
         metadata.textContent = '';
@@ -110,17 +87,18 @@
     }
 
     function showMetadata(candidate) {
-        const duration = candidate.ready ? formatDuration(candidate.duration) : 'Checking duration…';
+        const duration = Number.isFinite(candidate.duration) ? formatDuration(candidate.duration) : 'Duration unavailable; server will validate';
         metadata.textContent = `${candidate.name} · ${candidate.type} · ${formatBytes(candidate.blob.size)} · ${duration}`;
     }
 
-    function showDraft(blob, name, type, { inspectVideo = false, reachedLimit = false } = {}) {
+    function showDraft(blob, name, type, { explicitAudio = false, reachedLimit = false } = {}) {
         clearDraft();
         const candidate = {
             blob, name, type, url: URL.createObjectURL(blob), events: new AbortController(),
-            ready: false, checkingVideo: inspectVideo, mode: currentInputMode()
+            ready: explicitAudio, mode: 'Audio', kind: 'Audio'
         };
         draft = candidate;
+        player.hidden = false;
         updateControls();
         showMetadata(candidate);
         status('info', 'Checking local audio preview…');
@@ -135,16 +113,19 @@
                 player.load();
                 return;
             }
-            rejectDraft('This audio is damaged or its format cannot be played in this browser. Choose another file.');
+            if (explicitAudio) {
+                player.hidden = true;
+                if (!uploadState) status('warning', 'Local audio preview is unavailable. Your explicit Audio intent will be validated by the server.');
+            } else rejectDraft('This audio is damaged or its format cannot be played in this browser. Choose another file.');
         }, options);
         const checkPlayback = () => {
             if (Number.isFinite(player.duration) && player.duration > limits.seconds) {
                 rejectDraft(`Audio exceeds the ${durationLimit} duration limit.`);
                 return;
             }
-            if (candidate.checkingVideo || player.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
+            if (player.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
             const duration = Number.isFinite(player.duration) ? player.duration : candidate.decodedDuration;
-            if (!candidate.ready && duration > 0) {
+            if (!candidate.duration && duration > 0) {
                 if (duration > limits.seconds) {
                     rejectDraft(`Audio exceeds the ${durationLimit} duration limit.`);
                     return;
@@ -154,7 +135,7 @@
                 candidate.ready = true;
                 updateControls();
                 showMetadata(candidate);
-                if (!capture) status('info', reachedLimit
+                if (!capture && !uploadState) status('info', reachedLimit
                     ? `Recording stopped at the ${durationLimit} limit. Local draft ready to preview.`
                     : 'Local audio draft ready to preview.');
             }
@@ -167,80 +148,70 @@
         player.addEventListener('durationchange', checkPlayback, options);
         player.addEventListener('canplay', checkPlayback, options);
         candidate.timeout = setTimeout(() => {
-            rejectDraft('This browser could not verify playable audio and its duration. Choose another file.');
+            if (!candidate.ready) rejectDraft('This browser could not verify playable audio and its duration. Choose another file.');
         }, loadTimeoutMs);
         player.src = candidate.url;
         player.load();
-        if (inspectVideo) checkForVideoTrack(candidate, checkPlayback);
     }
 
-    function showVideoDraft(file) {
+    function showMediaDraft(file) {
         clearDraft();
         const candidate = {
             blob: file,
             name: file.name,
-            type: file.type || 'video/mp4',
+            type: file.type || 'unknown media',
             url: URL.createObjectURL(file),
             events: new AbortController(),
             ready: false,
-            mode: 'VideoExtraction'
+            mode: null,
+            kind: 'Checking'
         };
         draft = candidate;
         player.hidden = true;
-        videoPlayer.hidden = false;
+        videoPlayer.hidden = true;
         updateControls();
         showMetadata(candidate);
-        status('info', 'Checking local video duration…');
-        videoPlayer.addEventListener('loadedmetadata', () => {
-            if (draft !== candidate) return;
+        status('info', 'Checking local media streams…');
+        const resolve = kind => {
+            if (draft !== candidate || candidate.kind !== 'Checking') return;
             clearTimeout(candidate.timeout);
-            if (!Number.isFinite(videoPlayer.duration) || videoPlayer.duration <= 0 ||
-                videoPlayer.duration > limits.videoSeconds) {
-                rejectDraft(`Video must have a valid duration no longer than ${videoDurationLimit}.`);
+            candidate.duration = Number.isFinite(videoPlayer.duration) && videoPlayer.duration > 0
+                ? videoPlayer.duration : null;
+            videoPlayer.removeAttribute('src');
+            videoPlayer.load();
+            if (kind === 'Audio') {
+                if (file.size > limits.bytes) {
+                    rejectDraft(`Audio exceeds the ${sizeLimit} size limit.`);
+                    return;
+                }
+                showDraft(file, file.name, file.type);
                 return;
             }
-            candidate.duration = videoPlayer.duration;
-            candidate.ready = true;
+            candidate.kind = kind;
+            candidate.mode = kind === 'Video' ? 'Video' : null;
+            outputChoice.value = 'Video';
+            intentChoice.value = '';
+            candidate.ready = kind === 'Video';
+            if (candidate.duration > limits.videoSeconds) {
+                rejectDraft(`Media exceeds the ${videoDurationLimit} duration limit.`);
+                return;
+            }
             updateControls();
             showMetadata(candidate);
-            status('info', 'Video draft ready. The server will validate and extract its audio.');
+            status('info', kind === 'Video'
+                ? 'Video selected. Choose Video or Audio output, then submit. No source video player is loaded.'
+                : 'Browser classification is inconclusive. Resolve input/output intent before submission; the server will validate it.');
+        };
+        videoPlayer.addEventListener('loadedmetadata', () => {
+            if (videoPlayer.videoWidth > 0 && videoPlayer.videoHeight > 0) resolve('Video');
+            else if (Number.isFinite(videoPlayer.duration) && videoPlayer.duration > 0 &&
+                (videoPlayer.videoWidth === 0 || videoPlayer.audioTracks?.length > 0)) resolve('Audio');
+            else resolve('Unknown');
         }, { signal: candidate.events.signal });
-        videoPlayer.addEventListener('error', () => {
-            if (draft === candidate) rejectDraft('The selected video cannot be previewed in this browser. Choose another file.');
-        }, { signal: candidate.events.signal });
-        candidate.timeout = setTimeout(() => {
-            if (draft === candidate && !candidate.ready)
-                rejectDraft('The browser could not verify video duration. Choose another file.');
-        }, loadTimeoutMs);
+        videoPlayer.addEventListener('error', () => resolve('Unknown'), { signal: candidate.events.signal });
+        candidate.timeout = setTimeout(() => resolve('Unknown'), loadTimeoutMs);
         videoPlayer.src = candidate.url;
         videoPlayer.load();
-    }
-
-    function checkForVideoTrack(candidate, checkPlayback) {
-        // The audio element can play the audio track of a video, so check local container metadata as well.
-        const probe = document.createElement('video');
-        const events = new AbortController();
-        const cleanup = () => {
-            events.abort();
-            candidate.events.signal.removeEventListener('abort', cleanup);
-            probe.removeAttribute('src');
-            probe.load();
-        };
-        candidate.events.signal.addEventListener('abort', cleanup, { once: true });
-        const finish = () => {
-            const hasVideo = probe.videoWidth > 0;
-            cleanup();
-            if (hasVideo) {
-                rejectDraft('The selected file contains video. Choose an audio-only file.');
-                return;
-            }
-            candidate.checkingVideo = false;
-            checkPlayback();
-        };
-        probe.addEventListener('loadedmetadata', finish, { signal: events.signal });
-        probe.addEventListener('error', finish, { signal: events.signal });
-        probe.preload = 'metadata';
-        probe.src = candidate.url;
     }
 
     async function analyzeAudio(candidate, checkPlayback) {
@@ -324,6 +295,7 @@
 
     function renderSavedWaveform(container) {
         if (!container || !window.WaveSurfer) return;
+        if (container.closest('[data-media-kind]')?.hidden) return;
 
         let peaks;
         try {
@@ -366,6 +338,7 @@
     function initSavedAudio() {
         if (disposed) return;
         for (const media of document.querySelectorAll('[data-saved-audio-player]')) {
+            if (media.closest('[data-media-kind]')?.hidden) continue;
             if (savedPlayers.has(media)) continue;
             const listener = () => pauseOtherPlayers(media);
             media.addEventListener('play', listener);
@@ -379,45 +352,23 @@
 
     function pickFile(file) {
         if (uploadState || capture) return;
-        if (currentInputMode() === 'VideoExtraction') {
-            if (!file.size) {
-                status('danger', 'The selected video is empty.');
-                return;
-            }
-            if (file.size > limits.videoBytes) {
-                status('danger', `Video exceeds the ${videoSizeLimit} size limit.`);
-                return;
-            }
-            const extension = file.name.includes('.') ? file.name.split('.').pop().toLowerCase() : '';
-            const type = file.type.split(';')[0].trim().toLowerCase();
-            const supportedType = ['video/mp4', 'video/quicktime', 'video/webm', 'application/octet-stream', ''].includes(type);
-            if (!['mp4', 'mov', 'webm'].includes(extension) || !supportedType) {
-                status('danger', 'Choose an MP4, MOV or WebM video file.');
-                return;
-            }
-            showVideoDraft(file);
-            return;
-        }
+        clearDraft();
         if (!file.size) {
-            status('danger', 'The selected audio file is empty.');
+            status('danger', 'The selected media file is empty.');
             return;
         }
-        if (file.size > limits.bytes) {
-            status('danger', `Audio exceeds the ${sizeLimit} size limit.`);
+        if (file.size > limits.videoBytes) {
+            status('danger', `Media exceeds the ${videoSizeLimit} size limit.`);
             return;
         }
         const extension = file.name.includes('.') ? file.name.split('.').pop().toLowerCase() : '';
         const type = file.type.split(';')[0].trim().toLowerCase();
-        const byExtension = formats.find(format => format.extensions.includes(extension));
-        const byType = formats.find(format => format.types.includes(type));
-        const genericType = !type || type === 'application/octet-stream';
-        if ((!byExtension && !byType) || (!genericType && (!byType || (byExtension && byExtension !== byType)))) {
-            status('danger', 'Choose a supported WebM/Opus, Ogg/Opus, MP3, M4A/AAC or WAV/PCM audio file.');
+        if (!['webm', 'mp4', 'mov', 'ogg', 'opus', 'mp3', 'm4a', 'aac', 'wav'].includes(extension) &&
+            !/^(audio|video)\//.test(type)) {
+            status('danger', 'Choose a supported media file.');
             return;
         }
-        const format = byType || byExtension;
-        const inspectVideo = format.extensions.some(ext => ['webm', 'ogg', 'm4a'].includes(ext));
-        showDraft(file, file.name, genericType ? format.types[0] : file.type, { inspectVideo });
+        showMediaDraft(file);
     }
 
     function recordingUnavailableReason() {
@@ -431,19 +382,32 @@
     }
 
     function updateControls() {
-        const extraction = currentInputMode() === 'VideoExtraction';
-        inputMode.disabled = Boolean(capture || uploadState);
-        start.disabled = Boolean(extraction || capture || uploadState || unavailableReason || (draft && !draft.ready));
+        const busy = Boolean(capture || uploadState);
+        outputChoice.disabled = busy;
+        if (draft?.kind === 'Video') outputChoice.value = draft.mode;
+        intentChoice.disabled = busy;
+        ownerScopeControl.disabled = busy;
+        contextControl.disabled = busy;
+        cancelUpload.hidden = !uploadState;
+        document.getElementById('videoResumePollBtn').disabled = busy;
+        document.getElementById('mediaOutputWrap').hidden = draft?.kind !== 'Video';
+        document.getElementById('mediaIntentWrap').hidden = draft?.kind !== 'Unknown';
+        document.getElementById('mediaAudioOutput').hidden = draft?.mode !== 'Audio';
+        start.disabled = Boolean(capture || uploadState || unavailableReason || (draft && !draft.ready));
         stop.disabled = capture?.phase !== 'recording';
         cancel.disabled = !capture;
         input.disabled = Boolean(capture || uploadState);
         preview.hidden = Boolean(capture) || !draft;
-        send.disabled = Boolean(capture || uploadState || !draft?.ready || draft?.mode !== currentInputMode());
+        send.disabled = Boolean(capture || uploadState || !draft?.ready || !draft?.mode);
+        if (!uploadState) send.textContent = draft?.mode === 'VideoExtraction' ? 'Extract & upload' : 'Process & upload';
         discard.disabled = Boolean(capture || uploadState || !draft);
         elapsed.hidden = !capture?.recorder;
     }
 
     function pauseOtherPlayers(active) {
+        for (const media of document.querySelectorAll('#media-pane audio, #media-pane video')) {
+            if (media !== active) media.pause();
+        }
         if (active === player) {
             for (const saved of savedPlayers) saved.pause();
             return;
@@ -473,6 +437,91 @@
     }
 
     window.resourceLabDestroySavedAudio = destroySavedAudio;
+
+    const filter = document.getElementById('mediaFilter');
+    function applyMediaFilter() {
+        destroySavedAudio();
+        window.resourceLabDestroyHls?.();
+        for (const card of document.querySelectorAll('[data-media-kind]')) {
+            card.hidden = filter.value !== 'All' && card.dataset.mediaKind !== filter.value;
+        }
+        initSavedAudio();
+    }
+    window.resourceLabApplyMediaFilter = applyMediaFilter;
+    filter.addEventListener('change', applyMediaFilter);
+    document.getElementById('mediaRefresh').addEventListener('click', async event => {
+        await withButtonBusy(event.target, 'Refreshing...', async () => {
+            try { await refreshMediaTabsFromServer(); }
+            catch { status('warning', 'Saved media could not be refreshed. Try again.'); }
+        });
+    });
+    document.getElementById('hlsVideoElement').addEventListener('play',
+        event => pauseOtherPlayers(event.target), { signal: lifecycleEvents.signal });
+
+    // Polling never re-POSTs automatically. AlreadyPending needs an explicit retry
+    // after completion to create this requester's attachment, as in the Video pipeline.
+    async function pollVideoJob(controller) {
+        const job = pendingJob;
+        const resumeWrap = document.getElementById('videoPollResumeWrap');
+        const out = document.getElementById('videoUploadResult');
+        resumeWrap.classList.add('d-none');
+        out.classList.remove('d-none');
+        try {
+            for (let index = 0; index < 180; index++) {
+                controller.signal.throwIfAborted();
+                const response = await fetch(`/resourcelab/videos/jobs/${job.jobId}`,
+                    { cache: 'no-store', signal: controller.signal });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const data = await response.json();
+                controller.signal.throwIfAborted();
+                out.textContent = `Job ${job.jobId}: ${data.status}`;
+                if (data.status === 'Succeeded') {
+                    pendingJob = null;
+                    if (!job.needsAttachment && draft === job.candidate) clearDraft();
+                    const synced = await syncAllTabs();
+                    status(synced ? 'success' : 'warning', job.needsAttachment
+                        ? 'Existing video job completed. Submit again explicitly to attach the saved video to this context.'
+                        : `Video processing succeeded.${synced ? '' : ' Saved media refresh failed; refresh again.'}`);
+                    return;
+                }
+                if (!['Queued', 'Running'].includes(data.status)) {
+                    pendingJob = null;
+                    status('danger', `Video job ${data.status}: ${data.errorSummary || 'Processing failed.'} Draft preserved for retry.`);
+                    return;
+                }
+                status('info', `Video job ${job.jobId}: ${data.status}.`);
+                await new Promise((resolve, reject) => {
+                    const abort = () => { clearTimeout(timer); reject(new DOMException('Canceled', 'AbortError')); };
+                    const timer = setTimeout(() => {
+                        controller.signal.removeEventListener('abort', abort);
+                        resolve();
+                    }, 2000);
+                    controller.signal.addEventListener('abort', abort, { once: true });
+                });
+            }
+            status('warning', 'UI polling timed out; the video job may still run. Resume polling to check it.');
+        } catch (error) {
+            status('warning', error?.name === 'AbortError'
+                ? 'Browser request canceled; the video job may still run. Resume polling to check it.'
+                : 'Video status check failed; the job may still run. Resume polling to check it.');
+        } finally {
+            if (pendingJob === job) resumeWrap.classList.remove('d-none');
+        }
+    }
+
+    document.getElementById('videoResumePollBtn').addEventListener('click', async event => {
+        if (!pendingJob || uploadState || capture) return;
+        const controller = new AbortController();
+        await withButtonBusy(event.target, 'Polling...', async () => {
+            uploadState = { candidate: pendingJob.candidate, controller };
+            updateControls();
+            try { await pollVideoJob(controller); }
+            finally {
+                if (uploadState?.controller === controller) uploadState = null;
+                updateControls();
+            }
+        });
+    });
 
     function releaseTracks(stream) {
         stream?.getTracks().forEach(track => track.stop());
@@ -529,7 +578,7 @@
         if (start.disabled) return;
         const session = { phase: 'requesting', chunks: [], bytes: 0, events: new AbortController() };
         capture = session;
-        player.pause();
+        pauseOtherPlayers(null);
         updateControls();
         status('info', 'Waiting for microphone permission. You can cancel and choose a file.');
         session.deadline = setTimeout(() => {
@@ -612,34 +661,57 @@
         input.value = '';
         if (file && !capture) pickFile(file);
     });
-    inputMode.addEventListener('change', () => {
+    outputChoice.addEventListener('change', () => {
         if (capture || uploadState) return;
-        clearDraft();
-        updateModeHelp();
+        if (draft?.kind !== 'Video') return;
+        draft.mode = outputChoice.value === 'VideoExtraction' ? 'VideoExtraction' : 'Video';
         updateControls();
-        status('info', currentInputMode() === 'VideoExtraction'
-            ? 'Choose an MP4, MOV or WebM video containing audio.'
-            : 'Choose an audio file or record from a microphone.');
     });
+    intentChoice.addEventListener('change', () => {
+        if (capture || uploadState || draft?.kind !== 'Unknown') return;
+        const mode = intentChoice.value;
+        if (!['Audio', 'Video', 'VideoExtraction'].includes(mode)) {
+            draft.mode = null;
+            draft.ready = false;
+        } else if (mode === 'Audio') {
+            const candidate = draft;
+            if (candidate.blob.size > limits.bytes) {
+                status('danger', `Audio exceeds the ${sizeLimit} size limit.`);
+                draft.mode = null;
+                draft.ready = false;
+            } else {
+                showDraft(candidate.blob, candidate.name, candidate.type, { explicitAudio: true });
+                return;
+            }
+        } else {
+            draft.mode = mode;
+            draft.ready = true;
+        }
+        updateControls();
+    });
+    cancelUpload.addEventListener('click', () => uploadState?.controller.abort());
     discard.addEventListener('click', () => {
         if (capture || uploadState) return;
         clearDraft();
-        status('info', 'Audio draft discarded.');
+        status('info', 'Media draft discarded.');
         input.focus();
     });
     send.addEventListener('click', async () => {
         if (capture || uploadState || !draft?.ready || send.disabled) return;
+        if (pendingJob?.candidate === draft) {
+            status('info', 'This video already has a job. Use Resume Polling; no second upload was sent.');
+            return;
+        }
 
         const candidate = draft;
         const controller = new AbortController();
         const ownerScope = document.getElementById('audioOwnerScope')?.value || 'LAB00001';
-        const contextId = document.getElementById('audioContextId')?.value?.trim() || 'audio-poc-01';
-        const output = document.getElementById('audioMetadata');
+        const contextId = document.getElementById('audioContextId')?.value?.trim() || 'media-poc-01';
 
         await withButtonBusy(send, 'Uploading...', async () => {
             uploadState = { candidate, controller };
             updateControls();
-            status('info', candidate.mode === 'VideoExtraction'
+            status('info', candidate.mode === 'Video' ? 'Uploading video for the existing asynchronous HLS pipeline…' : candidate.mode === 'VideoExtraction'
                 ? 'Uploading video for server-side audio extraction and canonical processing…'
                 : 'Uploading audio for server validation and canonical processing…');
             try {
@@ -647,22 +719,31 @@
                 form.append('file', candidate.blob, candidate.name || 'audio.webm');
                 form.append('ownerScope', ownerScope);
                 form.append('contextId', contextId);
-                form.append('inputMode', candidate.mode);
+                if (candidate.mode !== 'Video') form.append('inputMode', candidate.mode);
 
-                const response = await fetch('/resourcelab/audios/upload', {
+                const response = await fetch(candidate.mode === 'Video' ? '/resourcelab/videos/upload' : '/resourcelab/audios/upload', {
                     method: 'POST',
                     body: form,
                     headers: { 'RequestVerificationToken': getLifecycleAntiForgeryToken() },
                     signal: controller.signal
                 });
                 const raw = await response.text();
+                controller.signal.throwIfAborted();
                 let data = null;
                 try { data = JSON.parse(raw); } catch { }
 
                 if (!response.ok || !data) {
-                    const action = candidate.mode === 'VideoExtraction' ? 'Video audio extraction' : 'Audio upload';
+                    const action = candidate.mode === 'Video' ? 'Video upload' : candidate.mode === 'VideoExtraction' ? 'Video audio extraction' : 'Audio upload';
                     status('danger', `${action} failed (HTTP ${response.status}): ${extractErrorMessage(raw, response.status)}`);
                     return;
+                }
+
+                if (candidate.mode === 'Video') {
+                    if (data.jobId && ['QueuedNew', 'AlreadyPending'].includes(data.outcome)) {
+                        pendingJob = { jobId: data.jobId, candidate, needsAttachment: data.outcome === 'AlreadyPending' };
+                        await pollVideoJob(controller);
+                        return;
+                    }
                 }
 
                 if (data.outcome === 'PublishedNew' ||
@@ -672,7 +753,7 @@
                     const synced = typeof syncAllTabs === 'function'
                         ? await syncAllTabs()
                         : true;
-                    const action = candidate.mode === 'VideoExtraction' ? 'Video audio extraction' : 'Audio upload';
+                    const action = candidate.mode === 'Video' ? 'Video upload' : candidate.mode === 'VideoExtraction' ? 'Video audio extraction' : 'Audio upload';
                     status(synced ? 'success' : 'warning',
                         synced
                             ? `${action} succeeded (${data.outcome}).`
@@ -680,16 +761,15 @@
                     return;
                 }
 
-                output.textContent = data.detail || data.outcome || raw;
                 status(data.outcome === 'AlreadyPending' ? 'info' : 'danger',
                     data.outcome === 'AlreadyPending'
                         ? 'Another request is processing this audio resource.'
-                        : `Audio upload was not accepted: ${data.detail || data.outcome || 'unknown outcome'}`);
+                        : `Media upload was not accepted: ${data.detail || data.outcome || 'unknown outcome'}`);
             } catch (error) {
                 if (error?.name === 'AbortError') {
                     status('warning', 'Upload request canceled in the browser. The server may still finish processing it.');
                 } else {
-                    status('danger', 'Audio upload connection error. The draft is preserved; try again.');
+                    status('danger', 'Media upload connection error. The draft is preserved; try again.');
                 }
             } finally {
                 if (uploadState?.controller === controller) uploadState = null;
@@ -707,13 +787,14 @@
         start.focus();
     });
     player.addEventListener('play', () => pauseOtherPlayers(player), { signal: lifecycleEvents.signal });
-    document.getElementById('audio-tab').addEventListener('hide.bs.tab', () => {
+    document.getElementById('media-tab').addEventListener('hide.bs.tab', () => {
         player.pause();
         for (const saved of savedPlayers) saved.pause();
+        window.resourceLabDestroyHls?.();
         uploadState?.controller.abort();
         if (capture) {
             releaseCapture(capture);
-            status('info', 'Recording canceled when you left the Audio tab.');
+            status('info', 'Recording canceled when you left the Media tab.');
         }
     }, { signal: lifecycleEvents.signal });
     window.addEventListener('pagehide', () => {
@@ -722,6 +803,7 @@
         if (capture) releaseCapture(capture);
         clearDraft();
         destroySavedAudio();
+        window.resourceLabDestroyHls?.();
         lifecycleEvents.abort();
         document.getElementById('audioStatusAlert').replaceChildren();
         document.getElementById('audioStatusAlert').className = '';

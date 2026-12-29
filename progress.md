@@ -1,7 +1,7 @@
 # ResourceLab PoC Progress
 
-- **Current Slice:** `06D-X — Video-to-Audio Extraction`
-- **Current Step:** `06D-X checkpoint — implementation and focused verification complete`
+- **Current Slice:** `06D-M — Unified Media Tab`
+- **Current Step:** `06D-M checkpoint — implementation and focused verification complete`
 - **Next Step:** Owner review, particularly ClamAV 100 MiB daemon limits; do not proceed to 06E without direction.
 - **Baseline:** `59a5e92` (06C checkpoint) for 06C.5; `8ceda5a0` (06B checkpoint) for 06C; `(not) legacy docs/ResourceLab_06-07_Handoff_v0.1.md` for 06B; `(not) legacy docs/ResourceLab-Implementation-Handoff-v1.0.md` for slices 01–05.
 
@@ -58,6 +58,14 @@
 - Focused AudioProcessor + audio SQL integration + candidate signature tests: **22 passed** with real FFmpeg synthetic MP4/MOV/WebM fixtures and isolated SQL/fake storage. Same-scope reuse and cross-scope separation verified. Synthetic SQL fixture: 41,969 B video → 24,851 B canonical audio (59.21% extraction ratio; not ordinary audio compression ratio).
 - Chromium actual Send flow through local mock: one POST, explicit extraction mode/original filename/token, success and controls restored. Node browser tests: **5/5 passed**. Existing synthetic HLS processor regression: **1 passed**. Other filtered video tests: **8 passed, 15 environment-gated skips**.
 - Evidence: [`results/06d-x-video-to-audio.md`](results/06d-x-video-to-audio.md). No S3, owner DB migration, 06E benchmark, commit or push. Deployment review remains for ClamAV daemon size/throughput settings; app remains fail-closed.
+
+## 06D-M Unified Media Tab
+
+- Replaced Video/Audio navigation and upload forms with one Media input, microphone controls, shared scope/context row and metadata-driven output routing. Audio has no redundant output choice; video offers HLS Video or Audio extraction. Inconclusive browser metadata requires explicit intent. Selection never uploads; extraction has metadata only, no visible source video player.
+- Combined existing cards into Saved media with All/Video/Audio filters. Preserved native audio/waveforms, HLS quality controls, metadata and lifecycle refresh. Filter/refresh destroys saved WaveSurfer/HLS instances and pauses old players; audio, HLS and local preview pause competitors.
+- Retained real R2 busy-helper ownership, antiforgery header, cancellation and original-draft identity checks. Video polling remains bounded/resumable; `AlreadyPending` requires explicit re-submission after job success instead of an automatic second POST. Backend processors/endpoints/profiles/schema/keys are unchanged. Verified the existing audio pipeline already uses mode-specific `maxInputBytes`.
+- Verification: Chromium production-markup/helper fixture passed all four routes (native MediaRecorder with synthetic microphone stream; mocked upload endpoints), failure/cancel and real WaveSurfer/HLS cleanup/lifecycle refresh. Node browser tests **22/22**; default .NET suite **120 passed / 110 gated skips / 0 failed**; focused isolated-SQL + FFmpeg + lifecycle tests **33/33**. Release build **0 warnings/errors**; JS/inline-script syntax and diff checks passed.
+- Evidence and limitations: [`results/06d-m-unified-media.md`](results/06d-m-unified-media.md). No real S3 writes/deletes, owner DB mutation, new dependencies, commit/push or 06E work. Physical microphone permission/device testing and deployment ClamAV limits remain owner review items.
 
 ## Completed
 - `1A Storage Smoke Test`: Dựng `tools/ResourceLab.StorageSmoke`, unit tests `StorageBoundaryGuardTests`, và xác minh thực tế `LIST` / `PUT` / `HEAD` / `GET` (SHA-256) / `Presigned GET` + expiry / `DELETE` + `HEAD 404` trên VNPT S3 (`results/01-foundation.md`).

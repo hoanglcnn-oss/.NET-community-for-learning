@@ -86,10 +86,14 @@ public sealed class AudioUploadPipelineService
         _logger = logger;
     }
 
+    // Reuse the shared upload security pipeline:
+    // local staging, source hashing, size/signature checks
+    // and malware scanning before media processing.
     public async Task<AudioUploadResult> UploadAsync(
         AudioUploadRequest request,
         CancellationToken ct = default)
     {
+        // 1. Ingest and security validation
         var validationError = ValidatePersistedInputs(request);
         if (validationError is not null)
         {
@@ -178,6 +182,7 @@ public sealed class AudioUploadPipelineService
                     Detail: "Ingested source changed after hashing; upload was rejected.");
             }
 
+            // 2. Validate processing profile
             var profileId = string.IsNullOrWhiteSpace(request.ProfileIdOverride)
                 ? _audioOptions.ProfileId
                 : request.ProfileIdOverride.Trim();
@@ -204,6 +209,7 @@ public sealed class AudioUploadPipelineService
                     $"Configured audio profile '{_audioOptions.ProfileId}' v'{_audioOptions.ProfileVersion}' does not match the supported canonical profile.");
             }
 
+            // 3. Prepare audio inspection before reservation
             // Inspection shares the processor's concurrency gate and starts the one media deadline
             // that is carried through output verification and waveform generation.
             AudioPreparedInspection prepared;
@@ -238,6 +244,9 @@ public sealed class AudioUploadPipelineService
                     Detail: "Audio inspection failed or exceeded its processing deadline.");
             }
 
+            // Complete security and media inspection before reservation.
+            // Carry the prepared inspection and its deadline into processing
+            // to avoid repeating input inspection for a newly reserved resource.
             var inspection = prepared.Inspection;
             if (!inspection.IsValid)
             {
@@ -263,6 +272,7 @@ public sealed class AudioUploadPipelineService
                     Detail: "FFprobe inspection size does not match the hashed ingest payload.");
             }
 
+            // 4. Reserve or reuse resource by source identity
             var reserve = await _registry.ReserveOrReuseAsync(new ReserveResourceRequest(
                 OwnerModule: request.OwnerModule,
                 OwnerScope: request.OwnerScope,
@@ -308,6 +318,7 @@ public sealed class AudioUploadPipelineService
                         Detail: "Audio resource is currently Pending processing by another request.");
             }
 
+            // 5. Process newly reserved audio
             jobId = reserve.ResourceId.ToString("N");
             try
             {
@@ -328,6 +339,7 @@ public sealed class AudioUploadPipelineService
                         Detail: "Audio processing failed.");
                 }
 
+                // 6. Validate canonical output and audio metadata
                 var outputInfo = new FileInfo(processed.OutputPath);
                 if (!outputInfo.Exists || outputInfo.Length <= 0)
                 {
@@ -355,6 +367,8 @@ public sealed class AudioUploadPipelineService
                 {
                     peaks = peaks.Take(AudioObjectMetadata.MaxWaveformPeaks).ToArray();
                 }
+                //Persist technical metadata and optional waveform peaks in ResourceObject.AudioMetadataJson.
+                // The waveform is visualization data, not a separate audio artifact in object storage.
                 var metadata = new AudioObjectMetadata(
                     processed.OutputCodec,
                     processed.OutputChannels,
@@ -373,6 +387,7 @@ public sealed class AudioUploadPipelineService
                     jobId,
                     FfmpegAudioProcessor.OutputFileName);
 
+                // 7. Publish object through inventory-controlled storage
                 var expectedObject = new ExpectedResourceObject(
                     ObjectKey: objectKey,
                     Role: CanonicalRole,
@@ -404,6 +419,7 @@ public sealed class AudioUploadPipelineService
                         $"S3 HEAD verification failed for '{objectKey}' (expected {outputInfo.Length}, got {head?.ContentLength.ToString() ?? "null"}).");
                 }
 
+                // 8. Mark resource Ready and create Active attachment
                 // Persist validated audio metadata before Resource becomes Ready.
                 await _registry.MarkAudioObjectVerifiedAsync(
                     reserve.ResourceId,
@@ -439,6 +455,7 @@ public sealed class AudioUploadPipelineService
                     processed.Inspection ?? inspection,
                     "Published canonical audio.webm.");
             }
+            // 9. Handle failures and clean up local workspaces
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 await _registry.MarkFailedIfStillPendingAsync(reserve.ResourceId, CancellationToken.None);

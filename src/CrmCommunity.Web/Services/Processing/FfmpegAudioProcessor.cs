@@ -43,6 +43,9 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
         CancellationToken ct = default) =>
         ProcessCoreAsync(sourceFilePath, outputDirectory, preparedInspection: null, mode, ct);
 
+    // Reuse input inspection from the upload pipeline.
+    // Verify the current payload's mode, size and SHA-256
+    // before trusting the prepared inspection.
     public Task<AudioProcessingResult> ProcessAsync(
         string sourceFilePath,
         string outputDirectory,
@@ -258,6 +261,7 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
                     sw.ElapsedMilliseconds);
             }
 
+            // VideoExtraction always transcodes. Preserve is only available for standalone audio inputs.
             var strategy = mode == AudioInputMode.Audio && ShouldPreserve(inspection, _options)
                 ? AudioProcessingStrategy.Preserve
                 : AudioProcessingStrategy.Transcode;
@@ -304,6 +308,8 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
                         return deadlineResult!;
                     }
 
+                    // Verify preserved content using SHA-256.
+                    // Preserve must not modify or re-encode source bytes.
                     if (!await FilesAreByteIdenticalAsync(fullSource, tempPath, deadlineToken))
                     {
                         return Failure("PreserveByteMismatch", "Preserved output is not byte-identical to the source.", inspection, strategy, sw.ElapsedMilliseconds);
@@ -371,13 +377,14 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
                 }
 
                 var outputFile = new FileInfo(tempPath);
+                // Layer 1 — File verification
                 if (!outputFile.Exists || outputFile.Length <= 0)
-                {
+                {   // output tồn tại + không rỗng
                     return Failure("OutputVerificationFailed", "Canonical output is missing or empty.", inspection, strategy, sw.ElapsedMilliseconds);
                 }
 
                 if (outputFile.Length > _options.MaxTempWorkspaceBytes)
-                {
+                {   // output không vượt quá MaxTempWorkspaceBytes
                     return Failure(
                         "WorkspaceLimitExceeded",
                         $"Canonical output size {outputFile.Length} bytes exceeds MaxTempWorkspaceBytes ({_options.MaxTempWorkspaceBytes} bytes).",
@@ -386,6 +393,7 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
                         sw.ElapsedMilliseconds);
                 }
 
+                // Lớp 2 — Metadata verification (như inspection)
                 AudioInspectionResult outputInspection;
                 try
                 {
@@ -434,6 +442,7 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
                         sw.ElapsedMilliseconds);
                 }
 
+                //Lớp 3 — Strict decode verification
                 AudioProcessTextResult decodeRun;
                 try
                 {
@@ -541,21 +550,31 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
         // thay vì đưa Opus qua thêm một vòng encode lossy. Đây là eligibility policy, không phải quality guarantee.
         // Điều kiện còn yêu cầu một audio stream, duration metadata đáng tin và bitrate estimate trong ceiling.
         // Ceiling là configurable trial assumption. Mọi output vẫn qua profile probe và strict decode verification.
-        return inspection.IsValid &&
-               inspection.InputFamily == AudioInputFamily.WebmOpus &&
-               string.Equals(inspection.Codec, "opus", StringComparison.OrdinalIgnoreCase) &&
-               inspection.Channels == options.CanonicalChannels &&
-               inspection.SampleRate == options.CanonicalSampleRate &&
-               inspection.AudioStreamCount == 1 &&
-               !inspection.HasAttachedCoverArt &&
-               inspection.HasReliableDurationMetadata &&
-               double.IsFinite(inspection.DurationSeconds) &&
-               inspection.DurationSeconds > 0 &&
-               inspection.DurationSeconds <= options.MaxDurationSeconds &&
-               options.PreserveMaxAverageBitrateKbps > 0 &&
-               double.IsFinite(inspection.AverageBitrateKbps) &&
-               inspection.AverageBitrateKbps > 0 &&
-               inspection.AverageBitrateKbps <= options.PreserveMaxAverageBitrateKbps;
+        return inspection.IsValid && // Input đã vượt qua inspection
+
+       // Container & Codec: phải là WebM/Opus
+       inspection.InputFamily == AudioInputFamily.WebmOpus &&
+       string.Equals(inspection.Codec, "opus", StringComparison.OrdinalIgnoreCase) &&
+
+       // Audio properties: khớp canonical profile (mono, 48 kHz)
+       inspection.Channels == options.CanonicalChannels &&
+       inspection.SampleRate == options.CanonicalSampleRate &&
+
+       // Stream structure: chỉ có một audio stream, không chứa ảnh bìa
+       inspection.AudioStreamCount == 1 &&
+       !inspection.HasAttachedCoverArt &&
+
+       // Duration: có metadata hợp lệ, hữu hạn và trong giới hạn
+       inspection.HasReliableDurationMetadata &&    // Duration đo được bằng decode chưa đủ để thỏa điều kiện này.
+       double.IsFinite(inspection.DurationSeconds) &&   // Loại bỏ NaN, dương vô cực và âm vô cực.
+       inspection.DurationSeconds > 0 &&
+       inspection.DurationSeconds <= options.MaxDurationSeconds &&
+
+       // Bitrate: bật preserve threshold và kiểm tra average bitrate
+       options.PreserveMaxAverageBitrateKbps > 0 &&  // Nếu cấu hình threshold bằng 0 hoặc âm thì không cho phép Preserve.
+       double.IsFinite(inspection.AverageBitrateKbps) &&
+       inspection.AverageBitrateKbps > 0 &&
+       inspection.AverageBitrateKbps <= options.PreserveMaxAverageBitrateKbps;
     }
 
     internal static IReadOnlyList<string> BuildTranscodeArguments(
@@ -573,26 +592,30 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
         var sampleRate = Math.Max(8000, options.CanonicalSampleRate);
         return
         [
-            "-y",
-            "-hide_banner",
-            "-loglevel", "error",
-            "-nostdin",
-            "-xerror",
-            "-err_detect", "explode",
-            "-i", sourceFilePath,
-            "-map", $"0:{inspection.AudioStreamIndex}",
-            "-vn",
-            "-sn",
-            "-dn",
-            "-c:a", "libopus",
-            "-application", "audio",
-            "-ac", channels.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            "-ar", sampleRate.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            "-b:a", $"{bitrateKbps.ToString(System.Globalization.CultureInfo.InvariantCulture)}k",
-            "-vbr", "on",
-            "-map_metadata", "-1",
-            "-map_chapters", "-1",
-            "-f", "webm",
+            "-y",                       // Cho phép ghi đè output
+            "-hide_banner",             // Ẩn startup banner của FFmpeg
+            "-loglevel", "error",       // Chỉ hiển thị log mức error
+            "-nostdin",                 // Tắt tương tác qua stdin
+            "-xerror",                  // Dừng xử lý khi gặp lỗi
+            "-err_detect", "explode",   // Phát hiện lỗi decoding nghiêm ngặt hơn
+            "-i", sourceFilePath,       // Input file
+
+            "-map", $"0:{inspection.AudioStreamIndex}", // Chọn audio stream đã được Inspector xác định
+            "-vn",                      // Không xuất video stream
+            "-sn",                      // Không xuất subtitle stream
+            "-dn",                      // Không xuất data stream
+
+            "-c:a", "libopus",          // Sử dụng Opus encoder
+            "-application", "audio",    // Opus application mode dành cho audio nói chung
+
+            "-ac", channels.ToString(System.Globalization.CultureInfo.InvariantCulture), // Số kênh đầu ra (default: mono)
+            "-ar", sampleRate.ToString(System.Globalization.CultureInfo.InvariantCulture), // Output sample rate (default: 48 kHz)
+            "-b:a", $"{bitrateKbps.ToString(System.Globalization.CultureInfo.InvariantCulture)}k", // Target bitrate (default: 48 kbps)
+            "-vbr", "on",               // Sử dụng Variable Bitrate
+
+            "-map_metadata", "-1",      // Không tự động copy metadata từ input
+            "-map_chapters", "-1",      // Không copy chapters
+            "-f", "webm",               // Output container: WebM
             outputPath
         ];
     }
@@ -618,8 +641,7 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
         int sampleRate,
         int maxDurationSeconds)
     {
-        // Decode canonical output về PCM mono ở sample rate giới hạn để tính waveform; bound duration giữ
-        // thao tác hữu hạn. Đây là metadata in-memory, không tạo thêm artifact audio.
+        // Decode canonical output về PCM mono ở sample rate giới hạn để tính waveform; bound duration giữ thao tác hữu hạn. Đây là metadata in-memory, không tạo thêm artifact audio.
         var boundedSeconds = Math.Max(1, maxDurationSeconds) + 1;
         return
         [
@@ -633,14 +655,20 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
             "-vn",
             "-sn",
             "-dn",
-            "-ac", "1",
-            "-ar", Math.Max(8000, sampleRate).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "-ac", "1", // PCM mono
+            "-ar", Math.Max(8000, sampleRate).ToString(System.Globalization.CultureInfo.InvariantCulture),  // Output sample rate (default: 8.000 samples mỗi giây)
             "-t", boundedSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            "-f", "s16le",
-            "pipe:1"
+            "-f", "s16le",  // Signed 16-bit PCM, little-endian
+            "pipe:1"    // Truyền dữ liệu binary qua stdout
         ];
     }
 
+    ///<summary>
+    /// Divide PCM samples into evenly distributed buckets.
+    ///Find the maximum absolute amplitude in each bucket.
+    ///Normalize signed 16-bit PCM amplitude to [0, 1].
+    ///The resulting peaks are used for waveform visualization, not audio playback or loudness measurement.
+    ///</summary>
     internal static float[] ComputeWaveformPeaks(ReadOnlySpan<short> samples, int peakCount)
     {
         // Chia PCM đều thành các bucket, lấy absolute peak mỗi bucket và scale về [0,1];
@@ -812,7 +840,7 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
 
             var samples = new short[sampleCount];
             for (var i = 0; i < sampleCount; i++)
-            {
+            {   // API .NET chuyển hai bytes thành một signed 16-bit integer
                 samples[i] = BinaryPrimitives.ReadInt16LittleEndian(bytes.AsSpan(i * 2, 2));
             }
 
@@ -895,7 +923,7 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
     };
 
     private static async Task CopyPreserveAsync(string sourcePath, string tempPath, CancellationToken token)
-    {
+    {   //Mở source và destination
         await using var source = new FileStream(
             sourcePath,
             FileMode.Open,
@@ -910,9 +938,9 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
             FileShare.None,
             81920,
             FileOptions.Asynchronous);
-        await source.CopyToAsync(destination, token);
-        await destination.FlushAsync(token);
-    }
+        await source.CopyToAsync(destination, token);   // Copy dữ liệu giữa hai stream
+        await destination.FlushAsync(token);    // Đẩy dữ liệu đang được buffer xuống underlying stream
+    }   // Đóng gói quy trình copy, có cancellation
 
     private static async Task<bool> FilesAreByteIdenticalAsync(string firstPath, string secondPath, CancellationToken token)
     {
@@ -921,6 +949,7 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
         return CryptographicOperations.FixedTimeEquals(first, second);
     }
 
+    //Method này chỉ đóng gói cách tính hash từ file stream.
     private static async Task<byte[]> ComputeSha256Async(string path, CancellationToken token)
     {
         await using var stream = new FileStream(

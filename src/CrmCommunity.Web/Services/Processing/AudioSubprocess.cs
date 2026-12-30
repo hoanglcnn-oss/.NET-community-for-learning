@@ -7,7 +7,7 @@ namespace CrmCommunity.Web.Services.Processing;
 //Ví dụ, FFprobe thường trả JSON qua stdout, 
 //còn FFmpeg thường ghi thông tin xử lý qua stderr
 internal readonly record struct AudioProcessTextResult(
-    int ExitCode, // Mã kết thúc, 0 -> thành công, > 0 -> thất bại
+    int ExitCode, // Mã kết thúc, 0 -> thành công, != 0 -> thất bại
     string Stdout,
     string Stderr,
     bool TimedOut,
@@ -84,13 +84,13 @@ internal static class AudioSubprocess
             await process.WaitForExitAsync(token);
         }
         catch (OperationCanceledException) when (timeoutCts is not null && !ct.IsCancellationRequested)
-        {   //Nếu caller chủ động cancel, agent cũng cố gắng dừng process nhưng ném lại cancellation để caller biết.
+        {   //Khi quá timeout, agent gọi KillProcessTree rồi trả về kết quả timeout.
             KillProcessTree(process);
             await SafeAwaitAsync(stdoutTask);
             await SafeAwaitAsync(stderrTask);
             return new AudioProcessTextResult(-1, string.Empty, "Process timed out.", true, false);
         }
-        catch (OperationCanceledException)  //Khi quá timeout, agent gọi KillProcessTree rồi trả về kết quả timeout.
+        catch (OperationCanceledException)  //Nếu caller chủ động cancel, agent cũng cố gắng dừng process nhưng ném lại cancellation để caller biết.
         {
             KillProcessTree(process);
             await SafeAwaitAsync(stdoutTask);

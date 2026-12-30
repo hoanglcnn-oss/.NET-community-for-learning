@@ -93,7 +93,7 @@
         metadata.textContent = `${candidate.name} · ${candidate.type} · ${formatBytes(candidate.blob.size)} · ${duration}`;
     }
 
-    //upload record vừa xong/video/file âm thanh để preview
+    //tạo local draft, object URL, thiết lập player và kiểm tra khả năng preview.
     function showDraft(blob, name, type, { explicitAudio = false, reachedLimit = false } = {}) {
         clearDraft();
         const candidate = {

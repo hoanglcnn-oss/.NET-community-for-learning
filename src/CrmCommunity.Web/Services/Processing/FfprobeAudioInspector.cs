@@ -11,14 +11,17 @@ internal sealed record AudioProbeParseOutcome(
     bool NeedsDurationMeasurement);
 
 /// <summary>
-/// Inspects local standalone audio files using FFprobe.
-/// Validates file size, detected container, codec,
-/// audio streams and duration against application policy.
+/// Inspects local media files using FFprobe for Audio
+/// and VideoExtraction modes.
+///
+/// Validates input size, container, codec, streams
+/// and duration according to the selected mode.
+///
 /// Reads EBML DocType to distinguish WebM from Matroska.
-/// Falls back to bounded FFmpeg decoding when duration
-/// metadata is missing or invalid.
-/// Returns inspection metadata for the audio processor.
-/// Does not transcode or decide whether to preserve input.
+/// Falls back to bounded decoding when applicable.
+///
+/// Inspection does not guarantee full decodability.
+/// Does not transcode, publish to storage or persist metadata.
 /// </summary>
 public sealed class FfprobeAudioInspector : IAudioInspector
 {
@@ -68,8 +71,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
                 fileInfo.Length);
         }
 
-        // FFprobe nhận diện container, còn DocType giúp phân biệt WebM với Matroska khi family cần được xác minh.
-        var ebmlDocType = TryReadEbmlDocType(fullPath);    // xác định loại file
+        var ebmlDocType = TryReadEbmlDocType(fullPath);    // Đọc EBML DocType để phân biệt WebM và Matroska
         var probeArgs = BuildProbeArguments(fullPath);  // ffprobe -v error -print_format json -show_format -show_streams input.mp3
         var probeTimeout = TimeSpan.FromSeconds(Math.Max(1, _options.FfprobeTimeoutSeconds));
         var probe = await AudioSubprocess.RunTextAsync(
@@ -195,13 +197,13 @@ public sealed class FfprobeAudioInspector : IAudioInspector
         var boundedSeconds = Math.Max(1, maxDurationSeconds) + 1;
         return
         [
-            "-hide_banner",                     // Ẩn banner chào mừng của ffprobe
+            "-hide_banner",                     // Ẩn startup banner của FFmpeg
             "-loglevel", "error",               // Chỉ hiển thị log mức error
-            "-nostdin",                         // Không đọc input từ stdin
+            "-nostdin",                         // Vô hiệu hóa tương tác qua stdin
             "-progress", "pipe:1",              // Xuất progress qua stdout
-            "-nostats",                         // Ẩn các thống kê khác
-            "-xerror",                          // Báo lỗi
-            "-err_detect", "explode",           // Báo lỗi khi có lỗi
+            "-nostats",                         // Tắt progress stats thông thường
+            "-xerror",                          // Dừng xử lý khi gặp lỗi
+            "-err_detect", "explode",           // Yêu cầu phát hiện lỗi decoding nghiêm ngặt hơn
             "-i", sourceFilePath,               // Input file
             "-map", $"0:{audioStreamIndex}",    // Chọn audio stream cụ thể
             "-vn",  // Bỏ video,
@@ -482,12 +484,13 @@ public sealed class FfprobeAudioInspector : IAudioInspector
     /// Only WebM is accepted by the standalone audio policy.
     /// </summary>
     internal static string? TryReadEbmlDocType(string path)
-    {   // Method đọc tối đa 4.096 bytes đầu tiên của file, rồi chuyển chúng cho ParseEbmlDocType -> không phải full EBML parser.
+    {   // Method Đọc tối đa 4.096 bytes đầu tiên của file, rồi chuyển chúng cho ParseEbmlDocType -> không phải full EBML parser.
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);   // đọc/ghi file theo stream
-            Span<byte> buffer = stackalloc byte[4096];  // Span<byte> để thao tác trên vùng nhớ
-            var total = 0;  // stackalloc để cấp phát bộ nhớ trên stack
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);   // Mở file để đọc dưới dạng stream
+            // Span<byte> để thao tác trên vùng nhớ, stackalloc để cấp phát bộ nhớ trên stack.
+            Span<byte> buffer = stackalloc byte[4096];
+            var total = 0;
             while (total < buffer.Length)
             {
                 var read = stream.Read(buffer[total..]);

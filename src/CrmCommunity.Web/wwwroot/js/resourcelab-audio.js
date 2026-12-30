@@ -93,6 +93,7 @@
         metadata.textContent = `${candidate.name} · ${candidate.type} · ${formatBytes(candidate.blob.size)} · ${duration}`;
     }
 
+    //upload record vừa xong/video/file âm thanh để preview
     function showDraft(blob, name, type, { explicitAudio = false, reachedLimit = false } = {}) {
         clearDraft();
         const candidate = {
@@ -255,6 +256,9 @@
         }
     }
 
+    //function tự viết để tính các peak values
+    //từ dữ liệu audio được decode bằng OfflineAudioContext
+    //xong mới đưa vào WaveSurfer để vẽ waveform
     function audioPeaks(decoded) {
         const peaks = new Float32Array(Math.min(320, decoded.length));
         for (let channel = 0; channel < decoded.numberOfChannels; channel++) {

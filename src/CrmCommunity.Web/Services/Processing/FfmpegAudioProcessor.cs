@@ -842,10 +842,7 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
     {
         // Chỉ classify deadline khi caller chưa hủy; các điểm gọi trước publication làm mandatory stage fail.
         result = null;
-        if (callerCt.IsCancellationRequested)
-        {
-            throw new OperationCanceledException(callerCt);
-        }
+        callerCt.ThrowIfCancellationRequested();
 
         if (!deadlineToken.IsCancellationRequested)
         {
@@ -1036,12 +1033,9 @@ public sealed class FfmpegAudioProcessor : IAudioProcessor, IDisposable
             await AudioSubprocess.SafeAwaitAsync(monitorTask);
             await AudioSubprocess.SafeAwaitAsync(stdoutTask);
             await AudioSubprocess.SafeAwaitAsync(stderrTask);
-            if (callerCt.IsCancellationRequested)
-            {
-                throw new OperationCanceledException(callerCt);
-            }
-
-            return new TranscodeRunOutcome(-1, "Processing deadline exceeded.", true, false, false);
+            return callerCt.IsCancellationRequested
+                ? throw new OperationCanceledException(callerCt)
+                : new TranscodeRunOutcome(-1, "Processing deadline exceeded.", true, false, false);
         }
 
         monitorCts.Cancel();

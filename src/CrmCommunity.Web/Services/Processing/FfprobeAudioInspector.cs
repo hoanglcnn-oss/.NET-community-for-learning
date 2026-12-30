@@ -11,10 +11,14 @@ internal sealed record AudioProbeParseOutcome(
     bool NeedsDurationMeasurement);
 
 /// <summary>
-/// Pipeline: kiểm tra file/size → đọc EBML DocType giới hạn → probe metadata → validate stream,
-/// container/codec và duration theo Audio/VideoExtraction → đo duration bằng decode có giới hạn khi thiếu.
-/// Đây là inspection, không phải full decode validation; không upload, publish S3 hay ghi database.
-/// Không tin extension/MIME thay cho container và codec thực tế do FFprobe báo.
+/// Inspects local standalone audio files using FFprobe.
+/// Validates file size, detected container, codec,
+/// audio streams and duration against application policy.
+/// Reads EBML DocType to distinguish WebM from Matroska.
+/// Falls back to bounded FFmpeg decoding when duration
+/// metadata is missing or invalid.
+/// Returns inspection metadata for the audio processor.
+/// Does not transcode or decide whether to preserve input.
 /// </summary>
 public sealed class FfprobeAudioInspector : IAudioInspector
 {
@@ -28,6 +32,8 @@ public sealed class FfprobeAudioInspector : IAudioInspector
     public async Task<AudioInspectionResult> InspectAsync(string sourceFilePath, CancellationToken ct = default)
         => await InspectAsync(sourceFilePath, AudioInputMode.Audio, ct);
 
+    // Reject missing, empty or oversized files before
+    // spawning an external inspection process.
     public async Task<AudioInspectionResult> InspectAsync(
         string sourceFilePath,
         AudioInputMode mode,
@@ -36,7 +42,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
         // Hai mode dùng input-size và validation policy khác nhau; giới hạn extraction là giới hạn video nguồn.
         if (string.IsNullOrWhiteSpace(sourceFilePath) || !File.Exists(sourceFilePath))
         {
-            return AudioInspectionResult.Failure(
+            return AudioInspectionResult.Failure(   // Tạo kết quả inspection thất bại
                 AudioInspectionFailureReason.FileNotFound,
                 $"Source file '{sourceFilePath}' does not exist.");
         }
@@ -63,8 +69,8 @@ public sealed class FfprobeAudioInspector : IAudioInspector
         }
 
         // FFprobe nhận diện container, còn DocType giúp phân biệt WebM với Matroska khi family cần được xác minh.
-        var ebmlDocType = TryReadEbmlDocType(fullPath);
-        var probeArgs = BuildProbeArguments(fullPath);
+        var ebmlDocType = TryReadEbmlDocType(fullPath);    // xác định loại file
+        var probeArgs = BuildProbeArguments(fullPath);  // ffprobe -v error -print_format json -show_format -show_streams input.mp3
         var probeTimeout = TimeSpan.FromSeconds(Math.Max(1, _options.FfprobeTimeoutSeconds));
         var probe = await AudioSubprocess.RunTextAsync(
             _options.FfprobeExecutablePath,
@@ -74,7 +80,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
             ct);
 
         if (probe.StartFailed)
-        {
+        {   // kiểm tra nếu ko chạy được ffprobe
             return AudioInspectionResult.Failure(
                 AudioInspectionFailureReason.ProbeFailed,
                 probe.Stderr,
@@ -82,7 +88,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
         }
 
         if (probe.TimedOut)
-        {
+        {   // hết thời gian chờ
             return AudioInspectionResult.Failure(
                 AudioInspectionFailureReason.ProbeTimeout,
                 $"ffprobe timed out after {_options.FfprobeTimeoutSeconds}s.",
@@ -90,7 +96,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
         }
 
         if (probe.ExitCode != 0 || string.IsNullOrWhiteSpace(probe.Stdout))
-        {
+        {   // Kết thúc bất thường / không có dữ liệu phân tích
             var detail = string.IsNullOrWhiteSpace(probe.Stderr)
                 ? $"ffprobe exited with code {probe.ExitCode}."
                 : $"ffprobe exited with code {probe.ExitCode}: {probe.Stderr.Trim()}";
@@ -99,7 +105,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
                 detail,
                 fileInfo.Length);
         }
-
+        // thành công -> phân tích json
         var parsed = ParseFfprobeJson(probe.Stdout, fileInfo.Length, _options, ebmlDocType, mode);
         if (!parsed.Inspection.IsValid)
         {
@@ -170,37 +176,39 @@ public sealed class FfprobeAudioInspector : IAudioInspector
 
     internal static IReadOnlyList<string> BuildProbeArguments(string sourceFilePath) =>
     [
-        "-v", "error",
-        "-print_format", "json",
-        "-show_format",
-        "-show_streams",
-        sourceFilePath
-    ];
+        "-v", "error",          // Chỉ hiển thị log mức error
+        "-print_format", "json",    // Trả metadata dạng JSON
+        "-show_format",     // Thông tin format tổng thể (duration, bitrate, container type)
+        "-show_streams",    // Thông tin chi tiết từng stream (audio, video, subtitle)
+        sourceFilePath      // input
+    ]; // Không tự viết thuật toán đọc bitstream MP3 để lấy sample rate, channels hay codec.
 
+    // Decode slightly beyond the allowed duration to detect oversized-duration inputs without decoding the entire file.
     internal static IReadOnlyList<string> BuildDurationMeasureArguments(
         string sourceFilePath,
         int audioStreamIndex,
         int maxDurationSeconds)
-    {
-        // Giới hạn decode tới cap + 1s để phát hiện input vượt policy mà không decode toàn file dài tùy ý.
-        // Chỉ map audio stream đã chọn; đây là duration measurement, không tạo artifact canonical.
+    {   // Giới hạn decode tới cap + 1s để phát hiện input vượt policy mà không decode toàn file dài tùy ý.
+        // Nếu chỉ decode tối đa 300 giây, 
+        // kết quả 300 giây sẽ khó giúp phân biệt file thực sự dài 300 giây 
+        // với file dài hơn nhưng đã bị cắt tại giới hạn.
         var boundedSeconds = Math.Max(1, maxDurationSeconds) + 1;
         return
         [
-            "-hide_banner",
-            "-loglevel", "error",
-            "-nostdin",
-            "-progress", "pipe:1",
-            "-nostats",
-            "-xerror",
-            "-err_detect", "explode",
-            "-i", sourceFilePath,
-            "-map", $"0:{audioStreamIndex}",
-            "-vn",
-            "-sn",
-            "-dn",
-            "-t", boundedSeconds.ToString(CultureInfo.InvariantCulture),
-            "-f", "null",
+            "-hide_banner",                     // Ẩn banner chào mừng của ffprobe
+            "-loglevel", "error",               // Chỉ hiển thị log mức error
+            "-nostdin",                         // Không đọc input từ stdin
+            "-progress", "pipe:1",              // Xuất progress qua stdout
+            "-nostats",                         // Ẩn các thống kê khác
+            "-xerror",                          // Báo lỗi
+            "-err_detect", "explode",           // Báo lỗi khi có lỗi
+            "-i", sourceFilePath,               // Input file
+            "-map", $"0:{audioStreamIndex}",    // Chọn audio stream cụ thể
+            "-vn",  // Bỏ video,
+            "-sn",  // Bỏ subtitle,
+            "-dn",  // và data
+            "-t", boundedSeconds.ToString(CultureInfo.InvariantCulture),    // Giới hạn duration xử lý
+            "-f", "null",                       // Không tạo output file
             "-"
         ];
     }
@@ -213,7 +221,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
         AudioInputMode mode = AudioInputMode.Audio)
     {
         try
-        {
+        {   // Đọc json
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
 
@@ -222,8 +230,8 @@ public sealed class FfprobeAudioInspector : IAudioInspector
 
             if (root.TryGetProperty("format", out var formatEl) && formatEl.ValueKind == JsonValueKind.Object)
             {
-                containerFormat = GetString(formatEl, "format_name");
-                formatDuration = ParseDouble(formatEl, "duration");
+                containerFormat = GetString(formatEl, "format_name");   //helper (như ParseDouble) đọc giá trị metadata
+                formatDuration = ParseDouble(formatEl, "duration"); //helper trị "duration": 60.0 hoặc "duration": "60.0"
             }
 
             if (!root.TryGetProperty("streams", out var streamsEl) || streamsEl.ValueKind != JsonValueKind.Array)
@@ -246,7 +254,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
             var streamCounter = 0;
 
             foreach (var stream in streamsEl.EnumerateArray())
-            {
+            {   // Kiểm tra streams
                 var currentIdx = stream.TryGetProperty("index", out var idxEl) &&
                                  idxEl.ValueKind == JsonValueKind.Number &&
                                  idxEl.TryGetInt32(out var parsedIdx)
@@ -254,16 +262,16 @@ public sealed class FfprobeAudioInspector : IAudioInspector
                     : streamCounter;
                 streamCounter++;
 
+
                 var codecType = GetString(stream, "codec_type");
                 if (string.Equals(codecType, "video", StringComparison.OrdinalIgnoreCase))
-                {
-                    // Attached cover art được báo như video stream nhưng không phải video hình ảnh cần reject.
+                {   // FFprobe exposes embedded cover art as a video stream.
                     if (IsAttachedPicture(stream))
                     {
                         hasAttachedCoverArt = true;
                     }
                     else
-                    {
+                    {   // Allow attached pictures, but reject actual video in the standalone audio pipeline.
                         hasRealVideo = true;
                         var streamDuration = ParseDouble(stream, "duration");
                         if (double.IsFinite(streamDuration) && streamDuration > maxRealVideoDuration)
@@ -468,15 +476,18 @@ public sealed class FfprobeAudioInspector : IAudioInspector
         return pic.ValueKind == JsonValueKind.String &&
                string.Equals(pic.GetString(), "1", StringComparison.Ordinal);
     }
-
+    /// <summary>
+    /// FFprobe reports a shared Matroska/WebM format name.
+    /// Inspect the EBML header's DocType to distinguish them.
+    /// Only WebM is accepted by the standalone audio policy.
+    /// </summary>
     internal static string? TryReadEbmlDocType(string path)
-    {
+    {   // Method đọc tối đa 4.096 bytes đầu tiên của file, rồi chuyển chúng cho ParseEbmlDocType -> không phải full EBML parser.
         try
         {
-            // Chỉ đọc tối đa phần header đầu 4 KiB để lấy DocType; đây không phải full EBML parser.
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            Span<byte> buffer = stackalloc byte[4096];
-            var total = 0;
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);   // đọc/ghi file theo stream
+            Span<byte> buffer = stackalloc byte[4096];  // Span<byte> để thao tác trên vùng nhớ
+            var total = 0;  // stackalloc để cấp phát bộ nhớ trên stack
             while (total < buffer.Length)
             {
                 var read = stream.Read(buffer[total..]);
@@ -523,7 +534,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
             {
                 return null;
             }
-
+            // Nếu không đọc được size hoặc sizeUnknown, hoặc size lớn hơn buffer, trả về null
             if (!TryReadVint(bytes, ref pos, out var size, out var sizeUnknown, preserveMarker: false) ||
                 sizeUnknown ||
                 size > (ulong)(bytes.Length - pos))
@@ -537,7 +548,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
                 {
                     return null;
                 }
-
+                // tìm thấy DocType
                 return Encoding.ASCII.GetString(bytes.Slice(pos, (int)size));
             }
 
@@ -547,6 +558,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
         return null;
     }
 
+    // VINT:Variable-Length Integer - số nguyên được biểu diễn bằng số lượng byte thay đổi.
     private static bool TryReadVint(
         ReadOnlySpan<byte> bytes,
         ref int pos,
@@ -602,6 +614,8 @@ public sealed class FfprobeAudioInspector : IAudioInspector
         return true;
     }
 
+    // Classify inputs using the detected container and codec, rather than trusting the filename extension.
+    // This allowlist is application policy, not FFmpeg's complete list of supported formats.
     private static bool TryClassifyFamily(
         string? containerFormat,
         string codec,
@@ -727,6 +741,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
         return new DurationMeasureOutcome(true, false, false, duration, string.Empty);
     }
 
+    //Method này duyệt các dòng, lấy timestamp dương cuối cùng
     internal static double ParseProgressDuration(string progressOutput)
     {
         long lastMicroseconds = 0;
@@ -736,7 +751,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
         {
             var line = rawLine.Trim();
             if (line.StartsWith("out_time_us=", StringComparison.Ordinal))
-            {
+            {   // ưu tiên out_time_us
                 var value = line["out_time_us=".Length..].Trim();
                 if (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var us) && us > 0)
                 {
@@ -744,7 +759,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
                 }
             }
             else if (line.StartsWith("out_time=", StringComparison.Ordinal))
-            {
+            {   // nếu không có thì dùng out_time.
                 var value = line["out_time=".Length..].Trim();
                 if (TimeSpan.TryParse(value, CultureInfo.InvariantCulture, out var parsed) && parsed > TimeSpan.Zero)
                 {
@@ -756,7 +771,7 @@ public sealed class FfprobeAudioInspector : IAudioInspector
         return lastMicroseconds > 0
             ? lastMicroseconds / 1_000_000.0
             : lastParsedSeconds;
-    }
+    }   // FFmpeg cung cấp progress timestamp. AI viết logic trích xuất và chuyển nó về đơn vị giây.
 
     private static string? GetString(JsonElement el, string prop) =>
         el.TryGetProperty(prop, out var val) && val.ValueKind == JsonValueKind.String ? val.GetString() : null;

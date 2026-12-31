@@ -36,4 +36,18 @@ dotnet run --project tools/ResourceLab.WhisperSmoke -c Release -- `
   "D:\private-audio\consented-recording.webm"
 ```
 
+## Reproducible Base/Small benchmark
+
+Build Release first, then run `benchmark.ps1` in Windows PowerShell with explicit model, fixture and output paths:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/ResourceLab.WhisperSmoke/benchmark.ps1 `
+  -BaseModelPath "$env:USERPROFILE\models\whisper\ggml-base.bin" `
+  -SmallModelPath "$env:USERPROFILE\models\whisper\ggml-small.bin" `
+  -AudioDirectory "D:\lifetime\mxh cho crm\test-assets\audio" `
+  -OutputDirectory "$env:LOCALAPPDATA\Temp\opencode\whisper-benchmark"
+```
+
+The script runs `01.wav`–`05.wav`, three times per model/fixture, sequentially, using a fresh smoke process for every run. It writes `runs.csv`, `summary.csv` (average/min/max), and raw console output/transcripts plus stderr under `transcripts\`; keep that output outside git and access-controlled because transcripts may be private. RTF is inference wall time divided by audio duration; process CPU time is a separate OS counter and is not the same as elapsed time. Sampled peak working set polls the smoke process every 25 ms; it can miss short spikes and excludes FFmpeg child memory and system-wide/shared native allocations. Treat it as a potentially low per-process estimate, not a total model footprint; validate it against a suitable profiler before relying on it. A zero-segment completed run is distinct from a technical failure and does not imply recognition correctness.
+
 Whisper.net's CPU runtime documentation lists Windows 11/Windows Server 2022 or later and the Microsoft Visual C++ Redistributable for Visual Studio 2022 (x64) as prerequisites. Its regular x86/x64 CPU runtime expects AVX, AVX2, FMA and F16C; machines without the required SIMD support need the matching `Whisper.net.Runtime.NoAvx` package instead. This project does not silently switch engines or runtime versions.

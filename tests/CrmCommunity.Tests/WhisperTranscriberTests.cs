@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using ResourceLab.WhisperSmoke;
+using Whisper.net;
 
 namespace CrmCommunity.Tests;
 
@@ -96,6 +98,101 @@ public sealed class WhisperTranscriberTests
                 Directory.Delete(tempRoot, recursive: true);
             }
         }
+    }
+
+    [EnvFact("RUN_WHISPER_RUNTIME_TESTS")]
+    public async Task TranscribeAsync_CorruptNonEmptyModelFailsAndPreparedWorkspaceRemainsCallerOwned()
+    {
+        var sourceAudioPath = GetRuntimeSetting("WHISPER_AUDIO_PATH");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"whisper-corrupt-test-{Guid.NewGuid():N}");
+        var badModelPath = Path.Combine(tempRoot, "corrupt-model.bin");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            // File có bytes nhưng không phải GGML model; kiểm tra lỗi native model loading, không chỉ file rỗng.
+            await File.WriteAllBytesAsync(badModelPath, new byte[256]);
+            var preparer = new AudioInputPreparer(
+                "ffmpeg",
+                TimeSpan.FromMinutes(2),
+                Path.Combine(tempRoot, "audio-temp"));
+            using var prepared = await preparer.PrepareAsync(sourceAudioPath);
+            var workspacePath = prepared.WorkspacePath;
+
+            await Assert.ThrowsAsync<WhisperModelLoadException>(
+                () => new WhisperTranscriber().TranscribeAsync(badModelPath, prepared.WavPath));
+
+            Assert.True(Directory.Exists(workspacePath));
+            prepared.Dispose();
+            Assert.False(Directory.Exists(workspacePath));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [EnvFact("RUN_WHISPER_RUNTIME_TESTS")]
+    public async Task TranscribeAsync_SilenceIsACompletedInferenceNotATechnicalFailure()
+    {
+        var modelPath = GetRuntimeSetting("WHISPER_MODEL_PATH");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"whisper-silence-test-{Guid.NewGuid():N}");
+        var sourcePath = Path.Combine(tempRoot, "silence.wav");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            await CreateSilenceWavAsync(sourcePath);
+            var preparer = new AudioInputPreparer(
+                "ffmpeg",
+                TimeSpan.FromMinutes(2),
+                Path.Combine(tempRoot, "prepared"));
+            using var prepared = await preparer.PrepareAsync(sourcePath);
+
+            var result = await new WhisperTranscriber().TranscribeAsync(modelPath, prepared.WavPath);
+
+            Assert.True(result.AudioDuration > TimeSpan.Zero);
+            Assert.True(result.InferenceTime > TimeSpan.Zero);
+            // Silence may hallucinate text or return no segment; either is inference output, not tool failure.
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    private static async Task CreateSilenceWavAsync(string outputPath)
+    {
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = "ffmpeg",
+            UseShellExecute = false,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+            CreateNoWindow = true
+        };
+        foreach (var argument in new[]
+                 {
+                     "-y", "-hide_banner", "-loglevel", "error",
+                     "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono",
+                     "-t", "5", "-c:a", "pcm_s16le", outputPath
+                 })
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
+
+        using var process = Process.Start(startInfo)
+            ?? throw new InvalidOperationException("Could not start FFmpeg silence fixture generator.");
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        var errorText = await stderr;
+        _ = await stdout;
+        Assert.True(process.ExitCode == 0, errorText);
     }
 
     private static string GetRuntimeSetting(string name) =>

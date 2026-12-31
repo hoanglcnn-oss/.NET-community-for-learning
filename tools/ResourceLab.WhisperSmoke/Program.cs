@@ -1,9 +1,13 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.X86;
+using System.Text;
 using ResourceLab.WhisperSmoke;
 
 // [C#] Top-level statements keep this smoke tool to one entry point and no application framework.
+// [Encoding] Redirected stdout has no interactive terminal to negotiate a code page; explicitly preserve Vietnamese as UTF-8.
+Console.OutputEncoding = Encoding.UTF8;
 if (args.Length != 2)
 {
     Console.Error.WriteLine("Usage: ResourceLab.WhisperSmoke <ggml-base.bin> <input-audio-path>");
@@ -59,12 +63,15 @@ try
     // [Logic ứng dụng] Mỗi lần chạy sở hữu một workspace riêng; dispose sẽ xóa WAV tạm cả khi inference lỗi.
     // [FFmpeg] Chuyển mọi input được hỗ trợ sang profile PCM mà Whisper.net đọc ổn định.
     var audioPreparer = new AudioInputPreparer("ffmpeg", TimeSpan.FromMinutes(2));
+    var preparationTimer = Stopwatch.StartNew();
     using var preparedAudio = await audioPreparer.PrepareAsync(sourceAudioPath, cancellation.Token);
+    preparationTimer.Stop();
     var audioPath = preparedAudio.WavPath;
 
     Console.WriteLine($"Model path: {modelPath}");
     Console.WriteLine($"Source audio: {sourceAudioPath}");
     Console.WriteLine($"Prepared WAV: {audioPath}");
+    Console.WriteLine($"Audio preparation elapsed: {preparationTimer.Elapsed}");
     var result = await new WhisperTranscriber().TranscribeAsync(modelPath, audioPath, cancellation.Token);
     Console.WriteLine($"Input PCM: 16000 Hz, 1 channel, 16 bit");
     Console.WriteLine($"Input duration: {result.AudioDuration.TotalSeconds:F3} s");

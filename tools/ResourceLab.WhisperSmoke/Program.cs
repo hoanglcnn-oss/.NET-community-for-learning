@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.X86;
+using ResourceLab.WhisperSmoke;
 using Whisper.net;
 using Whisper.net.LibraryLoader;
 using Whisper.net.Wave;
@@ -9,7 +10,7 @@ using Whisper.net.Wave;
 // [C#] Top-level statements keep this smoke tool to one entry point and no application framework.
 if (args.Length != 2)
 {
-    Console.Error.WriteLine("Usage: ResourceLab.WhisperSmoke <ggml-base.bin> <input-16khz-pcm.wav>");
+    Console.Error.WriteLine("Usage: ResourceLab.WhisperSmoke <ggml-base.bin> <input-audio-path>");
     return 2;
 }
 
@@ -34,7 +35,7 @@ Console.WriteLine("Whisper.net.Runtime package: 1.9.6 (CPU runtime)");
 
 // [Application logic] Paths are explicit. This tool never downloads a model or writes a transcript.
 var modelPath = Path.GetFullPath(args[0]);
-var audioPath = Path.GetFullPath(args[1]);
+var sourceAudioPath = Path.GetFullPath(args[1]);
 if (!File.Exists(modelPath))
 {
     Console.Error.WriteLine($"Model file not found: {modelPath}");
@@ -42,33 +43,45 @@ if (!File.Exists(modelPath))
     return 2;
 }
 
-if (!File.Exists(audioPath))
+if (!File.Exists(sourceAudioPath))
 {
-    Console.Error.WriteLine($"PCM WAV file not found: {audioPath}");
+    Console.Error.WriteLine($"Audio file not found: {sourceAudioPath}");
     return 2;
 }
 
 try
 {
-    // [.NET API] File.OpenRead owns the file handle; using disposes it even if model loading or inference fails.
+    // [Logic ứng dụng] Mỗi lần chạy sở hữu một workspace riêng; dispose sẽ xóa WAV tạm cả khi inference lỗi.
+    // [FFmpeg] Chuyển mọi input được hỗ trợ sang profile PCM mà Whisper.net đọc ổn định.
+    var audioPreparer = new AudioInputPreparer("ffmpeg", TimeSpan.FromMinutes(2));
+    using var preparedAudio = await audioPreparer.PrepareAsync(sourceAudioPath);
+    var audioPath = preparedAudio.WavPath;
+
+    // [.NET API] File.OpenRead sở hữu handle; using đóng stream trước khi workspace xóa file WAV.
     using var audioStream = File.OpenRead(audioPath);
 
-    // [Whisper.net API] WaveParser validates the WAV header and exposes its sample metadata.
-    // In v1.9.6 it accepts PCM WAV at 16 kHz; InitializeAsync reads the header, not the whole audio.
+    // [Whisper.net API] WaveParser đọc header và metadata; FFmpeg làm việc chuyển mã, ứng dụng kiểm tra profile.
     var waveParser = new WaveParser(audioStream);
     await waveParser.InitializeAsync();
     var inputDuration = waveParser.SamplesCount / (double)waveParser.SampleRate;
-    if (!double.IsFinite(inputDuration) || inputDuration <= 0)
+    if (waveParser.SampleRate != 16000 ||
+        waveParser.Channels != 1 ||
+        waveParser.BitsPerSample != 16 ||
+        !double.IsFinite(inputDuration) ||
+        inputDuration <= 0)
     {
-        Console.Error.WriteLine($"PCM WAV has no usable samples: {audioPath}");
+        Console.Error.WriteLine(
+            $"Prepared WAV has an invalid profile: {waveParser.SampleRate} Hz, " +
+            $"{waveParser.Channels} channel(s), {waveParser.BitsPerSample} bit, {inputDuration:F3} s.");
         return 2;
     }
 
-    // [BCL property] FileStream is seekable. Rewind because ProcessAsync creates its own WaveParser.
+    // [BCL property] Stream có thể seek; rewind vì ProcessAsync tự tạo WaveParser khác.
     audioStream.Position = 0;
 
     Console.WriteLine($"Model: {modelPath} ({new FileInfo(modelPath).Length.ToString("N0", CultureInfo.InvariantCulture)} bytes; expected ggml-base.bin, Base multilingual)");
-    Console.WriteLine($"Input: {audioPath}");
+    Console.WriteLine($"Source audio: {sourceAudioPath}");
+    Console.WriteLine($"Prepared WAV: {audioPath}");
     Console.WriteLine($"Input PCM: {waveParser.SampleRate} Hz, {waveParser.Channels} channel(s), {waveParser.BitsPerSample} bit");
     Console.WriteLine($"Input duration: {inputDuration:F3} s");
     Console.WriteLine("Language: Vietnamese (vi)");

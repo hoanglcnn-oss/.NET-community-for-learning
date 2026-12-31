@@ -60,7 +60,7 @@ public sealed class AudioInputPreparer
                 "-xerror",
                 "-err_detect", "explode",
                 "-i", fullSourcePath,
-                "-map", "0:a:0",
+                "-map", "0:a:0",    // chọn audio stream đầu tiên của input thứ nhất, không phải chọn stream có index 0 bất kể loại stream.
                 "-vn",
                 "-sn",
                 "-dn",
@@ -186,7 +186,8 @@ public sealed class AudioInputPreparer
         }
         catch
         {
-            // Dừng process là best effort; caller vẫn nhận timeout/cancellation và workspace được dọn.
+            // Cố gắng dừng process tree để giải phóng các pipe và file handle trước khi thực hiện cleanup.
+            // Không đảm bảo process đã dừng nếu Kill thất bại.
         }
     }
 

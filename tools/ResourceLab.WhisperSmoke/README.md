@@ -21,6 +21,10 @@ FFmpeg must be available as `ffmpeg` on `PATH`. The tool accepts WAV fixtures an
 
 The process has a two-minute timeout. FFmpeg stdout/stderr are drained to avoid pipe blockage, and the process tree is terminated on timeout or cancellation. A unique temporary workspace is owned by each run and removed after inference on both success and failure. The prepared WAV profile and duration are checked before Whisper.net processes it.
 
+`WhisperTranscriber` loads the model and creates one Vietnamese processor per call, then disposes the processor, factory, and WAV stream in reverse ownership order. Its result contains the concatenated segment text, each segment's text and start/end timestamps, audio duration, native runtime information, model/processor initialization time, and `ProcessAsync(Stream)` elapsed time. Inference elapsed includes reading/decoding the prepared WAV into samples and native transcription; it excludes audio preparation and model initialization.
+
+Ctrl+C sends cancellation to FFmpeg or Whisper.net. Whisper.net 1.9.6 accepts a cancellation token for `ProcessAsync(Stream, token)` and checks it through its native abort callback, so cancellation is cooperative rather than an external process kill. Synchronous model loading through `WhisperFactory.FromPath` has no cancellation-token overload; cancellation during that call is observed immediately after initialization finishes.
+
 Keep recordings and model weights local and out of git. Use only recordings whose speaker consent permits transcription. The tool prints transcript segments to the console and does not persist them.
 
 ## Build and run

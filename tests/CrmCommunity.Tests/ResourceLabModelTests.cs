@@ -10,7 +10,7 @@ namespace CrmCommunity.Tests;
 public class ResourceLabModelTests
 {
     [Fact]
-    public void ResourceLabDbContext_ConfiguresFourTables_RestrictFKs_AndFilteredUniqueIndex()
+    public void ResourceLabDbContext_ConfiguresTables_RestrictFKs_AndFilteredUniqueIndex()
     {
         var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
             .UseSqlServer("Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=Dummy123!;TrustServerCertificate=True;")
@@ -26,7 +26,7 @@ public class ResourceLabModelTests
             .OrderBy(n => n)
             .ToArray();
 
-        Assert.Equal(new[] { "Attachments", "ResourceJobs", "ResourceObjects", "Resources" }, tableNames);
+        Assert.Equal(new[] { "Attachments", "AudioTranscriptions", "ResourceJobs", "ResourceObjects", "Resources" }, tableNames);
 
         foreach (var fk in model.GetEntityTypes().SelectMany(et => et.GetForeignKeys()))
         {
@@ -64,6 +64,26 @@ public class ResourceLabModelTests
         Assert.NotNull(objEntity.FindProperty(nameof(ResourceObject.DeletedAtUtc)));
         Assert.NotNull(objEntity.FindProperty(nameof(ResourceObject.DeleteMarker)));
         Assert.NotNull(objEntity.FindProperty(nameof(ResourceObject.LastDeleteError)));
+
+        var jobEntity = model.FindEntityType(typeof(ResourceJob))!;
+        Assert.True(jobEntity.FindProperty(nameof(ResourceJob.TranscriptionProfileId))!.IsNullable);
+        Assert.True(jobEntity.FindProperty(nameof(ResourceJob.TranscriptionProfileVersion))!.IsNullable);
+        var activeTranscriptionIdx = jobEntity.GetIndexes()
+            .Single(i => i.GetDatabaseName() == "UX_ResourceJobs_ActiveTranscriptionIdentity");
+        Assert.True(activeTranscriptionIdx.IsUnique);
+        Assert.Equal(
+            "[Status] IN ('Queued', 'Running') AND [JobType] = 'audio-transcription' AND [ResourceId] IS NOT NULL AND [TranscriptionProfileId] IS NOT NULL AND [TranscriptionProfileVersion] IS NOT NULL",
+            activeTranscriptionIdx.GetFilter());
+
+        var transcriptionEntity = model.FindEntityType(typeof(AudioTranscription))!;
+        Assert.Equal("AudioTranscriptions", transcriptionEntity.GetTableName());
+        var transcriptIdx = transcriptionEntity.GetIndexes()
+            .Single(i => i.GetDatabaseName() == "UX_AudioTranscriptions_Identity");
+        Assert.True(transcriptIdx.IsUnique);
+        Assert.Equal(
+            new[] { nameof(AudioTranscription.ResourceId), nameof(AudioTranscription.TranscriptionProfileId), nameof(AudioTranscription.TranscriptionProfileVersion) },
+            transcriptIdx.Properties.Select(p => p.Name).ToArray());
+        Assert.Equal(typeof(string), transcriptionEntity.FindProperty(nameof(AudioTranscription.SegmentsJson))!.ClrType);
     }
 
     [Fact]

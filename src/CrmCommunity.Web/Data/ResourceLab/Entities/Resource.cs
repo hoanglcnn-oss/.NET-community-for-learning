@@ -28,4 +28,5 @@ public sealed class Resource
     public ICollection<ResourceAttachment> Attachments { get; set; } = [];
     public ICollection<ResourceObject> Objects { get; set; } = [];
     public ICollection<ResourceJob> Jobs { get; set; } = [];
+    public ICollection<AudioTranscription> AudioTranscriptions { get; set; } = [];
 }

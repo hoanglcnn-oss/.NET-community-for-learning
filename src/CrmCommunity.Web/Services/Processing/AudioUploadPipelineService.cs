@@ -3,6 +3,7 @@ using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Registry;
 using CrmCommunity.Web.Services.Security;
 using CrmCommunity.Web.Services.Storage;
+using CrmCommunity.Web.Services.Transcription;
 using Microsoft.Extensions.Options;
 
 namespace CrmCommunity.Web.Services.Processing;
@@ -62,6 +63,7 @@ public sealed class AudioUploadPipelineService
     private readonly IObjectStorageAdapter _storage;
     private readonly AudioProcessingOptions _audioOptions;
     private readonly WorkspaceOptions _workspaceOptions;
+    private readonly AudioTranscriptionRequestService _transcriptionRequests;
     private readonly ILogger<AudioUploadPipelineService> _logger;
 
     public AudioUploadPipelineService(
@@ -73,6 +75,7 @@ public sealed class AudioUploadPipelineService
         IObjectStorageAdapter storage,
         IOptions<AudioProcessingOptions> audioOptions,
         IOptions<WorkspaceOptions> workspaceOptions,
+        AudioTranscriptionRequestService transcriptionRequests,
         ILogger<AudioUploadPipelineService> logger)
     {
         _ingestService = ingestService;
@@ -83,6 +86,7 @@ public sealed class AudioUploadPipelineService
         _storage = storage;
         _audioOptions = audioOptions.Value;
         _workspaceOptions = workspaceOptions.Value;
+        _transcriptionRequests = transcriptionRequests;
         _logger = logger;
     }
 
@@ -288,6 +292,13 @@ public sealed class AudioUploadPipelineService
             switch (reserve.Outcome)
             {
                 case ReservationOutcome.ReusedReady:
+                    // Reuse đã commit attachment Active trên Resource Ready; đăng ký STT
+                    // theo identity (transcript/job hiện có sẽ được tái sử dụng).
+                    if (reserve.AttachmentId.HasValue)
+                    {
+                        await TryRegisterAutomaticTranscriptionAsync(reserve.ResourceId, reserve.AttachmentId.Value);
+                    }
+
                     return new AudioUploadResult(
                         AudioUploadOutcome.ReusedReady,
                         reserve.ResourceId,
@@ -298,6 +309,12 @@ public sealed class AudioUploadPipelineService
                         Detail: "Reused existing Ready audio resource.");
 
                 case ReservationOutcome.RestoredFromPendingDeletion:
+                    // Restore đã commit Resource Ready + attachment Active; đăng ký STT tương tự reuse.
+                    if (reserve.AttachmentId.HasValue)
+                    {
+                        await TryRegisterAutomaticTranscriptionAsync(reserve.ResourceId, reserve.AttachmentId.Value);
+                    }
+
                     return new AudioUploadResult(
                         AudioUploadOutcome.RestoredFromPendingDeletion,
                         reserve.ResourceId,
@@ -436,6 +453,10 @@ public sealed class AudioUploadPipelineService
                     expectedRequiredCount: 1,
                     ct);
 
+                // MarkReadyAsync đã commit Resource Ready + Attachment Active (transaction riêng).
+                // Chỉ sau commit mới đăng ký STT; không chờ inference và không đổi kết quả upload.
+                await TryRegisterAutomaticTranscriptionAsync(reserve.ResourceId, attachmentId);
+
                 var canonicalObject = new PublishedAudioObject(
                     CanonicalRole,
                     objectKey,
@@ -478,6 +499,46 @@ public sealed class AudioUploadPipelineService
         finally
         {
             CleanupWorkspaceBestEffort(ingest.UploadId, jobId);
+        }
+    }
+
+    // PSEUDOCODE (nghiệp vụ đã chốt):
+    //   Sau khi audio Resource đã Ready, canonical object đã Verified
+    //   và Attachment đã Active (đã commit thành công):
+    //     Yêu cầu đăng ký transcription job.
+    //     Nếu transcript hoặc job phù hợp đã tồn tại -> tái sử dụng, không tạo trùng.
+    //     Không chờ Whisper xử lý xong; trả kết quả upload cho caller như hiện tại.
+    //     Nếu không đăng ký được STT job -> ghi log lỗi để có thể yêu cầu lại thủ công,
+    //     KHÔNG chuyển audio Resource thành Failed và không làm fail upload.
+    // Giới hạn PoC: nếu process crash giữa lúc audio Ready và đăng ký job, cần manual
+    // request để khôi phục; chưa có outbox/reconciliation service.
+    private async Task TryRegisterAutomaticTranscriptionAsync(Guid resourceId, Guid attachmentId)
+    {
+        try
+        {
+            // Audio đã commit Ready; dùng CancellationToken.None để việc hủy request
+            // không làm mất đăng ký STT của một audio đã thành công.
+            var result = await _transcriptionRequests.RegisterAutomaticAsync(attachmentId, CancellationToken.None);
+            if (result.Outcome is not (
+                TranscriptionRegistrationOutcome.QueuedNew or
+                TranscriptionRegistrationOutcome.JobActive or
+                TranscriptionRegistrationOutcome.TranscriptAvailable))
+            {
+                _logger.LogWarning(
+                    "Automatic transcription registration did not queue a job for Resource {ResourceId}, Attachment {AttachmentId}: outcome={Outcome}, detail={Detail}",
+                    resourceId,
+                    attachmentId,
+                    result.Outcome,
+                    result.Detail);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex,
+                "Automatic transcription registration failed for Resource {ResourceId}, Attachment {AttachmentId}. Audio remains Ready; request transcription manually to retry.",
+                resourceId,
+                attachmentId);
         }
     }
 

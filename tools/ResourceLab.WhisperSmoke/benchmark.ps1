@@ -156,6 +156,8 @@ foreach ($fixture in $fixtures) {
                 $processFinished = $false
                 while (-not $processFinished) {
                     try {
+                        # Refresh cập nhật cache Process trước khi lấy WorkingSet64; nếu không có thể đọc số liệu cũ.
+                        $process.Refresh()
                         $workingSetBytes = $process.WorkingSet64
                         if ($workingSetBytes -gt 0 -and
                             ($null -eq $peakWorkingSetBytes -or $workingSetBytes -gt $peakWorkingSetBytes)) {

@@ -23,6 +23,48 @@ namespace CrmCommunity.Web.Data.ResourceLab.Migrations
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
 
+            modelBuilder.Entity("CrmCommunity.Web.Data.ResourceLab.Entities.AudioTranscription", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid>("ResourceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("SegmentsJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("TranscriptText")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("TranscriptionProfileId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("TranscriptionProfileVersion")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<DateTimeOffset>("UpdatedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ResourceId", "TranscriptionProfileId", "TranscriptionProfileVersion")
+                        .IsUnique()
+                        .HasDatabaseName("UX_AudioTranscriptions_Identity");
+
+                    b.ToTable("AudioTranscriptions", "resourcelab");
+                });
+
             modelBuilder.Entity("CrmCommunity.Web.Data.ResourceLab.Entities.Resource", b =>
                 {
                     b.Property<Guid>("Id")
@@ -221,6 +263,14 @@ namespace CrmCommunity.Web.Data.ResourceLab.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("nvarchar(32)");
 
+                    b.Property<string>("TranscriptionProfileId")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("TranscriptionProfileVersion")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
                     b.Property<DateTimeOffset>("UpdatedAtUtc")
                         .HasColumnType("datetimeoffset");
 
@@ -233,6 +283,11 @@ namespace CrmCommunity.Web.Data.ResourceLab.Migrations
                     b.HasIndex("ResourceId");
 
                     b.HasIndex("Status", "CreatedAtUtc");
+
+                    b.HasIndex("ResourceId", "JobType", "TranscriptionProfileId", "TranscriptionProfileVersion")
+                        .IsUnique()
+                        .HasDatabaseName("UX_ResourceJobs_ActiveTranscriptionIdentity")
+                        .HasFilter("[Status] IN ('Queued', 'Running') AND [JobType] = 'audio-transcription' AND [ResourceId] IS NOT NULL AND [TranscriptionProfileId] IS NOT NULL AND [TranscriptionProfileVersion] IS NOT NULL");
 
                     b.ToTable("ResourceJobs", "resourcelab");
                 });
@@ -314,6 +369,17 @@ namespace CrmCommunity.Web.Data.ResourceLab.Migrations
                     b.ToTable("ResourceObjects", "resourcelab");
                 });
 
+            modelBuilder.Entity("CrmCommunity.Web.Data.ResourceLab.Entities.AudioTranscription", b =>
+                {
+                    b.HasOne("CrmCommunity.Web.Data.ResourceLab.Entities.Resource", "Resource")
+                        .WithMany("AudioTranscriptions")
+                        .HasForeignKey("ResourceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Resource");
+                });
+
             modelBuilder.Entity("CrmCommunity.Web.Data.ResourceLab.Entities.ResourceAttachment", b =>
                 {
                     b.HasOne("CrmCommunity.Web.Data.ResourceLab.Entities.Resource", "Resource")
@@ -349,6 +415,8 @@ namespace CrmCommunity.Web.Data.ResourceLab.Migrations
             modelBuilder.Entity("CrmCommunity.Web.Data.ResourceLab.Entities.Resource", b =>
                 {
                     b.Navigation("Attachments");
+
+                    b.Navigation("AudioTranscriptions");
 
                     b.Navigation("Jobs");
 

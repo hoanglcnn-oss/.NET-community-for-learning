@@ -11,6 +11,7 @@ public sealed class ResourceLabDbContext(DbContextOptions<ResourceLabDbContext> 
     public DbSet<ResourceAttachment> Attachments => Set<ResourceAttachment>();
     public DbSet<ResourceObject> ResourceObjects => Set<ResourceObject>();
     public DbSet<ResourceJob> ResourceJobs => Set<ResourceJob>();
+    public DbSet<AudioTranscription> AudioTranscriptions => Set<AudioTranscription>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -107,12 +108,47 @@ public sealed class ResourceLabDbContext(DbContextOptions<ResourceLabDbContext> 
             entity.Property(x => x.ContextUnit).HasMaxLength(64);
             entity.Property(x => x.FileName).HasMaxLength(260);
             entity.Property(x => x.CreatedByUserId).HasMaxLength(128);
+            entity.Property(x => x.TranscriptionProfileId).HasMaxLength(64);
+            entity.Property(x => x.TranscriptionProfileVersion).HasMaxLength(32);
 
             entity.HasIndex(x => new { x.Status, x.CreatedAtUtc });
             entity.HasIndex(x => x.ResourceId);
 
+            // Chỉ cho phép tối đa một STT job đang Active (Queued/Running) cho cùng
+            // transcription identity (ResourceId + profile + version). Đây là lớp bảo vệ
+            // thứ hai ở database sau row-lock Resource; unique-violation được service bắt
+            // và trả về job hiện có thay vì tạo job trùng.
+            // Điều kiện lọc loại trừ video job (TranscriptionProfileId IS NULL) và job
+            // đã terminal (Succeeded/Failed) để retry có thể tạo job mới.
+            entity.HasIndex(x => new { x.ResourceId, x.JobType, x.TranscriptionProfileId, x.TranscriptionProfileVersion })
+                .IsUnique()
+                .HasDatabaseName("UX_ResourceJobs_ActiveTranscriptionIdentity")
+                .HasFilter("[Status] IN ('Queued', 'Running') AND [JobType] = 'audio-transcription' AND [ResourceId] IS NOT NULL AND [TranscriptionProfileId] IS NOT NULL AND [TranscriptionProfileVersion] IS NOT NULL");
+
             entity.HasOne(x => x.Resource)
                 .WithMany(r => r.Jobs)
+                .HasForeignKey(x => x.ResourceId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // Kết quả transcription theo transcription identity; mỗi identity chỉ có một bản ghi.
+        builder.Entity<AudioTranscription>(entity =>
+        {
+            entity.ToTable("AudioTranscriptions");
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.TranscriptionProfileId).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.TranscriptionProfileVersion).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.TranscriptText).HasColumnType("nvarchar(max)").IsRequired();
+            entity.Property(x => x.SegmentsJson).HasColumnType("nvarchar(max)").IsRequired();
+
+            // Unique constraint chống lưu trùng transcript cho cùng Resource + profile + version.
+            entity.HasIndex(x => new { x.ResourceId, x.TranscriptionProfileId, x.TranscriptionProfileVersion })
+                .IsUnique()
+                .HasDatabaseName("UX_AudioTranscriptions_Identity");
+
+            entity.HasOne(x => x.Resource)
+                .WithMany(r => r.AudioTranscriptions)
                 .HasForeignKey(x => x.ResourceId)
                 .OnDelete(DeleteBehavior.Restrict);
         });

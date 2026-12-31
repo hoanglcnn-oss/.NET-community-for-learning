@@ -10,6 +10,7 @@ using CrmCommunity.Web.Services.Delivery;
 using CrmCommunity.Web.Services.Processing;
 using CrmCommunity.Web.Services.Registry;
 using CrmCommunity.Web.Services.Storage;
+using CrmCommunity.Web.Services.Transcription;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Mvc;
@@ -53,6 +54,7 @@ public sealed class AudioIntegrationHardeningTests
                 null!,
                 Options.Create(new AudioProcessingOptions()),
                 Options.Create(new WorkspaceOptions()),
+                null!,
                 NullLogger<AudioUploadPipelineService>.Instance);
 
             var controller = CreateUploadController(pipeline);
@@ -119,6 +121,7 @@ public sealed class AudioIntegrationHardeningTests
                 null!,
                 Options.Create(audioOptions),
                 Options.Create(workspaceOptions),
+                null!,
                 NullLogger<AudioUploadPipelineService>.Instance);
 
             var videoBytes = new byte[aboveAudioLimitBytes];
@@ -210,6 +213,12 @@ public sealed class AudioIntegrationHardeningTests
                     storage,
                     Options.Create(new AudioProcessingOptions()),
                     Options.Create(new WorkspaceOptions()),
+                    new AudioTranscriptionRequestService(
+                        db,
+                        registry,
+                        new PoCResourceAccessPolicy(),
+                        Options.Create(new AudioTranscriptionOptions()),
+                        TimeProvider.System),
                     NullLogger<AudioUploadPipelineService>.Instance);
 
                 var result = await pipeline.UploadAsync(new AudioUploadRequest(
@@ -256,6 +265,12 @@ public sealed class AudioIntegrationHardeningTests
                     failingStorage,
                     Options.Create(new AudioProcessingOptions()),
                     Options.Create(new WorkspaceOptions()),
+                    new AudioTranscriptionRequestService(
+                        db,
+                        registry,
+                        new PoCResourceAccessPolicy(),
+                        Options.Create(new AudioTranscriptionOptions()),
+                        TimeProvider.System),
                     NullLogger<AudioUploadPipelineService>.Instance);
                 var failed = await retryPipeline.UploadAsync(new AudioUploadRequest(
                     new MemoryStream([0x1A, 0x45, 0xDF, 0xA3, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
@@ -274,15 +289,22 @@ public sealed class AudioIntegrationHardeningTests
                 recoveredStorage.HeadObjectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
                     .Returns(call => Task.FromResult<ObjectHeadResult?>(
                         new ObjectHeadResult(call.ArgAt<string>(0), 15, "audio/webm", "retry-etag")));
+                var retryRegistry = new ResourceRegistryService(retryDb, TimeProvider.System);
                 var actualRetry = new AudioUploadPipelineService(
                     new UploadIngestService(workspace, new FileSignatureInspector(), scanner, Options.Create(new WorkspaceOptions())),
                     workspace,
-                    new ResourceRegistryService(retryDb, TimeProvider.System),
+                    retryRegistry,
                     processor,
                     new ObjectKeyBuilder(new ObjectStorageBoundaryGuard("poc_lab/", writeEnabled: true)),
                     recoveredStorage,
                     Options.Create(new AudioProcessingOptions()),
                     Options.Create(new WorkspaceOptions()),
+                    new AudioTranscriptionRequestService(
+                        retryDb,
+                        retryRegistry,
+                        new PoCResourceAccessPolicy(),
+                        Options.Create(new AudioTranscriptionOptions()),
+                        TimeProvider.System),
                     NullLogger<AudioUploadPipelineService>.Instance);
                 var retryResult = await actualRetry.UploadAsync(new AudioUploadRequest(
                     new MemoryStream([0x1A, 0x45, 0xDF, 0xA3, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
@@ -350,15 +372,22 @@ public sealed class AudioIntegrationHardeningTests
             async Task<AudioUploadResult> UploadAsync(string scope, byte[]? payload = null, CancellationToken token = default)
             {
                 await using var db = new ResourceLabDbContext(dbOptions);
+                var registry = new ResourceRegistryService(db, TimeProvider.System);
                 var pipeline = new AudioUploadPipelineService(
                     new UploadIngestService(workspace, new FileSignatureInspector(), scanner, Options.Create(workspaceOptions)),
                     workspace,
-                    new ResourceRegistryService(db, TimeProvider.System),
+                    registry,
                     processor,
                     new ObjectKeyBuilder(new ObjectStorageBoundaryGuard("poc_lab/", writeEnabled: true)),
                     storage,
                     Options.Create(audioOptions),
                     Options.Create(workspaceOptions),
+                    new AudioTranscriptionRequestService(
+                        db,
+                        registry,
+                        new PoCResourceAccessPolicy(),
+                        Options.Create(new AudioTranscriptionOptions()),
+                        TimeProvider.System),
                     NullLogger<AudioUploadPipelineService>.Instance);
                 return await pipeline.UploadAsync(new AudioUploadRequest(
                     new MemoryStream(payload ?? sourceBytes), "source.mp4", "mxh", scope, "video-audio-x", scope,

@@ -14,7 +14,7 @@ using SkiaSharp;
 
 namespace CrmCommunity.Tests;
 
-public sealed class PipelineHardeningTests : IDisposable
+public sealed class PipelineHardeningTests : SqlIntegrationTestBase, IDisposable
 {
     private readonly string _workspaceRoot = Path.Combine(Path.GetTempPath(), $"resourcelab-hardening-{Guid.NewGuid():N}");
 
@@ -31,16 +31,9 @@ public sealed class PipelineHardeningTests : IDisposable
         }
     }
 
-    private static ResourceLabDbContext CreateDbContext()
+    private ResourceLabDbContext CreateDbContext()
     {
-        var conn = Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-            ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(
-                conn,
-                sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
-        return new ResourceLabDbContext(options);
+        return CurrentDatabase.CreateContext();
     }
 
     private static string NewSha256Hex() =>
@@ -49,6 +42,7 @@ public sealed class PipelineHardeningTests : IDisposable
     [EnvFact("RUN_SQL_TESTS")]
     public async Task MarkReadyAsync_RejectsEmptyOrIncompleteInventory_RequiresAllExpectedVerified_2B_H1()
     {
+        await GetDatabaseAsync("PipelineHardening");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -92,6 +86,7 @@ public sealed class PipelineHardeningTests : IDisposable
     [EnvFact("RUN_SQL_TESTS")]
     public async Task UploadAsync_ExceptionDuringProcessing_MarksFailedNotStuckPending_AndAllowsRetry_2B_H2()
     {
+        await GetDatabaseAsync("PipelineHardening");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 

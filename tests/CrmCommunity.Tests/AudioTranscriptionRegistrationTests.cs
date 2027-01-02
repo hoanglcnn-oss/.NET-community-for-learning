@@ -18,7 +18,7 @@ using NSubstitute;
 
 namespace CrmCommunity.Tests;
 
-public sealed class AudioTranscriptionRegistrationTests
+public sealed class AudioTranscriptionRegistrationTests : SqlIntegrationTestBase
 {
     private const string OwnerScope = "LAB00001";
     private static readonly string CanonicalKeyName = FfmpegAudioProcessor.OutputFileName;
@@ -40,8 +40,8 @@ public sealed class AudioTranscriptionRegistrationTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task UploadAudio_PublishedNew_Reused_And_Restored_RegisterExactlyOneActiveJob()
     {
-        var conn = GetIsolatedConnectionString();
-        var dbOptions = CreateDbOptions(conn);
+        await GetDatabaseAsync("AudioTranscription");
+        var dbOptions = CurrentDatabase.CreateOptions();
         var workspaceRoot = Path.Combine(Path.GetTempPath(), "stt-07c1-upload-" + Guid.NewGuid().ToString("N"));
         try
         {
@@ -169,15 +169,15 @@ public sealed class AudioTranscriptionRegistrationTests
         }
         finally
         {
-            await CleanupAsync(dbOptions, workspaceRoot);
+            CleanupWorkspace(workspaceRoot);
         }
     }
 
     [EnvFact("RUN_SQL_TESTS")]
     public async Task Registration_RejectsInvalidState_Unauthorized_And_SoftDeletedAttachment()
     {
-        var conn = GetIsolatedConnectionString();
-        var dbOptions = CreateDbOptions(conn);
+        await GetDatabaseAsync("AudioTranscription");
+        var dbOptions = CurrentDatabase.CreateOptions();
         try
         {
             await using (var setup = new ResourceLabDbContext(dbOptions))
@@ -267,15 +267,15 @@ public sealed class AudioTranscriptionRegistrationTests
         }
         finally
         {
-            await CleanupAsync(dbOptions, workspaceRoot: null);
+            CleanupWorkspace(workspaceRoot: null);
         }
     }
 
     [EnvFact("RUN_SQL_TESTS")]
     public async Task FailedJob_RequiresExplicitRetry_ConcurrentRequests_AndUniqueIndexGuard()
     {
-        var conn = GetIsolatedConnectionString();
-        var dbOptions = CreateDbOptions(conn);
+        await GetDatabaseAsync("AudioTranscription");
+        var dbOptions = CurrentDatabase.CreateOptions();
         try
         {
             await using (var setup = new ResourceLabDbContext(dbOptions))
@@ -366,15 +366,15 @@ public sealed class AudioTranscriptionRegistrationTests
         }
         finally
         {
-            await CleanupAsync(dbOptions, workspaceRoot: null);
+            CleanupWorkspace(workspaceRoot: null);
         }
     }
 
     [EnvFact("RUN_SQL_TESTS")]
     public async Task ProfileChangeCreatesNewIdentity_TranscriptUniqueConstraint_AndSharedAcrossAttachments()
     {
-        var conn = GetIsolatedConnectionString();
-        var dbOptions = CreateDbOptions(conn);
+        await GetDatabaseAsync("AudioTranscription");
+        var dbOptions = CurrentDatabase.CreateOptions();
         try
         {
             await using (var setup = new ResourceLabDbContext(dbOptions))
@@ -499,15 +499,15 @@ public sealed class AudioTranscriptionRegistrationTests
         }
         finally
         {
-            await CleanupAsync(dbOptions, workspaceRoot: null);
+            CleanupWorkspace(workspaceRoot: null);
         }
     }
 
     [EnvFact("RUN_SQL_TESTS")]
     public async Task AutomaticRegistrationFailure_LeavesAudioReady_AndAllowsManualRecovery()
     {
-        var conn = GetIsolatedConnectionString();
-        var dbOptions = CreateDbOptions(conn);
+        await GetDatabaseAsync("AudioTranscription");
+        var dbOptions = CurrentDatabase.CreateOptions();
         var workspaceRoot = Path.Combine(Path.GetTempPath(), "stt-07c1-failure-" + Guid.NewGuid().ToString("N"));
         try
         {
@@ -558,7 +558,7 @@ public sealed class AudioTranscriptionRegistrationTests
         }
         finally
         {
-            await CleanupAsync(dbOptions, workspaceRoot);
+            CleanupWorkspace(workspaceRoot);
         }
     }
 
@@ -753,27 +753,8 @@ public sealed class AudioTranscriptionRegistrationTests
     private static string Sha256Hex(byte[] payload) =>
         Convert.ToHexStringLower(SHA256.HashData(payload));
 
-    private static string GetIsolatedConnectionString()
+    private static void CleanupWorkspace(string? workspaceRoot)
     {
-        var source = Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-            ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
-        var builder = new SqlConnectionStringBuilder(source)
-        {
-            InitialCatalog = $"ResourceLabDb_AudioStt07C1_{Guid.NewGuid():N}"
-        };
-        return builder.ConnectionString;
-    }
-
-    private static DbContextOptions<ResourceLabDbContext> CreateDbOptions(string connectionString) =>
-        new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(connectionString, sql =>
-                sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
-
-    private static async Task CleanupAsync(DbContextOptions<ResourceLabDbContext> options, string? workspaceRoot)
-    {
-        await using var cleanup = new ResourceLabDbContext(options);
-        await cleanup.Database.EnsureDeletedAsync();
         if (!string.IsNullOrWhiteSpace(workspaceRoot) && Directory.Exists(workspaceRoot))
         {
             Directory.Delete(workspaceRoot, recursive: true);

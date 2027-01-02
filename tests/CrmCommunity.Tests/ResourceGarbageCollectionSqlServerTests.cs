@@ -17,10 +17,8 @@ using NSubstitute;
 namespace CrmCommunity.Tests;
 
 [Collection("LifecycleSqlTests")]
-public sealed class ResourceGarbageCollectionSqlServerTests
+public sealed class ResourceGarbageCollectionSqlServerTests : SqlIntegrationTestBase
 {
-    private const string DedicatedLifecycleDatabase = "ResourceLabDb_LifecycleTests";
-
     private sealed class MutableTimeProvider(DateTimeOffset initialUtc) : TimeProvider
     {
         private DateTimeOffset _utcNow = initialUtc;
@@ -28,47 +26,12 @@ public sealed class ResourceGarbageCollectionSqlServerTests
         public void Advance(TimeSpan delta) => _utcNow = _utcNow.Add(delta);
     }
 
-    internal static void ValidateDedicatedDatabaseName(string? catalog)
+    private ResourceLabDbContext CreateContext()
     {
-        if (!string.Equals(catalog, DedicatedLifecycleDatabase, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidOperationException(
-                $"Lifecycle GC SQL tests are strictly restricted to '{DedicatedLifecycleDatabase}', got '{catalog}'.");
-        }
+        return CurrentDatabase.CreateContext();
     }
 
-    private static string GetConnectionString()
-    {
-        var explicitConn = Environment.GetEnvironmentVariable("RESOURCELAB_LIFECYCLE_SQL_CONNECTION");
-        if (!string.IsNullOrWhiteSpace(explicitConn))
-        {
-            var explicitBuilder = new SqlConnectionStringBuilder(explicitConn);
-            ValidateDedicatedDatabaseName(explicitBuilder.InitialCatalog);
-            return explicitBuilder.ConnectionString;
-        }
-
-        var baseConn = Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-            ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
-        var builder = new SqlConnectionStringBuilder(baseConn)
-        {
-            InitialCatalog = DedicatedLifecycleDatabase
-        };
-
-        ValidateDedicatedDatabaseName(builder.InitialCatalog);
-        return builder.ConnectionString;
-    }
-
-    private static ResourceLabDbContext CreateContext()
-    {
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(
-                GetConnectionString(),
-                sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
-        return new ResourceLabDbContext(options);
-    }
-
-    private static async Task CleanupScopeAsync(string scope)
+    private async Task CleanupScopeAsync(string scope)
     {
         await using var db = CreateContext();
         var resourceIds = await db.Resources
@@ -153,6 +116,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task DryRun_IsStrictlyReadOnly_AndEstimatesLogicalBytesWithoutExpectedObjects_5B_I1()
     {
+        await GetDatabaseAsync("LifecycleGc");
         var scope = "GC1-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
@@ -221,6 +185,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task PhysicalDeleteGates_And_InvalidOptions_FailClosedBeforeSqlClaim_5B_I2()
     {
+        await GetDatabaseAsync("LifecycleGc");
         var scope = "GC2-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
@@ -258,6 +223,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task AtomicClaim_ExactDelete_CommitsSqlBeforeS3Delete_AndRecordsDeleteMarker_5B_I3()
     {
+        await GetDatabaseAsync("LifecycleGc");
         var scope = "GC3-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
@@ -327,6 +293,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task PartialS3Failure_Retry_NoDoubleCount_ExpectedObjects_And_MaxRetries_5B_I4()
     {
+        await GetDatabaseAsync("LifecycleGc");
         var scope = "GC4-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
@@ -416,6 +383,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task ConcurrentGcAndRetry_SameResourceId_SerializedWithoutDuplicateDeletes_5B_I5()
     {
+        await GetDatabaseAsync("LifecycleGc");
         var scope = "GC5-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
@@ -482,6 +450,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task InventoryBoundaryValidation_RejectsCrossResourceKey_ZeroDeletes_5B_I6()
     {
+        await GetDatabaseAsync("LifecycleGc");
         var scope = "GC6-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
@@ -536,6 +505,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task SqlClaimAbortedByConcurrentRestore_ZeroS3Deletes_5B_I7()
     {
+        await GetDatabaseAsync("LifecycleGc");
         var scope = "GC7-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
@@ -591,6 +561,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task UnavailableVerification_404MarksUnavailable_403TimeoutInconclusive_ConcurrentDeletingNotOverwritten_5B_I8()
     {
+        await GetDatabaseAsync("LifecycleGc");
         var scope = "GC8-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
@@ -679,21 +650,22 @@ public sealed class ResourceGarbageCollectionSqlServerTests
     }
 
     [Fact]
-    public void DedicatedDatabaseGuard_AllowsOnlyLifecycleTestDatabase()
+    public void DedicatedDatabaseGuard_AllowsOnlyUnifiedIsolatedTestDatabase()
     {
-        ResourceLifecycleSqlServerTests.ValidateDedicatedDatabaseName("ResourceLabDb_LifecycleTests");
-        ValidateDedicatedDatabaseName("resourcelabdb_lifecycletests");
+        var validName = SqlTestDatabaseGuard.BuildDatabaseName("Lifecycle");
+        Assert.Equal(validName, SqlTestDatabaseGuard.ValidateDatabaseName(validName));
 
-        Assert.Throws<InvalidOperationException>(() => ValidateDedicatedDatabaseName("ResourceLabDb"));
-        Assert.Throws<InvalidOperationException>(() => ValidateDedicatedDatabaseName("CrmCommunity"));
-        Assert.Throws<InvalidOperationException>(() => ValidateDedicatedDatabaseName("master"));
-        Assert.Throws<InvalidOperationException>(() => ValidateDedicatedDatabaseName(""));
-        Assert.Throws<InvalidOperationException>(() => ResourceLifecycleSqlServerTests.ValidateDedicatedDatabaseName("ResourceLabDb"));
+        Assert.Throws<InvalidOperationException>(() => SqlTestDatabaseGuard.ValidateDatabaseName("ResourceLabDb"));
+        Assert.Throws<InvalidOperationException>(() => SqlTestDatabaseGuard.ValidateDatabaseName("CrmCommunity"));
+        Assert.Throws<InvalidOperationException>(() => SqlTestDatabaseGuard.ValidateDatabaseName("master"));
+        Assert.Throws<InvalidOperationException>(() => SqlTestDatabaseGuard.ValidateDatabaseName("ResourceLabDb_LifecycleTests"));
+        Assert.Throws<InvalidOperationException>(() => SqlTestDatabaseGuard.ValidateDatabaseName(""));
     }
 
     [EnvFact("RUN_SQL_TESTS")]
     public async Task RetryReconcile_HeadVerification_Reconciles404AfterSqlFailure_DoesNotTreat403OrTimeoutAsMissing_REV_5B_01()
     {
+        await GetDatabaseAsync("LifecycleGc");
         var scope = "GC9-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
@@ -803,6 +775,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task BatchSelection_DoesNotStarveEligibleOrRetryableResources_REV_5B_02()
     {
+        await GetDatabaseAsync("LifecycleGc");
         var scope = "GC10-" + Guid.NewGuid().ToString("N")[..8];
         try
         {

@@ -14,7 +14,7 @@ using SkiaSharp;
 
 namespace CrmCommunity.Tests;
 
-public sealed class ImageUploadPipelineTests : IDisposable
+public sealed class ImageUploadPipelineTests : SqlIntegrationTestBase, IDisposable
 {
     private readonly string _workspaceRoot;
 
@@ -32,29 +32,18 @@ public sealed class ImageUploadPipelineTests : IDisposable
         }
     }
 
-    private static bool ShouldRunSql() =>
-        string.Equals(Environment.GetEnvironmentVariable("RUN_SQL_TESTS"), "1", StringComparison.Ordinal);
-
     private static bool ShouldRunS3E2E() =>
         string.Equals(Environment.GetEnvironmentVariable("RUN_S3_E2E_TESTS"), "1", StringComparison.Ordinal);
 
-    private static string GetSqlConnectionString() =>
-        Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-        ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
-
-    private static ResourceLabDbContext CreateDbContext()
+    private ResourceLabDbContext CreateDbContext()
     {
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(
-                GetSqlConnectionString(),
-                sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
-        return new ResourceLabDbContext(options);
+        return CurrentDatabase.CreateContext();
     }
 
     [EnvFact("RUN_SQL_TESTS")]
     public async Task UploadAsync_HappyPath_RecordsExpectedBeforePut_VerifiesHead_CommitsReady_CleansWorkspace()
     {
+        await GetDatabaseAsync("ImageUpload");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -133,6 +122,7 @@ public sealed class ImageUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS")]
     public async Task UploadAsync_PartialS3Failure_MarksFailed_DoesNotCommitReady_PreservesInventory_CleansWorkspace_2B_I2()
     {
+        await GetDatabaseAsync("ImageUpload");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -205,6 +195,7 @@ public sealed class ImageUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS")]
     public async Task UploadAsync_CorruptJpegHeader_MarksFailed_ZeroS3Calls_CleansWorkspace()
     {
+        await GetDatabaseAsync("ImageUpload");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -241,6 +232,7 @@ public sealed class ImageUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_S3_E2E_TESTS")]
     public async Task UploadAsync_RealVnptS3_EndToEnd_VerifiesSha256AndCleansUp_2B_I1()
     {
+        await GetDatabaseAsync("ImageUpload");
         var config = new ConfigurationBuilder()
             .SetBasePath(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "CrmCommunity.Web")))
             .AddJsonFile("appsettings.json", optional: false)

@@ -13,7 +13,7 @@ using SkiaSharp;
 
 namespace CrmCommunity.Tests;
 
-public sealed class ImageAdaptiveIntegrationTests : IDisposable
+public sealed class ImageAdaptiveIntegrationTests : SqlIntegrationTestBase, IDisposable
 {
     private readonly string _workspaceRoot;
 
@@ -31,23 +31,15 @@ public sealed class ImageAdaptiveIntegrationTests : IDisposable
         }
     }
 
-    private static string GetSqlConnectionString() =>
-        Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-        ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
-
-    private static ResourceLabDbContext CreateDbContext()
+    private ResourceLabDbContext CreateDbContext()
     {
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(
-                GetSqlConnectionString(),
-                sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
-        return new ResourceLabDbContext(options);
+        return CurrentDatabase.CreateContext();
     }
 
     [EnvFact("RUN_SQL_TESTS")]
     public async Task AdaptivePipeline_1And2And3PhysicalObjects_RecordsExactCoverageDimensionsAndNoDuplicatePut_2G_C()
     {
+        await GetDatabaseAsync("ImageAdaptive");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -116,6 +108,7 @@ public sealed class ImageAdaptiveIntegrationTests : IDisposable
     [EnvFact("RUN_SQL_TESTS")]
     public async Task MarkReadyAsync_RejectsIncompleteOverlappingInvalidFlagsAndZeroDimensions_2G_C()
     {
+        await GetDatabaseAsync("ImageAdaptive");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
         var registry = new ResourceRegistryService(db, TimeProvider.System);
@@ -183,6 +176,7 @@ public sealed class ImageAdaptiveIntegrationTests : IDisposable
     [EnvFact("RUN_SQL_TESTS")]
     public async Task AdaptivePipeline_ScopedDedup_FixedAdaptiveIsolation_AndConcurrency_2G_C()
     {
+        await GetDatabaseAsync("ImageAdaptive");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 

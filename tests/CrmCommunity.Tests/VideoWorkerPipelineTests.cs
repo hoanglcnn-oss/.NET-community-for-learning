@@ -18,7 +18,7 @@ using NSubstitute;
 
 namespace CrmCommunity.Tests;
 
-public sealed class VideoWorkerPipelineTests : IDisposable
+public sealed class VideoWorkerPipelineTests : SqlIntegrationTestBase, IDisposable
 {
     private readonly string _workspaceRoot;
 
@@ -105,6 +105,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_VIDEO_TOOL_TESTS")]
     public async Task ExecuteJob_HappyPath_Vid06_ClaimsTranscodesUploadsVerifiesAndCommitsAtomically_4C_I1()
     {
+        await GetDatabaseAsync("VideoWorker");
         var testModule = $"mxh_4c_{Guid.NewGuid():N}"[..20];
         var jobType = $"video-hls-{Guid.NewGuid():N}"[..24];
         var stored = new ConcurrentDictionary<string, byte[]>(StringComparer.Ordinal);
@@ -194,6 +195,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_VIDEO_TOOL_TESTS")]
     public async Task ExecuteJob_PartialS3Failure_ResetsVerifiedOnRetry_AndSucceedsOnAttempt2_REV_4C_02()
     {
+        await GetDatabaseAsync("VideoWorker");
         var testModule = $"mxh_4c_{Guid.NewGuid():N}"[..20];
         var jobType = $"video-hls-{Guid.NewGuid():N}"[..24];
         var stored = new ConcurrentDictionary<string, byte[]>(StringComparer.Ordinal);
@@ -308,6 +310,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_VIDEO_TOOL_TESTS")]
     public async Task ExecuteJob_PermanentFailure_And_RetryExhaustion_NeverExceedsMaxAttempts_REV_4C_01()
     {
+        await GetDatabaseAsync("VideoWorker");
         var testModule = $"mxh_4c_{Guid.NewGuid():N}"[..20];
         var jobType = $"video-hls-{Guid.NewGuid():N}"[..24];
         var tracker = new ActiveVideoJobTracker();
@@ -403,6 +406,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_VIDEO_TOOL_TESTS")]
     public async Task ExecuteJob_CompletionCommitUncertainty_RequeriesFreshDbContext_CleansIfSucceeded_REV_4C_03()
     {
+        await GetDatabaseAsync("VideoWorker");
         var testModule = $"mxh_4c_{Guid.NewGuid():N}"[..20];
         var jobType = $"video-hls-{Guid.NewGuid():N}"[..24];
         var stored = new ConcurrentDictionary<string, byte[]>(StringComparer.Ordinal);
@@ -474,6 +478,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS")]
     public async Task ReserveVideoOrReuseAsync_DuplicateRaceWithWorkerCompletion_NeverReturnsAlreadyPendingWithNullJobId_4C_I5()
     {
+        await GetDatabaseAsync("VideoWorker");
         await using var db = CreateSqlDbContext();
         await db.Database.MigrateAsync();
 
@@ -593,6 +598,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS")]
     public async Task ClaimNextVideoJobAsync_ConcurrentWorkers_ClaimsSingleJobExactlyOnce_REV_4C_06()
     {
+        await GetDatabaseAsync("VideoWorker");
         await using var setupDb = CreateSqlDbContext();
         await setupDb.Database.MigrateAsync();
 
@@ -654,6 +660,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS")]
     public async Task RecoverStaleVideoJobsAsync_RequeuesUnderMaxAndFailsExhausted_REV_4C_06()
     {
+        await GetDatabaseAsync("VideoWorker");
         await using var db = CreateSqlDbContext();
         await db.Database.MigrateAsync();
 
@@ -726,6 +733,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_VIDEO_TOOL_TESTS")]
     public async Task ExecuteJob_LostAttemptOwnership_DoesNotDeleteStagedSource_REV_4C_04()
     {
+        await GetDatabaseAsync("VideoWorker");
         var testModule = $"mxh_4c_{Guid.NewGuid():N}"[..20];
         var jobType = $"video-own-{Guid.NewGuid():N}"[..24];
         var tracker = new ActiveVideoJobTracker();
@@ -787,6 +795,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_VIDEO_TOOL_TESTS")]
     public async Task ExecuteJob_CompletionCommitUncertainty_WhenUncommitted_RequeriesViaFreshDbContextAndKeepsSource_REV_4C_04()
     {
+        await GetDatabaseAsync("VideoWorker");
         var testModule = $"mxh_4c_{Guid.NewGuid():N}"[..20];
         var jobType = $"video-unc-{Guid.NewGuid():N}"[..24];
         var stored = new ConcurrentDictionary<string, byte[]>(StringComparer.Ordinal);
@@ -856,6 +865,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_VIDEO_TOOL_TESTS", "RUN_S3_E2E_TESTS")]
     public async Task ExecuteJob_RealSql_RealFfmpeg_RealVnptS3_Vid06_VerifiesSha256AndExactCleanup_4C_I6()
     {
+        await GetDatabaseAsync("VideoWorker");
         var config = new ConfigurationBuilder()
             .SetBasePath(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "CrmCommunity.Web")))
             .AddJsonFile("appsettings.json", optional: false)
@@ -1001,7 +1011,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
         services.AddSingleton<IVideoInspector, FfprobeVideoInspector>();
         services.AddSingleton<IVideoProcessor, FfmpegHlsVideoProcessor>();
         services.AddDbContext<ResourceLabDbContext>(o =>
-            o.UseSqlServer(GetSqlConnectionString(), sql =>
+            o.UseSqlServer(CurrentDatabase.ConnectionString, sql =>
                 sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema)));
         services.AddScoped<ResourceRegistryService>();
         services.AddScoped<ResourceObjectRegistryService>();
@@ -1066,17 +1076,9 @@ public sealed class VideoWorkerPipelineTests : IDisposable
             new Claim(ClaimTypes.Email, email)
         ], "Test"));
 
-    private static string GetSqlConnectionString() =>
-        Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-        ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
-
-    private static ResourceLabDbContext CreateSqlDbContext()
+    private ResourceLabDbContext CreateSqlDbContext()
     {
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(GetSqlConnectionString(), sql =>
-                sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
-        return new ResourceLabDbContext(options);
+        return CurrentDatabase.CreateContext();
     }
 
     private static async Task CleanupSqlResourcesAsync(ResourceLabDbContext db, IReadOnlyCollection<Guid> resourceIds)

@@ -30,7 +30,7 @@ using NSubstitute;
 
 namespace CrmCommunity.Tests;
 
-public sealed class VideoUploadPipelineTests : IDisposable
+public sealed class VideoUploadPipelineTests : SqlIntegrationTestBase, IDisposable
 {
     private readonly string _workspaceRoot;
 
@@ -321,6 +321,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS")]
     public async Task VideoJobStatusService_EnforcesUnitAndRequesterIsolation_MasksContextForSameUnitNonRequester_REV_4B_01()
     {
+        await GetDatabaseAsync("VideoUpload");
         await using var db = CreateSqlDbContext();
         await db.Database.MigrateAsync();
 
@@ -411,6 +412,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_VIDEO_TOOL_TESTS")]
     public async Task UploadAsync_HappyPath_Vid06_CreatesAtomicResourceAndJob_ZeroAttachments_StagesSource_4B_I1()
     {
+        await GetDatabaseAsync("VideoUpload");
         await using var db = CreateSqlDbContext();
         await db.Database.MigrateAsync();
 
@@ -478,6 +480,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_VIDEO_TOOL_TESTS")]
     public async Task UploadAsync_ScopedDedup_ReadyReuse_PendingDeletionRestore_CrossScope_AndPreDedupDurationGuard_4B_I2()
     {
+        await GetDatabaseAsync("VideoUpload");
         await using var db = CreateSqlDbContext();
         await db.Database.MigrateAsync();
 
@@ -567,6 +570,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_VIDEO_TOOL_TESTS")]
     public async Task UploadAsync_ConcurrentDuplicateUploads_CreatesSingleResourceSingleJobSingleStagedFile_4B_I3()
     {
+        await GetDatabaseAsync("VideoUpload");
         await using var cleanupDb = CreateSqlDbContext();
         await cleanupDb.Database.MigrateAsync();
 
@@ -635,6 +639,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_VIDEO_TOOL_TESTS")]
     public async Task Cleanup_ScopedTestIsolation_PreservesPreExistingResourceWithSameSourceHash_REV_4B_05()
     {
+        await GetDatabaseAsync("VideoUpload");
         await using var db = CreateSqlDbContext();
         await db.Database.MigrateAsync();
 
@@ -694,6 +699,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_VIDEO_TOOL_TESTS")]
     public async Task UploadAsync_CancellationDuringReservation_RollsBackSqlAndCleansWorkspace_REV_4B_Cancel()
     {
+        await GetDatabaseAsync("VideoUpload");
         await using var db = CreateSqlDbContext();
         await db.Database.MigrateAsync();
 
@@ -751,6 +757,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_CLAMAV_TESTS", "RUN_VIDEO_TOOL_TESTS")]
     public async Task VideoEndpoints_RealKestrel_RealSql_RealClamAv_Enforces101MiBLimit_Auth_AndJobStatusMasking_4B_I4()
     {
+        await GetDatabaseAsync("VideoUpload");
         await using var cleanupDb = CreateSqlDbContext();
         await cleanupDb.Database.MigrateAsync();
 
@@ -761,7 +768,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
             ResolveTool("ffmpeg"),
             $"-y -hide_banner -loglevel error -f lavfi -i testsrc=size=640x360:rate=24:duration=2 -f lavfi -i sine=frequency=440:duration=2 -c:v libx264 -pix_fmt yuv420p -c:a aac -metadata comment=\"{runTag}\" \"{uniqueVideoPath}\"");
 
-        await using var factory = new RealKestrelVideoFactory(_workspaceRoot, GetSqlConnectionString());
+        await using var factory = new RealKestrelVideoFactory(_workspaceRoot, CurrentDatabase.ConnectionString);
         factory.UseKestrel(0);
         factory.StartServer();
         var server = factory.Services.GetRequiredService<IServer>();
@@ -971,17 +978,9 @@ public sealed class VideoUploadPipelineTests : IDisposable
         return buf;
     }
 
-    private static string GetSqlConnectionString() =>
-        Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-        ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
-
-    private static ResourceLabDbContext CreateSqlDbContext()
+    private ResourceLabDbContext CreateSqlDbContext()
     {
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(GetSqlConnectionString(), sql =>
-                sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
-        return new ResourceLabDbContext(options);
+        return CurrentDatabase.CreateContext();
     }
 
     private static ResourceLabDbContext CreateSqliteOrInMemoryUnavailableContext()

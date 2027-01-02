@@ -13,7 +13,7 @@ using SkiaSharp;
 
 namespace CrmCommunity.Tests;
 
-public sealed class ImageDedupConcurrencySecurityTests : IDisposable
+public sealed class ImageDedupConcurrencySecurityTests : SqlIntegrationTestBase, IDisposable
 {
     private readonly string _workspaceRoot;
 
@@ -31,21 +31,9 @@ public sealed class ImageDedupConcurrencySecurityTests : IDisposable
         }
     }
 
-    private static bool ShouldRunSql() =>
-        string.Equals(Environment.GetEnvironmentVariable("RUN_SQL_TESTS"), "1", StringComparison.Ordinal);
-
-    private static string GetSqlConnectionString() =>
-        Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-        ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
-
-    private static ResourceLabDbContext CreateDbContext()
+    private ResourceLabDbContext CreateDbContext()
     {
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(
-                GetSqlConnectionString(),
-                sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
-        return new ResourceLabDbContext(options);
+        return CurrentDatabase.CreateContext();
     }
 
     private sealed class CountingImageProcessor(IImageProcessor inner) : IImageProcessor
@@ -171,6 +159,7 @@ public sealed class ImageDedupConcurrencySecurityTests : IDisposable
     [EnvFact("RUN_SQL_TESTS")]
     public async Task UploadAsync_SameHashScopeProfile_RenamedFile_ReusesReadyWithoutReencodeOrS3Put_2C_I1()
     {
+        await GetDatabaseAsync("ImageDedup");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -211,6 +200,7 @@ public sealed class ImageDedupConcurrencySecurityTests : IDisposable
     [EnvFact("RUN_SQL_TESTS")]
     public async Task UploadAsync_DifferentScopeOrProfile_CreatesIndependentResourcesAndObjects_2C_I2()
     {
+        await GetDatabaseAsync("ImageDedup");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -243,6 +233,7 @@ public sealed class ImageDedupConcurrencySecurityTests : IDisposable
     [EnvFact("RUN_SQL_TESTS")]
     public async Task UploadAsync_ConcurrentSameFileScopeProfile_CreatesSingleResourceNoDuplicatePut_2C_I3()
     {
+        await GetDatabaseAsync("ImageDedup");
         await using (var setupDb = CreateDbContext())
         {
             await setupDb.Database.MigrateAsync();
@@ -284,6 +275,7 @@ public sealed class ImageDedupConcurrencySecurityTests : IDisposable
     [EnvFact("RUN_SQL_TESTS")]
     public async Task UploadAsync_SecurityGate_BlocksSpoofedCorruptAndEicarBeforeS3_2C_I4()
     {
+        await GetDatabaseAsync("ImageDedup");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 

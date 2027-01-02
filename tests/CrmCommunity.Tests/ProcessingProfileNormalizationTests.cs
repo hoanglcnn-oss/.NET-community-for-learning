@@ -13,7 +13,7 @@ using NSubstitute;
 
 namespace CrmCommunity.Tests;
 
-public sealed class ProcessingProfileNormalizationTests
+public sealed class ProcessingProfileNormalizationTests : SqlIntegrationTestBase
 {
     private const string PreviousMigration = "20261218044116_AddResourceLifecycleMetadata";
 
@@ -51,7 +51,8 @@ public sealed class ProcessingProfileNormalizationTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task Migration_NormalizesAllSixLegacyIdsAcrossAllStatuses_AndPreservesRelatedData()
     {
-        await using var isolated = await IsolatedResourceLabDatabase.CreateAsync();
+        await GetDatabaseAsync("ProcessingProfile");
+        var isolated = CurrentDatabase;
         var now = new DateTimeOffset(2026, 12, 28, 0, 0, 0, TimeSpan.Zero);
 
         var planned = new (Resource Resource, string ExpectedProfileId)[]
@@ -205,7 +206,8 @@ public sealed class ProcessingProfileNormalizationTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task Migration_AbortsOnActiveIdentityCollision_WithoutUpdatingAnyRows()
     {
-        await using var isolated = await IsolatedResourceLabDatabase.CreateAsync();
+        await GetDatabaseAsync("ProcessingProfile");
+        var isolated = CurrentDatabase;
         var now = new DateTimeOffset(2026, 12, 28, 0, 0, 0, TimeSpan.Zero);
         var conflictingHash = new string('f', 64);
         var validHash = new string('e', 64);
@@ -252,7 +254,8 @@ public sealed class ProcessingProfileNormalizationTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task Registry_NormalizedIdentity_IsScopedAndKeepsProfileVersionsSeparate()
     {
-        await using var isolated = await IsolatedResourceLabDatabase.CreateAsync();
+        await GetDatabaseAsync("ProcessingProfile");
+        var isolated = CurrentDatabase;
         await using var db = isolated.CreateContext();
         await db.Database.MigrateAsync();
 
@@ -310,7 +313,8 @@ public sealed class ProcessingProfileNormalizationTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task ImageDelivery_ResolvesCanonicalAndLegacyFixedRoleFallbacks()
     {
-        await using var isolated = await IsolatedResourceLabDatabase.CreateAsync();
+        await GetDatabaseAsync("ProcessingProfile");
+        var isolated = CurrentDatabase;
         await using var db = isolated.CreateContext();
         await db.Database.MigrateAsync();
 
@@ -482,81 +486,6 @@ public sealed class ProcessingProfileNormalizationTests
         finally
         {
             await db.Database.CloseConnectionAsync();
-        }
-    }
-
-    private sealed class IsolatedResourceLabDatabase : IAsyncDisposable
-    {
-        private const string DatabasePrefix = "ResourceLabDb_ProfileNormTest_";
-
-        private readonly string _masterConnectionString;
-
-        private IsolatedResourceLabDatabase(string name, string masterConnectionString, string connectionString)
-        {
-            Name = name;
-            _masterConnectionString = masterConnectionString;
-            ConnectionString = connectionString;
-        }
-
-        public string Name { get; }
-        public string ConnectionString { get; }
-
-        public static async Task<IsolatedResourceLabDatabase> CreateAsync()
-        {
-            var baseConnection = Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-                ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
-
-            var masterBuilder = new SqlConnectionStringBuilder(baseConnection)
-            {
-                InitialCatalog = "master"
-            };
-            var masterConnectionString = masterBuilder.ConnectionString;
-            var name = DatabasePrefix + Guid.NewGuid().ToString("N");
-            if (!name.StartsWith(DatabasePrefix, StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException($"Unexpected isolated database name '{name}'.");
-            }
-
-            await using (var connection = new SqlConnection(masterConnectionString))
-            {
-                await connection.OpenAsync();
-                await using var command = connection.CreateCommand();
-                command.CommandText = $"CREATE DATABASE [{name}]";
-                await command.ExecuteNonQueryAsync();
-            }
-
-            var databaseBuilder = new SqlConnectionStringBuilder(baseConnection)
-            {
-                InitialCatalog = name
-            };
-            return new IsolatedResourceLabDatabase(name, masterConnectionString, databaseBuilder.ConnectionString);
-        }
-
-        public ResourceLabDbContext CreateContext()
-        {
-            var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-                .UseSqlServer(
-                    ConnectionString,
-                    sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-                .Options;
-            return new ResourceLabDbContext(options);
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            SqlConnection.ClearAllPools();
-            await using var connection = new SqlConnection(_masterConnectionString);
-            await connection.OpenAsync();
-            await using var command = connection.CreateCommand();
-            command.CommandText =
-                $"""
-                IF DB_ID(N'{Name}') IS NOT NULL
-                BEGIN
-                    ALTER DATABASE [{Name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
-                    DROP DATABASE [{Name}];
-                END
-                """;
-            await command.ExecuteNonQueryAsync();
         }
     }
 }

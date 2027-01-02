@@ -17,10 +17,8 @@ using Xunit.Abstractions;
 namespace CrmCommunity.Tests;
 
 [Collection("LifecycleSqlTests")]
-public sealed class LifecycleRealVnptS3E2ETests
+public sealed class LifecycleRealVnptS3E2ETests : SqlIntegrationTestBase
 {
-    private const string DedicatedLifecycleDatabase = "ResourceLabDb_LifecycleTests";
-
     private sealed class FixedTimeProvider(DateTimeOffset fixedUtc) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => fixedUtc;
@@ -94,35 +92,9 @@ public sealed class LifecycleRealVnptS3E2ETests
         }
     }
 
-    private static string GetConnectionString()
+    private ResourceLabDbContext CreateContext()
     {
-        var explicitConn = Environment.GetEnvironmentVariable("RESOURCELAB_LIFECYCLE_SQL_CONNECTION");
-        if (!string.IsNullOrWhiteSpace(explicitConn))
-        {
-            var explicitBuilder = new SqlConnectionStringBuilder(explicitConn);
-            ResourceLifecycleSqlServerTests.ValidateDedicatedDatabaseName(explicitBuilder.InitialCatalog);
-            return explicitBuilder.ConnectionString;
-        }
-
-        var baseConn = Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-            ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
-        var builder = new SqlConnectionStringBuilder(baseConn)
-        {
-            InitialCatalog = DedicatedLifecycleDatabase
-        };
-
-        ResourceLifecycleSqlServerTests.ValidateDedicatedDatabaseName(builder.InitialCatalog);
-        return builder.ConnectionString;
-    }
-
-    private static ResourceLabDbContext CreateContext()
-    {
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(
-                GetConnectionString(),
-                sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
-        return new ResourceLabDbContext(options);
+        return CurrentDatabase.CreateContext();
     }
 
     private static ObjectStorageOptions LoadRealS3Options()
@@ -206,6 +178,7 @@ public sealed class LifecycleRealVnptS3E2ETests
     [EnvFact("RUN_SQL_TESTS", "RUN_S3_E2E_TESTS")]
     public async Task RealVnptS3_EndToEnd_Lifecycle_GC_Retry_Unavailable_OrphanDryRun_AndCleanup_5E_I1_To_I5()
     {
+        await GetDatabaseAsync("LifecycleS3E2E");
         var runScope = "LC5E-" + Guid.NewGuid().ToString("N")[..8];
         var allowedRunPrefix = $"poc_lab/mxh/{runScope}/";
 

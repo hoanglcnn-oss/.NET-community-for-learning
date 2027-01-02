@@ -28,7 +28,7 @@ using NSubstitute;
 
 namespace CrmCommunity.Tests;
 
-public sealed class DocumentUploadPipelineTests : IDisposable
+public sealed class DocumentUploadPipelineTests : SqlIntegrationTestBase, IDisposable
 {
     private readonly string _workspaceRoot;
 
@@ -52,18 +52,9 @@ public sealed class DocumentUploadPipelineTests : IDisposable
         }
     }
 
-    private static string GetSqlConnectionString() =>
-        Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-        ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
-
-    private static ResourceLabDbContext CreateDbContext()
+    private ResourceLabDbContext CreateDbContext()
     {
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(
-                GetSqlConnectionString(),
-                sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
-        return new ResourceLabDbContext(options);
+        return CurrentDatabase.CreateContext();
     }
 
     private static string ResolveSlice03DatasetDir()
@@ -125,6 +116,7 @@ public sealed class DocumentUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_PDF_TOOL_TESTS")]
     public async Task UploadAsync_HappyPath_Doc01_RecordsExpectedBeforePut_VerifiesHead_CommitsReady_CleansWorkspace_3B_I1()
     {
+        await GetDatabaseAsync("DocumentUpload");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -200,6 +192,7 @@ public sealed class DocumentUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_PDF_TOOL_TESTS")]
     public async Task UploadAsync_MandatoryPreserve_SignedAndFormUnderLossless_PreservesExactSha256_3B_I2()
     {
+        await GetDatabaseAsync("DocumentUpload");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -256,6 +249,7 @@ public sealed class DocumentUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_PDF_TOOL_TESTS")]
     public async Task UploadAsync_ScopedDedup_ProfileIsolation_AndConcurrentUploads_3B_I3()
     {
+        await GetDatabaseAsync("DocumentUpload");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -355,6 +349,7 @@ public sealed class DocumentUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_PDF_TOOL_TESTS")]
     public async Task UploadAsync_SecurityAndFailureGates_RejectBeforeReserveAndCleanupPartialFailure_3B_I4()
     {
+        await GetDatabaseAsync("DocumentUpload");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -455,6 +450,7 @@ public sealed class DocumentUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_PDF_TOOL_TESTS")]
     public async Task DocumentUploadEndpoint_RealKestrelHttp_Enforces51MiBLimitAndAuth_3B_I5()
     {
+        await GetDatabaseAsync("DocumentUpload");
         var scope = "LAB00001";
         var ctxId = "kestrel-3b-i5-" + Guid.NewGuid().ToString("N")[..8];
         var storedObjects = new Dictionary<string, (byte[] Bytes, string ContentType)>(StringComparer.Ordinal);
@@ -471,7 +467,7 @@ public sealed class DocumentUploadPipelineTests : IDisposable
                 {
                     config.AddInMemoryCollection(new Dictionary<string, string?>
                     {
-                        ["ConnectionStrings:ResourceLabConnection"] = GetSqlConnectionString(),
+                        ["ConnectionStrings:ResourceLabConnection"] = CurrentDatabase.ConnectionString,
                         ["Workspace:RootPath"] = _workspaceRoot,
                         ["DocumentProcessing:QpdfExecutablePath"] = ResolveQpdfPath(),
                         ["DocumentProcessing:GhostscriptExecutablePath"] = ResolveGsPath()
@@ -482,7 +478,7 @@ public sealed class DocumentUploadPipelineTests : IDisposable
                 {
                     services.RemoveAll<DbContextOptions<ResourceLabDbContext>>();
                     services.AddDbContext<ResourceLabDbContext>(o => o.UseSqlServer(
-                        GetSqlConnectionString(),
+                        CurrentDatabase.ConnectionString,
                         sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema)));
                     services.RemoveAll<IObjectStorageAdapter>();
                     services.AddSingleton(storage);
@@ -599,6 +595,7 @@ public sealed class DocumentUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_PDF_TOOL_TESTS", "RUN_CLAMAV_TESTS", "RUN_S3_E2E_TESTS")]
     public async Task UploadAsync_RealSql_RealClamAv_RealVnptS3_Doc01AndDoc02_VerifiesSha256AndExactCleanup_3B_I6()
     {
+        await GetDatabaseAsync("DocumentUpload");
         var config = new ConfigurationBuilder()
             .SetBasePath(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "CrmCommunity.Web")))
             .AddJsonFile("appsettings.json", optional: false)
@@ -711,6 +708,7 @@ public sealed class DocumentUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_PDF_TOOL_TESTS")]
     public async Task UploadAsync_MaxPagesEnforcedBeforeDedup_RejectsReadyReuseWhenLimitLowered_REV_3B_01()
     {
+        await GetDatabaseAsync("DocumentUpload");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -783,6 +781,7 @@ public sealed class DocumentUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_PDF_TOOL_TESTS")]
     public async Task UploadAsync_CrossScopeIsolation_SameBytesAndProfile_CreatesSeparateResourceAndKey_REV_3B_02()
     {
+        await GetDatabaseAsync("DocumentUpload");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -837,6 +836,7 @@ public sealed class DocumentUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_PDF_TOOL_TESTS")]
     public async Task UploadAsync_PutSucceedsHeadFails_MarksFailedRetainsInventoryCleansWorkspace_REV_3B_03()
     {
+        await GetDatabaseAsync("DocumentUpload");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -893,6 +893,7 @@ public sealed class DocumentUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_PDF_TOOL_TESTS")]
     public async Task UploadAsync_CancellationAfterReserve_MarksFailedNoAttachmentRetainsInventoryCleansWorkspace_REV_3B_04()
     {
+        await GetDatabaseAsync("DocumentUpload");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -952,6 +953,7 @@ public sealed class DocumentUploadPipelineTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_PDF_TOOL_TESTS")]
     public async Task UploadAsync_UnsafeActionAndEmbeddedFile_RejectedBeforeReservationZeroPut_REV_3B_05()
     {
+        await GetDatabaseAsync("DocumentUpload");
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
 
@@ -1094,7 +1096,7 @@ public sealed class DocumentUploadPipelineTests : IDisposable
         return storage;
     }
 
-    private static async Task CleanupSqlScopeAsync(string scope)
+    private async Task CleanupSqlScopeAsync(string scope)
     {
         await using var cleanupDb = CreateDbContext();
         var resourceIds = await cleanupDb.Resources

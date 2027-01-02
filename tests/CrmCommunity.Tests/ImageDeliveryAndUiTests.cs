@@ -22,11 +22,8 @@ using NSubstitute;
 
 namespace CrmCommunity.Tests;
 
-public sealed class ImageDeliveryAndUiTests
+public sealed class ImageDeliveryAndUiTests : SqlIntegrationTestBase
 {
-    private static string GetSqlConnectionString() =>
-        Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-        ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
 
     [Fact]
     public void PoCResourceAccessPolicy_EnforcesExpectedUnitAccess()
@@ -49,11 +46,9 @@ public sealed class ImageDeliveryAndUiTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task DeliveryEndpoints_EnforceAuthorization_ResponsiveUi_CacheAndPresigned_2D_I1_I2_I3()
     {
-        var conn = GetSqlConnectionString();
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(conn, sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
-        await using var seedDb = new ResourceLabDbContext(options);
+        await GetDatabaseAsync("ImageDelivery");
+        var conn = CurrentDatabase.ConnectionString;
+        await using var seedDb = CurrentDatabase.CreateContext();
         await seedDb.Database.MigrateAsync();
 
         var registry = new ResourceRegistryService(seedDb, TimeProvider.System);
@@ -171,11 +166,9 @@ public sealed class ImageDeliveryAndUiTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task DeliveryEndpoints_RoleCoverageAndIntrinsicSrcset_ServeAdaptiveAndFixedSafely_2G_D()
     {
-        var conn = GetSqlConnectionString();
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(conn, sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
-        await using var seedDb = new ResourceLabDbContext(options);
+        await GetDatabaseAsync("ImageDelivery");
+        var conn = CurrentDatabase.ConnectionString;
+        await using var seedDb = CurrentDatabase.CreateContext();
         await seedDb.Database.MigrateAsync();
 
         var registry = new ResourceRegistryService(seedDb, TimeProvider.System);

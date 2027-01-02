@@ -30,7 +30,7 @@ using NSubstitute;
 
 namespace CrmCommunity.Tests;
 
-public sealed class VideoDeliveryTests : IDisposable
+public sealed class VideoDeliveryTests : SqlIntegrationTestBase, IDisposable
 {
     private readonly string _workspaceRoot;
 
@@ -81,6 +81,7 @@ public sealed class VideoDeliveryTests : IDisposable
     [EnvFact("RUN_SQL_TESTS")]
     public async Task VideoDelivery_EnforcesAuthorizationAndTypeIsolation_ZeroStorageCallsWhenDenied_4D_I1()
     {
+        await GetDatabaseAsync("VideoDelivery");
         await using var db = CreateSqlDbContext();
         await db.Database.MigrateAsync();
 
@@ -176,6 +177,7 @@ public sealed class VideoDeliveryTests : IDisposable
     [EnvFact("RUN_SQL_TESTS")]
     public async Task VideoDelivery_HeadersLengthMismatchAndStorageFailure_4D_I2()
     {
+        await GetDatabaseAsync("VideoDelivery");
         await using var db = CreateSqlDbContext();
         await db.Database.MigrateAsync();
 
@@ -231,7 +233,7 @@ public sealed class VideoDeliveryTests : IDisposable
 
         try
         {
-            await using var factory = new RealKestrelDeliveryFactory(GetSqlConnectionString(), mockStorage);
+            await using var factory = new RealKestrelDeliveryFactory(CurrentDatabase.ConnectionString, mockStorage);
             factory.UseKestrel(0);
             factory.StartServer();
             var baseUrl = factory.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
@@ -277,6 +279,7 @@ public sealed class VideoDeliveryTests : IDisposable
     [EnvFact("RUN_SQL_TESTS", "RUN_VIDEO_TOOL_TESTS", "RUN_S3_E2E_TESTS")]
     public async Task VideoDelivery_RealKestrel_RealSql_RealFfmpeg_RealVnptS3_EndToEndHlsPlaybackAndExactCleanup_4D_I3()
     {
+        await GetDatabaseAsync("VideoDelivery");
         var s3Options = LoadRealS3Options();
         var guard = new ObjectStorageBoundaryGuard(Options.Create(s3Options));
         using var s3Adapter = new S3ObjectStorageAdapter(Options.Create(s3Options), guard);
@@ -315,7 +318,7 @@ public sealed class VideoDeliveryTests : IDisposable
             var attachmentId = execRes.AttachmentId!.Value;
 
             // 2. Start real Kestrel pointing at the same SQL + real VNPT S3
-            await using var factory = new RealKestrelDeliveryFactory(GetSqlConnectionString(), s3Adapter, s3Options);
+            await using var factory = new RealKestrelDeliveryFactory(CurrentDatabase.ConnectionString, s3Adapter, s3Options);
             factory.UseKestrel(0);
             factory.StartServer();
             var baseUrl = factory.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
@@ -484,7 +487,7 @@ public sealed class VideoDeliveryTests : IDisposable
         services.AddSingleton<IVideoInspector, FfprobeVideoInspector>();
         services.AddSingleton<IVideoProcessor, FfmpegHlsVideoProcessor>();
         services.AddDbContext<ResourceLabDbContext>(o =>
-            o.UseSqlServer(GetSqlConnectionString(), sql =>
+            o.UseSqlServer(CurrentDatabase.ConnectionString, sql =>
                 sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema)));
         services.AddScoped<ResourceRegistryService>();
         services.AddScoped<ResourceObjectRegistryService>();
@@ -525,17 +528,9 @@ public sealed class VideoDeliveryTests : IDisposable
             new Claim(ClaimTypes.Email, email)
         ], "Test"));
 
-    private static string GetSqlConnectionString() =>
-        Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-        ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
-
-    private static ResourceLabDbContext CreateSqlDbContext()
+    private ResourceLabDbContext CreateSqlDbContext()
     {
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(GetSqlConnectionString(), sql =>
-                sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
-        return new ResourceLabDbContext(options);
+        return CurrentDatabase.CreateContext();
     }
 
     private static async Task CleanupSqlResourcesAsync(ResourceLabDbContext db, IReadOnlyCollection<Guid> resourceIds)

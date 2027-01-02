@@ -7,7 +7,7 @@ using ResourceLab.VideoBenchmark;
 
 namespace CrmCommunity.Tests;
 
-public sealed class VideoBenchmarkCleanupTests
+public sealed class VideoBenchmarkCleanupTests : SqlIntegrationTestBase
 {
     // =========================================================================
     // Pure Unit Tests (CI-safe)
@@ -88,6 +88,7 @@ public sealed class VideoBenchmarkCleanupTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task CleanupAsync_ExistingDemoResourcesSurvive_WhenReusedOrUnrelated_WhileOwnedBenchmarkResourceIsCleaned_REV_4E_01()
     {
+        await GetDatabaseAsync("VideoBenchmark");
         await using var db = CreateSqlDbContext();
         await db.Database.MigrateAsync();
 
@@ -262,6 +263,7 @@ public sealed class VideoBenchmarkCleanupTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task CleanupAsync_DoesNotDeleteResource_WhenUnrelatedAttachmentExistsOrOwnershipMismatches_REV_4E_01()
     {
+        await GetDatabaseAsync("VideoBenchmark");
         await using var db = CreateSqlDbContext();
         await db.Database.MigrateAsync();
 
@@ -468,15 +470,9 @@ public sealed class VideoBenchmarkCleanupTests
         CreatedAtUtc = now
     };
 
-    private static ResourceLabDbContext CreateSqlDbContext()
+    private ResourceLabDbContext CreateSqlDbContext()
     {
-        var conn = Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-            ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(conn, sql =>
-                sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
-        return new ResourceLabDbContext(options);
+        return CurrentDatabase.CreateContext();
     }
 
     private static async Task CleanupSqlResourcesAsync(ResourceLabDbContext db, IReadOnlyCollection<Guid> resourceIds)

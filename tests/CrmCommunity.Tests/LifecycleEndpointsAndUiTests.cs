@@ -24,42 +24,14 @@ using NSubstitute;
 namespace CrmCommunity.Tests;
 
 [Collection("LifecycleSqlTests")]
-public sealed partial class LifecycleEndpointsAndUiTests
+public sealed partial class LifecycleEndpointsAndUiTests : SqlIntegrationTestBase
 {
-    private const string DedicatedLifecycleDatabase = "ResourceLabDb_LifecycleTests";
-
-    private static string GetConnectionString()
+    private ResourceLabDbContext CreateContext()
     {
-        var explicitConn = Environment.GetEnvironmentVariable("RESOURCELAB_LIFECYCLE_SQL_CONNECTION");
-        if (!string.IsNullOrWhiteSpace(explicitConn))
-        {
-            var explicitBuilder = new SqlConnectionStringBuilder(explicitConn);
-            ResourceLifecycleSqlServerTests.ValidateDedicatedDatabaseName(explicitBuilder.InitialCatalog);
-            return explicitBuilder.ConnectionString;
-        }
-
-        var baseConn = Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-            ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
-        var builder = new SqlConnectionStringBuilder(baseConn)
-        {
-            InitialCatalog = DedicatedLifecycleDatabase
-        };
-
-        ResourceLifecycleSqlServerTests.ValidateDedicatedDatabaseName(builder.InitialCatalog);
-        return builder.ConnectionString;
+        return CurrentDatabase.CreateContext();
     }
 
-    private static ResourceLabDbContext CreateContext()
-    {
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(
-                GetConnectionString(),
-                sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
-        return new ResourceLabDbContext(options);
-    }
-
-    private static async Task CleanupResourcesAsync(params Guid[] resourceIds)
+    private async Task CleanupResourcesAsync(params Guid[] resourceIds)
     {
         if (resourceIds.Length == 0)
         {
@@ -94,9 +66,9 @@ public sealed partial class LifecycleEndpointsAndUiTests
         return (res.ResourceId, attId);
     }
 
-    private static WebApplicationFactory<Program> CreateFactory(IObjectStorageAdapter mockStorage)
+    private WebApplicationFactory<Program> CreateFactory(IObjectStorageAdapter mockStorage)
     {
-        var conn = GetConnectionString();
+        var conn = CurrentDatabase.ConnectionString;
         return new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.ConfigureAppConfiguration((_, cfg) =>
@@ -163,6 +135,7 @@ public sealed partial class LifecycleEndpointsAndUiTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task LifecycleEndpoints_EnforceAntiforgery_Authorization_AndNoCrossUnitLeakage_5D_I1()
     {
+        await GetDatabaseAsync("LifecycleEndpoints");
         await using var seedDb = CreateContext();
         await seedDb.Database.MigrateAsync();
 
@@ -235,6 +208,7 @@ public sealed partial class LifecycleEndpointsAndUiTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task LifecycleEndpoints_OwnerFlow_ServerConfirmationGates_AndUiRendering_5D_I2()
     {
+        await GetDatabaseAsync("LifecycleEndpoints");
         await using var seedDb = CreateContext();
         await seedDb.Database.MigrateAsync();
 

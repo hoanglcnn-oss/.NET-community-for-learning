@@ -7,20 +7,11 @@ using Microsoft.EntityFrameworkCore;
 
 namespace CrmCommunity.Tests;
 
-public sealed class ResourceRegistrySqlServerTests
+public sealed class ResourceRegistrySqlServerTests : SqlIntegrationTestBase
 {
-    private static string GetConnectionString() =>
-        Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-        ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
-
-    private static ResourceLabDbContext CreateContext()
+    private ResourceLabDbContext CreateContext()
     {
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(
-                GetConnectionString(),
-                sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
-        return new ResourceLabDbContext(options);
+        return CurrentDatabase.CreateContext();
     }
 
     private static string NewSha256Hex() =>
@@ -41,6 +32,7 @@ public sealed class ResourceRegistrySqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task ReserveOrReuseAsync_ScopedDedup_ReusesReadyInSameScope_SeparatesDifferentScopeOrProfile()
     {
+        await GetDatabaseAsync("Registry");
         await using var db = CreateContext();
         await db.Database.MigrateAsync();
 
@@ -81,6 +73,7 @@ public sealed class ResourceRegistrySqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task ReserveOrReuseAsync_ConcurrentSameIdentity_CreatesSinglePendingResource()
     {
+        await GetDatabaseAsync("Registry");
         await using (var setupDb = CreateContext())
         {
             await setupDb.Database.MigrateAsync();
@@ -122,6 +115,7 @@ public sealed class ResourceRegistrySqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task ReserveOrReuseAsync_FailedDoesNotBlockNewReservation_AndPendingDeletionRestores()
     {
+        await GetDatabaseAsync("Registry");
         await using var db = CreateContext();
         await db.Database.MigrateAsync();
 

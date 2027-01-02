@@ -24,7 +24,7 @@ using Xunit.Abstractions;
 
 namespace CrmCommunity.Tests;
 
-public sealed class AudioIntegrationHardeningTests
+public sealed class AudioIntegrationHardeningTests : SqlIntegrationTestBase
 {
     private readonly ITestOutputHelper _output;
 
@@ -150,24 +150,11 @@ public sealed class AudioIntegrationHardeningTests
         }
     }
 
-    private static string GetIsolatedConnectionString()
-    {
-        var source = Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-            ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
-        var builder = new SqlConnectionStringBuilder(source)
-        {
-            InitialCatalog = $"ResourceLabDb_AudioR1_{Guid.NewGuid():N}"
-        };
-        return builder.ConnectionString;
-    }
-
     [EnvFact("RUN_SQL_TESTS")]
     public async Task AudioPipeline_PublishesMetadataBeforeReady_AndCompensatesPutFailureForRetry()
     {
-        var conn = GetIsolatedConnectionString();
-        var dbOptions = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(conn, sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
+        await GetDatabaseAsync("AudioIntegration");
+        var dbOptions = CurrentDatabase.CreateOptions();
         var workspaceRoot = Path.Combine(Path.GetTempPath(), "audio-r1-" + Guid.NewGuid().ToString("N"));
         var storage = Substitute.For<IObjectStorageAdapter>();
         try
@@ -324,8 +311,6 @@ public sealed class AudioIntegrationHardeningTests
         }
         finally
         {
-            await using var cleanup = new ResourceLabDbContext(dbOptions);
-            await cleanup.Database.EnsureDeletedAsync();
             if (Directory.Exists(workspaceRoot)) Directory.Delete(workspaceRoot, recursive: true);
         }
     }
@@ -333,10 +318,8 @@ public sealed class AudioIntegrationHardeningTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task VideoExtraction_PublishesOneCanonicalAudioAndDeduplicatesOnlyWithinScope_06D_X()
     {
-        var conn = GetIsolatedConnectionString();
-        var dbOptions = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(conn, sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
+        await GetDatabaseAsync("AudioIntegration");
+        var dbOptions = CurrentDatabase.CreateOptions();
         var workDir = Path.Combine(Path.GetTempPath(), "audio-x-sql-" + Guid.NewGuid().ToString("N"));
         var workspaceRoot = Path.Combine(workDir, "workspace");
         Directory.CreateDirectory(workDir);
@@ -461,12 +444,10 @@ public sealed class AudioIntegrationHardeningTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task MarkReadyRollback_DetachesFailedAttachmentAndCompensatesOnlyDatabasePendingState()
     {
-        var conn = GetIsolatedConnectionString();
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(conn, sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
+        await GetDatabaseAsync("AudioIntegration");
+        var options = CurrentDatabase.CreateOptions();
         var interceptedOptions = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(conn, sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
+            .UseSqlServer(CurrentDatabase.ConnectionString, sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
             .AddInterceptors(new RejectAttachmentSaveInterceptor())
             .Options;
         try
@@ -508,18 +489,14 @@ public sealed class AudioIntegrationHardeningTests
         }
         finally
         {
-            await using var cleanup = new ResourceLabDbContext(options);
-            await cleanup.Database.EnsureDeletedAsync();
         }
     }
 
     [EnvFact("RUN_SQL_TESTS")]
     public async Task TerminalGarbageCollection_ClearsAudioMetadataAfterPhysicalDeleteFinalizes()
     {
-        var conn = GetIsolatedConnectionString();
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(conn, sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
+        await GetDatabaseAsync("AudioIntegration");
+        var options = CurrentDatabase.CreateOptions();
         try
         {
             Guid resourceId;
@@ -565,18 +542,14 @@ public sealed class AudioIntegrationHardeningTests
         }
         finally
         {
-            await using var cleanup = new ResourceLabDbContext(options);
-            await cleanup.Database.EnsureDeletedAsync();
         }
     }
 
     [EnvFact("RUN_SQL_TESTS")]
     public async Task AudioReservation_DeduplicatesWithinScopeSeparatesScopesAndHandlesPendingRestore()
     {
-        var conn = GetIsolatedConnectionString();
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(conn, sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
+        await GetDatabaseAsync("AudioIntegration");
+        var options = CurrentDatabase.CreateOptions();
         try
         {
             await using (var db = new ResourceLabDbContext(options))
@@ -631,18 +604,14 @@ public sealed class AudioIntegrationHardeningTests
         }
         finally
         {
-            await using var cleanup = new ResourceLabDbContext(options);
-            await cleanup.Database.EnsureDeletedAsync();
         }
     }
 
     [EnvFact("RUN_SQL_TESTS")]
     public async Task AudioContentController_ValidatesStorageStatusRangeAndLength_AndDisposesRejectedStreams()
     {
-        var conn = GetIsolatedConnectionString();
-        var dbOptions = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(conn, sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
+        await GetDatabaseAsync("AudioIntegration");
+        var dbOptions = CurrentDatabase.CreateOptions();
         var storage = Substitute.For<IObjectStorageAdapter>();
         Guid attachmentId;
         try
@@ -711,8 +680,6 @@ public sealed class AudioIntegrationHardeningTests
         }
         finally
         {
-            await using var cleanup = new ResourceLabDbContext(dbOptions);
-            await cleanup.Database.EnsureDeletedAsync();
         }
     }
 

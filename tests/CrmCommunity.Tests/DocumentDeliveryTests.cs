@@ -26,20 +26,11 @@ using NSubstitute;
 
 namespace CrmCommunity.Tests;
 
-public sealed class DocumentDeliveryTests
+public sealed class DocumentDeliveryTests : SqlIntegrationTestBase
 {
-    private static string GetSqlConnectionString() =>
-        Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-        ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
-
-    private static ResourceLabDbContext CreateDbContext()
+    private ResourceLabDbContext CreateDbContext()
     {
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(
-                GetSqlConnectionString(),
-                sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
-        return new ResourceLabDbContext(options);
+        return CurrentDatabase.CreateContext();
     }
 
     [Theory]
@@ -75,7 +66,8 @@ public sealed class DocumentDeliveryTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task DocumentDelivery_EnforcesAuthorizationAndTypeIsolation_ZeroStorageCallsWhenDenied_3C_I1()
     {
-        var conn = GetSqlConnectionString();
+        await GetDatabaseAsync("DocumentDelivery");
+        var conn = CurrentDatabase.ConnectionString;
         await using var seedDb = CreateDbContext();
         await seedDb.Database.MigrateAsync();
 
@@ -119,7 +111,8 @@ public sealed class DocumentDeliveryTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task DocumentDelivery_MetaHeadDispositionPresignedAndFailureHandling_3C_I2()
     {
-        var conn = GetSqlConnectionString();
+        await GetDatabaseAsync("DocumentDelivery");
+        var conn = CurrentDatabase.ConnectionString;
         await using var seedDb = CreateDbContext();
         await seedDb.Database.MigrateAsync();
 
@@ -236,7 +229,8 @@ public sealed class DocumentDeliveryTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task DocumentDelivery_HttpRangeSemantics_VerifiesBytesContentRangeAnd416_3C_I3()
     {
-        var conn = GetSqlConnectionString();
+        await GetDatabaseAsync("DocumentDelivery");
+        var conn = CurrentDatabase.ConnectionString;
         await using var seedDb = CreateDbContext();
         await seedDb.Database.MigrateAsync();
 
@@ -335,7 +329,8 @@ public sealed class DocumentDeliveryTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task DocumentDelivery_StorageLengthMismatch_DisposesStreamReturns502WithoutSuccessHeaders_REV_3C_02()
     {
-        var conn = GetSqlConnectionString();
+        await GetDatabaseAsync("DocumentDelivery");
+        var conn = CurrentDatabase.ConnectionString;
         await using var seedDb = CreateDbContext();
         await seedDb.Database.MigrateAsync();
 
@@ -398,6 +393,7 @@ public sealed class DocumentDeliveryTests
     [EnvFact("RUN_SQL_TESTS", "RUN_PDF_TOOL_TESTS", "RUN_S3_E2E_TESTS")]
     public async Task DocumentDelivery_RealVnptS3_Doc02_HeadBoundedAndSuffixRange_ExactCleanup_3C_I4()
     {
+        await GetDatabaseAsync("DocumentDelivery");
         var config = new ConfigurationBuilder()
             .SetBasePath(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "CrmCommunity.Web")))
             .AddJsonFile("appsettings.json", optional: false)
@@ -494,7 +490,7 @@ public sealed class DocumentDeliveryTests
             }
             Assert.Equal(uploadResult.CanonicalObject.SizeBytes, canonicalBytes.LongLength);
 
-            await using var factory = CreateFactory(GetSqlConnectionString(), adapter);
+            await using var factory = CreateFactory(CurrentDatabase.ConnectionString, adapter);
             using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(TestAuthHandler.SchemeName, "member@demo.local");
 
@@ -631,7 +627,7 @@ public sealed class DocumentDeliveryTests
         return await registry.MarkReadyAsync(reserve.ResourceId, "post-3c-img", unit, fileName, expectedRequiredCount: 1);
     }
 
-    private static async Task CleanupAttachmentsAsync(params Guid[] attachmentIds)
+    private async Task CleanupAttachmentsAsync(params Guid[] attachmentIds)
     {
         await using var db = CreateDbContext();
         var resourceIds = await db.Attachments

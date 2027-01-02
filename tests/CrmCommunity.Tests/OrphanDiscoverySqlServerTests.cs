@@ -15,10 +15,8 @@ using NSubstitute;
 namespace CrmCommunity.Tests;
 
 [Collection("LifecycleSqlTests")]
-public sealed class OrphanDiscoverySqlServerTests
+public sealed class OrphanDiscoverySqlServerTests : SqlIntegrationTestBase
 {
-    private const string DedicatedLifecycleDatabase = "ResourceLabDb_LifecycleTests";
-
     private sealed class MutableTimeProvider(DateTimeOffset initialUtc) : TimeProvider
     {
         private DateTimeOffset _utcNow = initialUtc;
@@ -26,38 +24,12 @@ public sealed class OrphanDiscoverySqlServerTests
         public void Advance(TimeSpan delta) => _utcNow = _utcNow.Add(delta);
     }
 
-    private static string GetConnectionString()
+    private ResourceLabDbContext CreateContext()
     {
-        var explicitConn = Environment.GetEnvironmentVariable("RESOURCELAB_LIFECYCLE_SQL_CONNECTION");
-        if (!string.IsNullOrWhiteSpace(explicitConn))
-        {
-            var explicitBuilder = new SqlConnectionStringBuilder(explicitConn);
-            ResourceLifecycleSqlServerTests.ValidateDedicatedDatabaseName(explicitBuilder.InitialCatalog);
-            return explicitBuilder.ConnectionString;
-        }
-
-        var baseConn = Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-            ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
-        var builder = new SqlConnectionStringBuilder(baseConn)
-        {
-            InitialCatalog = DedicatedLifecycleDatabase
-        };
-
-        ResourceLifecycleSqlServerTests.ValidateDedicatedDatabaseName(builder.InitialCatalog);
-        return builder.ConnectionString;
+        return CurrentDatabase.CreateContext();
     }
 
-    private static ResourceLabDbContext CreateContext()
-    {
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(
-                GetConnectionString(),
-                sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
-        return new ResourceLabDbContext(options);
-    }
-
-    private static async Task CleanupScopeAsync(string scope)
+    private async Task CleanupScopeAsync(string scope)
     {
         await using var db = CreateContext();
         var resourceIds = await db.Resources
@@ -83,6 +55,7 @@ public sealed class OrphanDiscoverySqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task TwoPassOrphanDiscovery_ClassifiesAllCategories_StrictlyReadOnly_5C_I1()
     {
+        await GetDatabaseAsync("OrphanDiscovery");
         var scope = "ORPH1-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
@@ -227,6 +200,7 @@ public sealed class OrphanDiscoverySqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task OrphanDiscovery_TruncationOrStorageError_ReportsIncomplete_NotFullPrefixScan_5C_I2()
     {
+        await GetDatabaseAsync("OrphanDiscovery");
         var scope = "ORPH2-" + Guid.NewGuid().ToString("N")[..8];
         var now = new DateTimeOffset(2026, 12, 18, 12, 0, 0, TimeSpan.Zero);
         var clock = new MutableTimeProvider(now);
@@ -281,6 +255,7 @@ public sealed class OrphanDiscoverySqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task OrphanDiscovery_ConcurrentWithInFlightUploadAndLifecycle_RemainsReadOnlyAndSafe_5C_I3()
     {
+        await GetDatabaseAsync("OrphanDiscovery");
         var scope = "ORPH3-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
@@ -344,6 +319,7 @@ public sealed class OrphanDiscoverySqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task OrphanDiscovery_MissingLastModified_InvalidLayout_AndMaxObjectsClamp_REV_5C_01_02()
     {
+        await GetDatabaseAsync("OrphanDiscovery");
         var scope = "ORPH4-" + Guid.NewGuid().ToString("N")[..8];
         var now = new DateTimeOffset(2026, 12, 18, 12, 0, 0, TimeSpan.Zero);
         var clock = new MutableTimeProvider(now);
@@ -401,6 +377,7 @@ public sealed class OrphanDiscoverySqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task OrphanDiscovery_DeterministicRaceOnSameOldResourceIdBetweenPasses_NeverCandidateOrphan_REV_5C_03()
     {
+        await GetDatabaseAsync("OrphanDiscovery");
         var scope = "ORPH5-" + Guid.NewGuid().ToString("N")[..8];
         try
         {

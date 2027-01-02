@@ -12,10 +12,8 @@ using Microsoft.EntityFrameworkCore;
 namespace CrmCommunity.Tests;
 
 [Collection("LifecycleSqlTests")]
-public sealed class ResourceLifecycleSqlServerTests
+public sealed class ResourceLifecycleSqlServerTests : SqlIntegrationTestBase
 {
-    private const string DedicatedLifecycleDatabase = "ResourceLabDb_LifecycleTests";
-
     private sealed class MutableTimeProvider(DateTimeOffset initialUtc) : TimeProvider
     {
         private DateTimeOffset _utcNow = initialUtc;
@@ -23,47 +21,12 @@ public sealed class ResourceLifecycleSqlServerTests
         public void Advance(TimeSpan delta) => _utcNow = _utcNow.Add(delta);
     }
 
-    internal static void ValidateDedicatedDatabaseName(string? catalog)
+    private ResourceLabDbContext CreateContext()
     {
-        if (!string.Equals(catalog, DedicatedLifecycleDatabase, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidOperationException(
-                $"Lifecycle SQL tests are strictly restricted to '{DedicatedLifecycleDatabase}', got '{catalog}'.");
-        }
+        return CurrentDatabase.CreateContext();
     }
 
-    private static string GetConnectionString()
-    {
-        var explicitConn = Environment.GetEnvironmentVariable("RESOURCELAB_LIFECYCLE_SQL_CONNECTION");
-        if (!string.IsNullOrWhiteSpace(explicitConn))
-        {
-            var explicitBuilder = new SqlConnectionStringBuilder(explicitConn);
-            ValidateDedicatedDatabaseName(explicitBuilder.InitialCatalog);
-            return explicitBuilder.ConnectionString;
-        }
-
-        var baseConn = Environment.GetEnvironmentVariable("RESOURCELAB_SQL_CONNECTION")
-            ?? "Server=localhost,14333;Database=ResourceLabDb;User Id=sa;Password=DevOnly_StrongPass123!;TrustServerCertificate=True;";
-        var builder = new SqlConnectionStringBuilder(baseConn)
-        {
-            InitialCatalog = DedicatedLifecycleDatabase
-        };
-
-        ValidateDedicatedDatabaseName(builder.InitialCatalog);
-        return builder.ConnectionString;
-    }
-
-    private static ResourceLabDbContext CreateContext()
-    {
-        var options = new DbContextOptionsBuilder<ResourceLabDbContext>()
-            .UseSqlServer(
-                GetConnectionString(),
-                sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema))
-            .Options;
-        return new ResourceLabDbContext(options);
-    }
-
-    private static async Task CleanupScopeAsync(string scope)
+    private async Task CleanupScopeAsync(string scope)
     {
         await using var db = CreateContext();
         var resourceIds = await db.Resources
@@ -108,6 +71,7 @@ public sealed class ResourceLifecycleSqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task SoftDelete_And_Restore_MultiReference_StateMachine_5A_I1()
     {
+        await GetDatabaseAsync("Lifecycle");
         var scope = "LC1-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
@@ -166,6 +130,7 @@ public sealed class ResourceLifecycleSqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task DemandDrivenExpiry_TransitionsExpiredSoftDeletedToReleased_AndBlocksDirectRestore_5A_I2()
     {
+        await GetDatabaseAsync("Lifecycle");
         var scope = "LC2-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
@@ -221,6 +186,7 @@ public sealed class ResourceLifecycleSqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task EarlyRelease_RequiresOwnerPrivilege_5A_I3()
     {
+        await GetDatabaseAsync("Lifecycle");
         var scope = "LC3-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
@@ -259,6 +225,7 @@ public sealed class ResourceLifecycleSqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task Holds_And_FailedResources_RespectRefsHoldsJobsAndGrace_5A_I4()
     {
+        await GetDatabaseAsync("Lifecycle");
         var scope = "LC4-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
@@ -332,6 +299,7 @@ public sealed class ResourceLifecycleSqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task SharedRowLock_SerializesRestoreAndReuseAgainstDeletingClaim_5A_I5()
     {
+        await GetDatabaseAsync("Lifecycle");
         var scope = "LC5-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
@@ -407,6 +375,7 @@ public sealed class ResourceLifecycleSqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task ConcurrentReserveAndLifecycleMutations_PreserveSqlInvariants_5A_I6()
     {
+        await GetDatabaseAsync("Lifecycle");
         var scope = "LC6-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
@@ -474,6 +443,7 @@ public sealed class ResourceLifecycleSqlServerTests
     [EnvFact("RUN_SQL_TESTS")]
     public async Task RowLockReads_RefreshStaleTrackedResourceAndAttachments_AcrossTwoDbContexts_REV_5A_01()
     {
+        await GetDatabaseAsync("Lifecycle");
         var scope = "REV5A1-" + Guid.NewGuid().ToString("N")[..8];
         try
         {

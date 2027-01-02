@@ -503,6 +503,7 @@ public sealed class ResourceGarbageCollectionService(
     //   Đặt Resource = Deleting, DeleteAttemptCount += 1, objects chưa xóa = DeletePending -> Commit & trả targets.
     private async Task<ClaimedResourceBatch> TryClaimEligibleResourceAsync(Guid resourceId, CancellationToken ct)
     {
+        // 1. Lock Resource và đọc lại trạng thái tham chiếu, retention/job.
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         var resource = await registry.LockResourceByIdAsync(resourceId, ct);
         if (resource is null)
@@ -520,6 +521,7 @@ public sealed class ResourceGarbageCollectionService(
             .CountAsync(j => j.ResourceId == resource.Id &&
                              (j.Status == ResourceJobStatus.Queued || j.Status == ResourceJobStatus.Running), ct);
 
+        // 2. Recheck eligibility.
         var (blockReason, _) = EvaluateEligibilityInMemory(resource, attachments, activeJobs, now);
         if (blockReason != GcBlockReason.None)
         {
@@ -536,6 +538,7 @@ public sealed class ResourceGarbageCollectionService(
             return new ClaimedResourceBatch(false, true, false, false, resource.Status, string.Empty, [], null);
         }
 
+        // 3. Xác thực inventory và storage boundary.
         var objects = await LoadFreshObjectsLockedAsync(resource.Id, ct);
         var nonDeleted = objects.Where(o => o.Status != ResourceObjectStatus.Deleted).ToList();
 
@@ -549,6 +552,7 @@ public sealed class ResourceGarbageCollectionService(
             return new ClaimedResourceBatch(false, false, true, false, resource.Status, expectedPrefix, [], validationError);
         }
 
+        // 4. Ghi Resource Deleting, object DeletePending, commit claim trước external DELETE.
         resource.Status = ResourceStatus.Deleting;
         resource.DeleteClaimedAtUtc = now;
         resource.DeleteAttemptCount += 1;
@@ -657,6 +661,10 @@ public sealed class ResourceGarbageCollectionService(
 
         foreach (var target in targets)
         {
+            // 1. Kiểm tra boundary/prefix và thực hiện xóa từng object.
+            //    Lần đầu (verifyWithHead = false): DELETE trực tiếp, thành công khi 2xx, không HEAD verify.
+            //    Retry (verifyWithHead = true): HEAD trước; nếu còn tồn tại thì DELETE rồi HEAD lại.
+            //    403/timeout không phải là xác nhận 404.
             try
             {
                 if (!target.ObjectKey.StartsWith(expectedPrefix, StringComparison.Ordinal))
@@ -704,6 +712,8 @@ public sealed class ResourceGarbageCollectionService(
                     observedDeleteMarker = delResult.DeleteMarker;
                 }
 
+                // 2. Ghi tiến độ từng object bằng conditional update; lỗi trong vòng lặp được catch bên dưới
+                //    để tăng failedCount và best-effort ghi LastDeleteError lên object.
                 var deleteNow = timeProvider.GetUtcNow();
 
                 // Conditional update guarantees each object is counted at most once across retries.
@@ -761,6 +771,8 @@ public sealed class ResourceGarbageCollectionService(
             }
         }
 
+        // 3. Finalize dưới lock: chỉ chuyển Resource sang Deleted khi toàn bộ inventory object đã Deleted
+        //    và lần thực thi này không có lỗi; nếu chưa hoàn tất thì giữ Deleting để retry.
         // Finalize Resource under row-lock only when 100% of inventory objects are Deleted.
         await using var finalTx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         var locked = await registry.LockResourceByIdAsync(resourceId, ct);

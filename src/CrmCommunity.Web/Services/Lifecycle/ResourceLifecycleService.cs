@@ -103,6 +103,7 @@ public sealed class ResourceLifecycleService(
         Guid attachmentId,
         CancellationToken ct = default)
     {
+        // 1. Tìm Resource từ Attachment.
         var resourceId = await FindResourceIdForAttachmentAsync(attachmentId, ct);
         if (!resourceId.HasValue)
         {
@@ -115,6 +116,7 @@ public sealed class ResourceLifecycleService(
                 Detail: "Attachment not found.");
         }
 
+        // 2. Lock Resource, đọc Attachment mới nhất và xử lý retention hết hạn.
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         var resource = await registry.LockResourceByIdAsync(resourceId.Value, ct);
         if (resource is null)
@@ -134,6 +136,7 @@ public sealed class ResourceLifecycleService(
             return new AttachmentMutationResult(AttachmentMutationOutcome.NotFound, attachmentId, resource.Id, null, resource.Status);
         }
 
+        // 3. Kiểm tra trạng thái Resource/Attachment có được phép thay đổi không.
         if (resource.Status is ResourceStatus.Deleting or ResourceStatus.Deleted)
         {
             await CommitIfDirtyAsync(expiredCount > 0, tx, ct);
@@ -185,6 +188,7 @@ public sealed class ResourceLifecycleService(
                 "Attachment is already SoftDeleted.");
         }
 
+        // 4. Soft delete hoặc release theo RecoveryPeriod.
         AttachmentMutationOutcome outcome;
         if (_options.RecoveryPeriod == TimeSpan.Zero)
         {
@@ -204,6 +208,7 @@ public sealed class ResourceLifecycleService(
             outcome = AttachmentMutationOutcome.SoftDeleted;
         }
 
+        // 5. Chuyển Ready sang PendingDeletion khi không còn Active Attachment, commit kết quả.
         if (resource.Status == ResourceStatus.Ready &&
             attachments.All(a => a.Status != ResourceAttachmentStatus.Active))
         {
@@ -236,6 +241,7 @@ public sealed class ResourceLifecycleService(
         Guid attachmentId,
         CancellationToken ct = default)
     {
+        // 1. Tìm Resource từ Attachment.
         var resourceId = await FindResourceIdForAttachmentAsync(attachmentId, ct);
         if (!resourceId.HasValue)
         {
@@ -248,6 +254,7 @@ public sealed class ResourceLifecycleService(
                 Detail: "Attachment not found.");
         }
 
+        // 2. Lock Resource, đọc Attachment và xử lý retention hết hạn.
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         var resource = await registry.LockResourceByIdAsync(resourceId.Value, ct);
         if (resource is null)
@@ -267,6 +274,7 @@ public sealed class ResourceLifecycleService(
             return new AttachmentMutationResult(AttachmentMutationOutcome.NotFound, attachmentId, resource.Id, null, resource.Status);
         }
 
+        // 3. Kiểm tra điều kiện restore: Resource không thể restore, Released hoặc Active.
         if (resource.Status is ResourceStatus.Deleting or ResourceStatus.Deleted or ResourceStatus.Unavailable)
         {
             await CommitIfDirtyAsync(expiredCount > 0, tx, ct);
@@ -307,6 +315,7 @@ public sealed class ResourceLifecycleService(
                 Detail: "Attachment is already Active.");
         }
 
+        // 4. Chuyển Attachment về Active; PendingDeletion về Ready nếu phù hợp.
         target.Status = ResourceAttachmentStatus.Active;
         target.SoftDeletedAtUtc = null;
         target.RetainUntilUtc = null;
@@ -319,6 +328,7 @@ public sealed class ResourceLifecycleService(
             resource.UpdatedAtUtc = now;
         }
 
+        // 5. Commit và trả kết quả.
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
 

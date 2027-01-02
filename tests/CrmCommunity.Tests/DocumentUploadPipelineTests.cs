@@ -8,10 +8,10 @@ using System.Text.Json;
 using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
-using CrmCommunity.Web.Services.Processing;
-using CrmCommunity.Web.Services.Registry;
+using CrmCommunity.Web.Services.Processing.Document;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using CrmCommunity.Web.Services.Security;
-using CrmCommunity.Web.Services.Storage;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
@@ -1026,6 +1026,7 @@ public sealed class DocumentUploadPipelineTests : IDisposable
         var workspaceOpts = Microsoft.Extensions.Options.Options.Create(new WorkspaceOptions { RootPath = _workspaceRoot });
         var ingestService = new UploadIngestService(workspace, signatureInspector, malwareScanner, workspaceOpts);
         var registry = new ResourceRegistryService(db, TimeProvider.System);
+        var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
         var docOpts = Microsoft.Extensions.Options.Options.Create(docOptionsOverride ?? CreateDefaultDocOptions());
 
         guard ??= new ObjectStorageBoundaryGuard(Microsoft.Extensions.Options.Options.Create(new ObjectStorageOptions
@@ -1040,6 +1041,7 @@ public sealed class DocumentUploadPipelineTests : IDisposable
             ingestService,
             workspace,
             registry,
+            registryObjectRegistry,
             processor,
             keyBuilder,
             storage,

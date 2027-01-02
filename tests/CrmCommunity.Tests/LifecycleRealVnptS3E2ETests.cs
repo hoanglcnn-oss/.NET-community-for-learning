@@ -5,9 +5,8 @@ using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Lifecycle;
-using CrmCommunity.Web.Services.Processing;
-using CrmCommunity.Web.Services.Registry;
-using CrmCommunity.Web.Services.Storage;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -161,6 +160,7 @@ public sealed class LifecycleRealVnptS3E2ETests
         IReadOnlyList<(string ObjectPath, string Role, string ContentType, byte[] Payload, ImageRoleFlags? ImageRoles, int? Width, int? Height)> specs)
     {
         var registry = new ResourceRegistryService(db, TimeProvider.System);
+        var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
         var res = await registry.ReserveOrReuseAsync(new ReserveResourceRequest(
             "mxh", runScope, type, NewSha256Hex(), specs.Sum(s => s.Payload.LongLength), profileId, "1", $"ctx-{type}", runScope, fileName));
 
@@ -170,7 +170,7 @@ public sealed class LifecycleRealVnptS3E2ETests
             Key = keyBuilder.BuildKey("mxh", runScope, type, res.ResourceId.ToString("N"), s.ObjectPath)
         }).ToList();
 
-        await registry.RecordExpectedObjectsAsync(
+        await registryObjectRegistry.RecordExpectedObjectsAsync(
             res.ResourceId,
             keyed.Select(x => new ExpectedResourceObject(
                 x.Key, x.Spec.Role, x.Spec.ContentType, true, x.Spec.ImageRoles, x.Spec.Width, x.Spec.Height)));
@@ -181,8 +181,8 @@ public sealed class LifecycleRealVnptS3E2ETests
             await using var ms = new MemoryStream(item.Spec.Payload);
             await storage.PutObjectAsync(item.Key, ms, item.Spec.ContentType);
             var sha = Convert.ToHexStringLower(SHA256.HashData(item.Spec.Payload));
-            await registry.MarkObjectStoredAsync(res.ResourceId, item.Key, item.Spec.Payload.LongLength, sha);
-            await registry.MarkObjectVerifiedAsync(res.ResourceId, item.Key);
+            await registryObjectRegistry.MarkObjectStoredAsync(res.ResourceId, item.Key, item.Spec.Payload.LongLength, sha);
+            await registryObjectRegistry.MarkObjectVerifiedAsync(res.ResourceId, item.Key);
             createdObjects.Add((item.Key, item.Spec.Payload.LongLength));
         }
 
@@ -265,6 +265,7 @@ public sealed class LifecycleRealVnptS3E2ETests
             }
 
             var registry = new ResourceRegistryService(db, TimeProvider.System);
+            var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
             var lifecycle = new ResourceLifecycleService(
                 db, registry, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), TimeProvider.System);
 

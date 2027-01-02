@@ -1,6 +1,6 @@
 using System.Text.Json;
 using CrmCommunity.Web.Data.ResourceLab;
-using CrmCommunity.Web.Services.Storage;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using Microsoft.EntityFrameworkCore;
 
 namespace ResourceLab.VideoBenchmark;

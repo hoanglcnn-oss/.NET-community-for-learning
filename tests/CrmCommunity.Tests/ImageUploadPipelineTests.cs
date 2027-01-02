@@ -2,10 +2,10 @@ using System.Security.Cryptography;
 using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
-using CrmCommunity.Web.Services.Processing;
-using CrmCommunity.Web.Services.Registry;
+using CrmCommunity.Web.Services.Processing.Image;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using CrmCommunity.Web.Services.Security;
-using CrmCommunity.Web.Services.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -366,6 +366,7 @@ public sealed class ImageUploadPipelineTests : IDisposable
         var ingestService = new UploadIngestService(workspace, signatureInspector, cleanScanner, workspaceOpts);
 
         var registry = new ResourceRegistryService(db, TimeProvider.System);
+        var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
         var imageOpts = Microsoft.Extensions.Options.Options.Create(new ImageProcessingOptions());
         var processor = new SkiaImageProcessor(imageOpts);
 
@@ -381,6 +382,7 @@ public sealed class ImageUploadPipelineTests : IDisposable
             ingestService,
             workspace,
             registry,
+            registryObjectRegistry,
             processor,
             keyBuilder,
             storage,

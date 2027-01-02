@@ -7,8 +7,8 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
-using CrmCommunity.Web.Services.Registry;
-using CrmCommunity.Web.Services.Storage;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -82,13 +82,14 @@ public sealed partial class LifecycleEndpointsAndUiTests
         string fileName)
     {
         var registry = new ResourceRegistryService(db, TimeProvider.System);
+        var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
         var res = await registry.ReserveOrReuseAsync(new ReserveResourceRequest(
             "mxh", unit, ResourceObjectType.Images, NewSha256Hex(), 2048, "image-adaptive", "1", $"ctx-{unit}", unit, fileName));
         var key = $"poc_lab/mxh/{unit}/images/{res.ResourceId:N}/full.webp";
-        await registry.RecordExpectedObjectsAsync(res.ResourceId,
+        await registryObjectRegistry.RecordExpectedObjectsAsync(res.ResourceId,
             [new ExpectedResourceObject(key, "full", "image/webp", true, ImageRoleFlagsExtensions.All, 800, 600)]);
-        await registry.MarkObjectStoredAsync(res.ResourceId, key, 1024, NewSha256Hex());
-        await registry.MarkObjectVerifiedAsync(res.ResourceId, key);
+        await registryObjectRegistry.MarkObjectStoredAsync(res.ResourceId, key, 1024, NewSha256Hex());
+        await registryObjectRegistry.MarkObjectVerifiedAsync(res.ResourceId, key);
         var attId = await registry.MarkReadyAsync(res.ResourceId, $"ctx-{unit}", unit, fileName, expectedRequiredCount: 1);
         return (res.ResourceId, attId);
     }

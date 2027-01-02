@@ -1,8 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using CrmCommunity.Web.Options;
-using CrmCommunity.Web.Services.Processing;
-using CrmCommunity.Web.Services.Storage;
+using CrmCommunity.Web.Services.Processing.Image;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 
 namespace ResourceLab.ImageBenchmark;
 

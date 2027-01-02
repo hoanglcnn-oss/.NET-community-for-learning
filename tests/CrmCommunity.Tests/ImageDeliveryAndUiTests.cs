@@ -7,8 +7,8 @@ using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Delivery;
-using CrmCommunity.Web.Services.Registry;
-using CrmCommunity.Web.Services.Storage;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -57,6 +57,7 @@ public sealed class ImageDeliveryAndUiTests
         await seedDb.Database.MigrateAsync();
 
         var registry = new ResourceRegistryService(seedDb, TimeProvider.System);
+        var registryObjectRegistry = new ResourceObjectRegistryService(seedDb, TimeProvider.System);
         var hash = Convert.ToHexStringLower(SHA256.HashData(Guid.NewGuid().ToByteArray()));
         var reserve = await registry.ReserveOrReuseAsync(new ReserveResourceRequest(
             "mxh", "LAB00001", ResourceObjectType.Images, hash, 1024, "image-webp", "1", "post-2d", "LAB00001", "secret-board.webp"));
@@ -66,15 +67,15 @@ public sealed class ImageDeliveryAndUiTests
         var fullKey = $"poc_lab/mxh/LAB00001/images/{reserve.ResourceId:N}/full.webp";
         var outHash = Convert.ToHexStringLower(SHA256.HashData("webp-bytes"u8.ToArray()));
 
-        await registry.RecordExpectedObjectsAsync(reserve.ResourceId, [
+        await registryObjectRegistry.RecordExpectedObjectsAsync(reserve.ResourceId, [
             new ExpectedResourceObject(thumbKey, "thumbnail", "image/webp", true),
             new ExpectedResourceObject(feedKey, "feed", "image/webp", true),
             new ExpectedResourceObject(fullKey, "full", "image/webp", true)
         ]);
         foreach (var k in new[] { thumbKey, feedKey, fullKey })
         {
-            await registry.MarkObjectStoredAsync(reserve.ResourceId, k, 10, outHash);
-            await registry.MarkObjectVerifiedAsync(reserve.ResourceId, k);
+            await registryObjectRegistry.MarkObjectStoredAsync(reserve.ResourceId, k, 10, outHash);
+            await registryObjectRegistry.MarkObjectVerifiedAsync(reserve.ResourceId, k);
         }
 
         var attachmentId = await registry.MarkReadyAsync(
@@ -178,6 +179,7 @@ public sealed class ImageDeliveryAndUiTests
         await seedDb.Database.MigrateAsync();
 
         var registry = new ResourceRegistryService(seedDb, TimeProvider.System);
+        var registryObjectRegistry = new ResourceObjectRegistryService(seedDb, TimeProvider.System);
         var outHash = Convert.ToHexStringLower(SHA256.HashData("webp-bytes"u8.ToArray()));
         var createdResources = new List<Guid>();
         var createdAttachments = new List<Guid>();
@@ -190,7 +192,7 @@ public sealed class ImageDeliveryAndUiTests
                 "mxh", "LAB00001", ResourceObjectType.Images, h1, 5000,
                 ImageProcessingOptions.FixedProfileId, "1", "post-2g-1", "LAB00001", "fixed-intrinsic.jpg"));
             createdResources.Add(r1.ResourceId);
-            await registry.RecordExpectedObjectsAsync(r1.ResourceId, [
+            await registryObjectRegistry.RecordExpectedObjectsAsync(r1.ResourceId, [
                 new ExpectedResourceObject($"poc_lab/mxh/LAB00001/images/{r1.ResourceId:N}/thumbnail.webp", "thumbnail", "image/webp", true, ImageRoleFlags.Thumbnail, 320, 200),
                 new ExpectedResourceObject($"poc_lab/mxh/LAB00001/images/{r1.ResourceId:N}/feed.webp", "feed", "image/webp", true, ImageRoleFlags.Feed, 960, 600),
                 new ExpectedResourceObject($"poc_lab/mxh/LAB00001/images/{r1.ResourceId:N}/full.webp", "full", "image/webp", true, ImageRoleFlags.Full, 2560, 1600)
@@ -198,8 +200,8 @@ public sealed class ImageDeliveryAndUiTests
             foreach (var role in new[] { "thumbnail", "feed", "full" })
             {
                 var k = $"poc_lab/mxh/LAB00001/images/{r1.ResourceId:N}/{role}.webp";
-                await registry.MarkObjectStoredAsync(r1.ResourceId, k, 100, outHash);
-                await registry.MarkObjectVerifiedAsync(r1.ResourceId, k);
+                await registryObjectRegistry.MarkObjectStoredAsync(r1.ResourceId, k, 100, outHash);
+                await registryObjectRegistry.MarkObjectVerifiedAsync(r1.ResourceId, k);
             }
             var attFixed = await registry.MarkReadyAsync(r1.ResourceId, "post-2g-1", "LAB00001", "fixed-intrinsic.jpg", 3);
             createdAttachments.Add(attFixed);
@@ -212,14 +214,14 @@ public sealed class ImageDeliveryAndUiTests
             createdResources.Add(r2.ResourceId);
             var k2Thumb = $"poc_lab/mxh/LAB00001/images/{r2.ResourceId:N}/thumbnail.webp";
             var k2Full = $"poc_lab/mxh/LAB00001/images/{r2.ResourceId:N}/full.webp";
-            await registry.RecordExpectedObjectsAsync(r2.ResourceId, [
+            await registryObjectRegistry.RecordExpectedObjectsAsync(r2.ResourceId, [
                 new ExpectedResourceObject(k2Thumb, "thumbnail", "image/webp", true, ImageRoleFlags.Thumbnail, 320, 240),
                 new ExpectedResourceObject(k2Full, "full", "image/webp", true, ImageRoleFlags.Feed | ImageRoleFlags.Full, 800, 600)
             ]);
             foreach (var k in new[] { k2Thumb, k2Full })
             {
-                await registry.MarkObjectStoredAsync(r2.ResourceId, k, 100, outHash);
-                await registry.MarkObjectVerifiedAsync(r2.ResourceId, k);
+                await registryObjectRegistry.MarkObjectStoredAsync(r2.ResourceId, k, 100, outHash);
+                await registryObjectRegistry.MarkObjectVerifiedAsync(r2.ResourceId, k);
             }
             var attAdapt2 = await registry.MarkReadyAsync(r2.ResourceId, "post-2g-2", "LAB00001", "adaptive-shared.png", 2);
             createdAttachments.Add(attAdapt2);
@@ -231,11 +233,11 @@ public sealed class ImageDeliveryAndUiTests
                 ImageProcessingOptions.AdaptiveProfileId, "1", "post-2g-3", "LAB00001", "adaptive-tiny.png"));
             createdResources.Add(r3.ResourceId);
             var k3Single = $"poc_lab/mxh/LAB00001/images/{r3.ResourceId:N}/full.png";
-            await registry.RecordExpectedObjectsAsync(r3.ResourceId, [
+            await registryObjectRegistry.RecordExpectedObjectsAsync(r3.ResourceId, [
                 new ExpectedResourceObject(k3Single, "full", "image/png", true, ImageRoleFlagsExtensions.All, 72, 72)
             ]);
-            await registry.MarkObjectStoredAsync(r3.ResourceId, k3Single, 989, outHash);
-            await registry.MarkObjectVerifiedAsync(r3.ResourceId, k3Single);
+            await registryObjectRegistry.MarkObjectStoredAsync(r3.ResourceId, k3Single, 989, outHash);
+            await registryObjectRegistry.MarkObjectVerifiedAsync(r3.ResourceId, k3Single);
             var attAdapt1 = await registry.MarkReadyAsync(r3.ResourceId, "post-2g-3", "LAB00001", "adaptive-tiny.png", 1);
             createdAttachments.Add(attAdapt1);
 

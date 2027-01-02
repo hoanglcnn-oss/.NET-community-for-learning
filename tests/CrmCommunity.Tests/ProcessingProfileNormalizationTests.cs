@@ -3,8 +3,8 @@ using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Delivery;
-using CrmCommunity.Web.Services.Registry;
-using CrmCommunity.Web.Services.Storage;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -257,6 +257,7 @@ public sealed class ProcessingProfileNormalizationTests
         await db.Database.MigrateAsync();
 
         var registry = new ResourceRegistryService(db, TimeProvider.System);
+        var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
         var hash = new string('2', 64);
         var scope = "NORM-" + Guid.NewGuid().ToString("N")[..8];
         var request = new ReserveResourceRequest(

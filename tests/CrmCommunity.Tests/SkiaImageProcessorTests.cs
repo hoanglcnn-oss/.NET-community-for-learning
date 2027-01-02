@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
-using CrmCommunity.Web.Services.Processing;
+using CrmCommunity.Web.Services.Processing.Image;
 using SkiaSharp;
 
 namespace CrmCommunity.Tests;

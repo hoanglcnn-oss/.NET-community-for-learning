@@ -2,7 +2,7 @@ using System.Data;
 using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
-using CrmCommunity.Web.Services.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 

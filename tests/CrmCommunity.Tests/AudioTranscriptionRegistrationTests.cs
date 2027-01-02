@@ -5,11 +5,11 @@ using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Delivery;
 using CrmCommunity.Web.Services.Lifecycle;
-using CrmCommunity.Web.Services.Processing;
-using CrmCommunity.Web.Services.Registry;
+using CrmCommunity.Web.Services.Processing.AudioVideo.Audio;
+using CrmCommunity.Web.Services.Processing.AudioVideo.Transcription;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using CrmCommunity.Web.Services.Security;
-using CrmCommunity.Web.Services.Storage;
-using CrmCommunity.Web.Services.Transcription;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -59,6 +59,7 @@ public sealed class AudioTranscriptionRegistrationTests
 
             await using var db = new ResourceLabDbContext(dbOptions);
             var registry = new ResourceRegistryService(db, TimeProvider.System);
+            var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
             var transcription = new AudioTranscriptionRequestService(
                 db, registry, new PoCResourceAccessPolicy(), Options.Create(new AudioTranscriptionOptions()), TimeProvider.System);
             var pipeline = CreatePipeline(db, workspace, workspaceOptions, audioOptions, scanner, processor, storage, transcription);
@@ -525,6 +526,7 @@ public sealed class AudioTranscriptionRegistrationTests
             await using (var db = new ResourceLabDbContext(dbOptions))
             {
                 var registry = new ResourceRegistryService(db, TimeProvider.System);
+                var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
                 // ProfileId rỗng khiến automatic registration throw; lỗi này phải bị cô lập khỏi upload.
                 var brokenTranscription = new AudioTranscriptionRequestService(
                     db,
@@ -583,6 +585,7 @@ public sealed class AudioTranscriptionRegistrationTests
             new UploadIngestService(workspace, new FileSignatureInspector(), scanner, Options.Create(workspaceOptions)),
             workspace,
             new ResourceRegistryService(db, TimeProvider.System),
+            new ResourceObjectRegistryService(db, TimeProvider.System),
             processor,
             new ObjectKeyBuilder(new ObjectStorageBoundaryGuard("poc_lab/", writeEnabled: true)),
             storage,
@@ -656,16 +659,17 @@ public sealed class AudioTranscriptionRegistrationTests
     {
         await using var db = new ResourceLabDbContext(options);
         var registry = new ResourceRegistryService(db, TimeProvider.System);
+        var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
         var reserve = await registry.ReserveOrReuseAsync(new ReserveResourceRequest(
             "mxh", scope, ResourceObjectType.Audios, sourceHash ?? NewSha256Hex(), 1024,
             AudioProcessingOptions.DefaultProfileId, AudioProcessingOptions.DefaultProfileVersion,
             "ctx-seed", scope, "audio.webm"));
         var key = $"poc_lab/mxh/{scope}/audios/{reserve.ResourceId:N}/audio.webm";
-        await registry.RecordExpectedObjectsAsync(reserve.ResourceId, [
+        await registryObjectRegistry.RecordExpectedObjectsAsync(reserve.ResourceId, [
             new ExpectedResourceObject(key, "canonical", "audio/webm", true)
         ]);
-        await registry.MarkObjectStoredAsync(reserve.ResourceId, key, 100, NewSha256Hex());
-        await registry.MarkAudioObjectVerifiedAsync(
+        await registryObjectRegistry.MarkObjectStoredAsync(reserve.ResourceId, key, 100, NewSha256Hex());
+        await registryObjectRegistry.MarkAudioObjectVerifiedAsync(
             reserve.ResourceId, key, 2.0, new AudioObjectMetadata("opus", 1, 48000, [0.5f]));
         var attachmentId = await registry.MarkReadyAsync(
             reserve.ResourceId, "ctx-seed", scope, "audio.webm", expectedRequiredCount: 1);

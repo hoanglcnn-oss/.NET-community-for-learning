@@ -8,10 +8,10 @@ using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Delivery;
-using CrmCommunity.Web.Services.Processing;
-using CrmCommunity.Web.Services.Registry;
+using CrmCommunity.Web.Services.Processing.Document;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using CrmCommunity.Web.Services.Security;
-using CrmCommunity.Web.Services.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -388,6 +388,7 @@ static async Task RunPhaseBAsync(
             ingestService,
             workspace,
             new ResourceRegistryService(db, TimeProvider.System),
+            new ResourceObjectRegistryService(db, TimeProvider.System),
             processor,
             new ObjectKeyBuilder(guard),
             adapter,

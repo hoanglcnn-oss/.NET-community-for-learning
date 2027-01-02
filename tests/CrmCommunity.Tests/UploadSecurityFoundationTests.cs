@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Security;
-using CrmCommunity.Web.Services.Storage;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;

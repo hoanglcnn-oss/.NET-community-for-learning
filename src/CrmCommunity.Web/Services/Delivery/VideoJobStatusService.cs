@@ -1,7 +1,7 @@
 using System.Security.Claims;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
-using CrmCommunity.Web.Services.Registry;
-using CrmCommunity.Web.Services.Storage;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 
 namespace CrmCommunity.Web.Services.Delivery;
 
@@ -21,7 +21,7 @@ public sealed record VideoJobStatusDto(
     string? ErrorSummary);
 
 public sealed class VideoJobStatusService(
-    ResourceRegistryService registry,
+    VideoJobRegistryService registry,
     IResourceAccessPolicy accessPolicy)
 {
     public async Task<DeliveryResult<VideoJobStatusDto>> GetJobStatusAsync(

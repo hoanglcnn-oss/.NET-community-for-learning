@@ -9,10 +9,10 @@ using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Delivery;
-using CrmCommunity.Web.Services.Processing;
-using CrmCommunity.Web.Services.Registry;
+using CrmCommunity.Web.Services.Processing.AudioVideo.Video;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using CrmCommunity.Web.Services.Security;
-using CrmCommunity.Web.Services.Storage;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -78,11 +78,14 @@ public sealed class VideoUploadPipelineTests : IDisposable
 
         using var db = CreateSqliteOrInMemoryUnavailableContext();
         var registry = new ResourceRegistryService(db, TimeProvider.System);
+        var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
+        var registryVideoJobs = new VideoJobRegistryService(db, TimeProvider.System);
 
         var pipeline = new VideoUploadPipelineService(
             ingest,
             workspace,
             registry,
+            registryVideoJobs,
             inspector,
             Options.Create(new VideoProcessingOptions()),
             NullLogger<VideoUploadPipelineService>.Instance);
@@ -134,6 +137,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
             ingest,
             workspace,
             registry,
+            registryVideoJobs,
             inspector,
             Options.Create(tinyOpts),
             NullLogger<VideoUploadPipelineService>.Instance);
@@ -156,6 +160,8 @@ public sealed class VideoUploadPipelineTests : IDisposable
         var mp4Header = BuildFakeMp4Header(128);
         using var db = CreateSqliteOrInMemoryUnavailableContext();
         var registry = new ResourceRegistryService(db, TimeProvider.System);
+        var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
+        var registryVideoJobs = new VideoJobRegistryService(db, TimeProvider.System);
         var inspector = Substitute.For<IVideoInspector>();
 
         // 1. Mocked scanner -> Infected: moves payload to quarantine/, Detail must NOT leak quarantine path or signature
@@ -167,6 +173,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
             new UploadIngestService(workspace, new FileSignatureInspector(), infectedScanner, Options.Create(new WorkspaceOptions())),
             workspace,
             registry,
+            registryVideoJobs,
             inspector,
             Options.Create(new VideoProcessingOptions()),
             NullLogger<VideoUploadPipelineService>.Instance);
@@ -193,6 +200,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
             new UploadIngestService(workspace, new FileSignatureInspector(), unavailableScanner, Options.Create(new WorkspaceOptions())),
             workspace,
             registry,
+            registryVideoJobs,
             inspector,
             Options.Create(new VideoProcessingOptions()),
             NullLogger<VideoUploadPipelineService>.Instance);
@@ -233,12 +241,15 @@ public sealed class VideoUploadPipelineTests : IDisposable
         // Broken SQL connection -> ReserveVideoOrReuseAsync throws
         using var brokenDb = CreateSqliteOrInMemoryUnavailableContext();
         var registry = new ResourceRegistryService(brokenDb, TimeProvider.System);
+        var registryObjectRegistry = new ResourceObjectRegistryService(brokenDb, TimeProvider.System);
+        var registryVideoJobs = new VideoJobRegistryService(brokenDb, TimeProvider.System);
 
         // Case A: probe cannot verify (throws) -> MUST KEEP staged source.bin for reconciliation
         var unknownProbePipeline = new VideoUploadPipelineService(
             ingest,
             workspace,
             registry,
+            registryVideoJobs,
             inspector,
             Options.Create(new VideoProcessingOptions()),
             NullLogger<VideoUploadPipelineService>.Instance,
@@ -261,6 +272,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
             ingest,
             workspace,
             registry,
+            registryVideoJobs,
             inspector,
             Options.Create(new VideoProcessingOptions()),
             NullLogger<VideoUploadPipelineService>.Instance,
@@ -354,7 +366,9 @@ public sealed class VideoUploadPipelineTests : IDisposable
         try
         {
             var registry = new ResourceRegistryService(db, TimeProvider.System);
-            var statusService = new VideoJobStatusService(registry, new PoCResourceAccessPolicy());
+            var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
+            var registryVideoJobs = new VideoJobRegistryService(db, TimeProvider.System);
+            var statusService = new VideoJobStatusService(registryVideoJobs, new PoCResourceAccessPolicy());
 
             // 1. Original requester -> full safe DTO, WorkspacePath never exposed, raw path/exception masked
             var ownerRes = await statusService.GetJobStatusAsync(jobId, CreateUser("owner@demo.local"));
@@ -718,6 +732,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
             ingest,
             workspace,
             new ResourceRegistryService(db, TimeProvider.System),
+            new VideoJobRegistryService(db, TimeProvider.System),
             cancelingInspector,
             Options.Create(videoOpts),
             NullLogger<VideoUploadPipelineService>.Instance);
@@ -899,6 +914,7 @@ public sealed class VideoUploadPipelineTests : IDisposable
             ingest,
             workspace,
             new ResourceRegistryService(db, TimeProvider.System),
+            new VideoJobRegistryService(db, TimeProvider.System),
             new FfprobeVideoInspector(Options.Create(videoOpts)),
             Options.Create(videoOpts),
             NullLogger<VideoUploadPipelineService>.Instance);

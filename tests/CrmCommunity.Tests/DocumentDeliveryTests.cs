@@ -8,10 +8,10 @@ using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Delivery;
-using CrmCommunity.Web.Services.Processing;
-using CrmCommunity.Web.Services.Registry;
+using CrmCommunity.Web.Services.Processing.Document;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using CrmCommunity.Web.Services.Security;
-using CrmCommunity.Web.Services.Storage;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -80,8 +80,9 @@ public sealed class DocumentDeliveryTests
         await seedDb.Database.MigrateAsync();
 
         var registry = new ResourceRegistryService(seedDb, TimeProvider.System);
-        var docAttachmentId = await SeedReadyDocumentAsync(registry, "LAB00001", "doc-secret.pdf", 2048);
-        var imgAttachmentId = await SeedReadyImageAsync(registry, "LAB00001", "img-only.webp");
+        var registryObjectRegistry = new ResourceObjectRegistryService(seedDb, TimeProvider.System);
+        var docAttachmentId = await SeedReadyDocumentAsync(registry, registryObjectRegistry, "LAB00001", "doc-secret.pdf", 2048);
+        var imgAttachmentId = await SeedReadyImageAsync(registry, registryObjectRegistry, "LAB00001", "img-only.webp");
 
         var mockStorage = Substitute.For<IObjectStorageAdapter>();
 
@@ -124,7 +125,8 @@ public sealed class DocumentDeliveryTests
 
         var pdfBytes = BuildDeterministicPdfBytes(4096);
         var registry = new ResourceRegistryService(seedDb, TimeProvider.System);
-        var docAttachmentId = await SeedReadyDocumentAsync(registry, "LAB00001", "report\r\n\"bad\";name.pdf", pdfBytes.Length);
+        var registryObjectRegistry = new ResourceObjectRegistryService(seedDb, TimeProvider.System);
+        var docAttachmentId = await SeedReadyDocumentAsync(registry, registryObjectRegistry, "LAB00001", "report\r\n\"bad\";name.pdf", pdfBytes.Length);
 
         var spyStreams = new List<SpyDisposableStream>();
         var throwStorageError = false;
@@ -240,7 +242,8 @@ public sealed class DocumentDeliveryTests
 
         var pdfBytes = BuildDeterministicPdfBytes(4096);
         var registry = new ResourceRegistryService(seedDb, TimeProvider.System);
-        var docAttachmentId = await SeedReadyDocumentAsync(registry, "LAB00001", "range-test.pdf", pdfBytes.Length);
+        var registryObjectRegistry = new ResourceObjectRegistryService(seedDb, TimeProvider.System);
+        var docAttachmentId = await SeedReadyDocumentAsync(registry, registryObjectRegistry, "LAB00001", "range-test.pdf", pdfBytes.Length);
 
         var mockStorage = Substitute.For<IObjectStorageAdapter>();
         mockStorage.OpenReadAsync(Arg.Any<string>(), Arg.Any<ObjectByteRange?>(), Arg.Any<CancellationToken>())
@@ -337,7 +340,8 @@ public sealed class DocumentDeliveryTests
         await seedDb.Database.MigrateAsync();
 
         var registry = new ResourceRegistryService(seedDb, TimeProvider.System);
-        var docAttachmentId = await SeedReadyDocumentAsync(registry, "LAB00001", "mismatch.pdf", 4096);
+        var registryObjectRegistry = new ResourceObjectRegistryService(seedDb, TimeProvider.System);
+        var docAttachmentId = await SeedReadyDocumentAsync(registry, registryObjectRegistry, "LAB00001", "mismatch.pdf", 4096);
 
         var spyStreams = new List<SpyDisposableStream>();
         var mockStorage = Substitute.For<IObjectStorageAdapter>();
@@ -451,6 +455,7 @@ public sealed class DocumentDeliveryTests
                 ingestService,
                 workspace,
                 new ResourceRegistryService(seedDb, TimeProvider.System),
+                new ResourceObjectRegistryService(seedDb, TimeProvider.System),
                 processor,
                 new ObjectKeyBuilder(guard),
                 adapter,
@@ -586,6 +591,7 @@ public sealed class DocumentDeliveryTests
 
     private static async Task<Guid> SeedReadyDocumentAsync(
         ResourceRegistryService registry,
+        ResourceObjectRegistryService registryObjectRegistry,
         string unit,
         string fileName,
         long sizeBytes)
@@ -597,16 +603,17 @@ public sealed class DocumentDeliveryTests
 
         var key = $"poc_lab/mxh/{unit}/documents/{reserve.ResourceId:N}/final.pdf";
         var outHash = Convert.ToHexStringLower(SHA256.HashData(Guid.NewGuid().ToByteArray()));
-        await registry.RecordExpectedObjectsAsync(reserve.ResourceId, [
+        await registryObjectRegistry.RecordExpectedObjectsAsync(reserve.ResourceId, [
             new ExpectedResourceObject(key, "canonical", "application/pdf", true)
         ]);
-        await registry.MarkObjectStoredAsync(reserve.ResourceId, key, sizeBytes, outHash);
-        await registry.MarkObjectVerifiedAsync(reserve.ResourceId, key);
+        await registryObjectRegistry.MarkObjectStoredAsync(reserve.ResourceId, key, sizeBytes, outHash);
+        await registryObjectRegistry.MarkObjectVerifiedAsync(reserve.ResourceId, key);
         return await registry.MarkReadyAsync(reserve.ResourceId, "post-3c", unit, fileName, expectedRequiredCount: 1);
     }
 
     private static async Task<Guid> SeedReadyImageAsync(
         ResourceRegistryService registry,
+        ResourceObjectRegistryService registryObjectRegistry,
         string unit,
         string fileName)
     {
@@ -616,11 +623,11 @@ public sealed class DocumentDeliveryTests
 
         var feedKey = $"poc_lab/mxh/{unit}/images/{reserve.ResourceId:N}/feed.webp";
         var outHash = Convert.ToHexStringLower(SHA256.HashData("webp"u8.ToArray()));
-        await registry.RecordExpectedObjectsAsync(reserve.ResourceId, [
+        await registryObjectRegistry.RecordExpectedObjectsAsync(reserve.ResourceId, [
             new ExpectedResourceObject(feedKey, "feed", "image/webp", true, ImageRoleFlags.Thumbnail | ImageRoleFlags.Feed | ImageRoleFlags.Full, 320, 240)
         ]);
-        await registry.MarkObjectStoredAsync(reserve.ResourceId, feedKey, 10, outHash);
-        await registry.MarkObjectVerifiedAsync(reserve.ResourceId, feedKey);
+        await registryObjectRegistry.MarkObjectStoredAsync(reserve.ResourceId, feedKey, 10, outHash);
+        await registryObjectRegistry.MarkObjectVerifiedAsync(reserve.ResourceId, feedKey);
         return await registry.MarkReadyAsync(reserve.ResourceId, "post-3c-img", unit, fileName, expectedRequiredCount: 1);
     }
 

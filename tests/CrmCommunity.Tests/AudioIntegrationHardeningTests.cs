@@ -7,10 +7,10 @@ using CrmCommunity.Web.Services.Lifecycle;
 using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Security;
 using CrmCommunity.Web.Services.Delivery;
-using CrmCommunity.Web.Services.Processing;
-using CrmCommunity.Web.Services.Registry;
-using CrmCommunity.Web.Services.Storage;
-using CrmCommunity.Web.Services.Transcription;
+using CrmCommunity.Web.Services.Processing.AudioVideo.Audio;
+using CrmCommunity.Web.Services.Processing.AudioVideo.Transcription;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Mvc;
@@ -33,7 +33,7 @@ public sealed class AudioIntegrationHardeningTests
     [Fact]
     public async Task UploadAudio_RequiresAntiforgeryAttributeAndSanitizesMalwareDetails()
     {
-        var method = typeof(ResourceLabController).GetMethod(nameof(ResourceLabController.UploadAudio));
+        var method = typeof(ResourceLabAudioController).GetMethod(nameof(ResourceLabAudioController.UploadAudio));
         Assert.NotNull(method);
         Assert.Contains(method!.GetCustomAttributes(inherit: true), attribute => attribute is ValidateAntiForgeryTokenAttribute);
 
@@ -48,6 +48,7 @@ public sealed class AudioIntegrationHardeningTests
             var pipeline = new AudioUploadPipelineService(
                 new UploadIngestService(workspace, new FileSignatureInspector(), scanner, Options.Create(new WorkspaceOptions())),
                 workspace,
+                null!,
                 null!,
                 null!,
                 new ObjectKeyBuilder(new ObjectStorageBoundaryGuard("poc_lab/", writeEnabled: true)),
@@ -115,6 +116,7 @@ public sealed class AudioIntegrationHardeningTests
             var pipeline = new AudioUploadPipelineService(
                 new UploadIngestService(workspace, new FileSignatureInspector(), scanner, Options.Create(workspaceOptions)),
                 workspace,
+                null!,
                 null!,
                 processor,
                 new ObjectKeyBuilder(new ObjectStorageBoundaryGuard("poc_lab/", writeEnabled: true)),
@@ -204,10 +206,12 @@ public sealed class AudioIntegrationHardeningTests
                     .Returns(call => Task.FromResult<ObjectHeadResult?>(new ObjectHeadResult(call.ArgAt<string>(0), 15, "audio/webm", "etag")));
 
                 var registry = new ResourceRegistryService(db, TimeProvider.System);
+                var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
                 var pipeline = new AudioUploadPipelineService(
                     new UploadIngestService(workspace, new FileSignatureInspector(), scanner, Options.Create(new WorkspaceOptions())),
                     workspace,
                     registry,
+                    registryObjectRegistry,
                     processor,
                     new ObjectKeyBuilder(new ObjectStorageBoundaryGuard("poc_lab/", writeEnabled: true)),
                     storage,
@@ -260,6 +264,7 @@ public sealed class AudioIntegrationHardeningTests
                     new UploadIngestService(workspace, new FileSignatureInspector(), scanner, Options.Create(new WorkspaceOptions())),
                     workspace,
                     registry,
+                    registryObjectRegistry,
                     processor,
                     new ObjectKeyBuilder(new ObjectStorageBoundaryGuard("poc_lab/", writeEnabled: true)),
                     failingStorage,
@@ -290,10 +295,12 @@ public sealed class AudioIntegrationHardeningTests
                     .Returns(call => Task.FromResult<ObjectHeadResult?>(
                         new ObjectHeadResult(call.ArgAt<string>(0), 15, "audio/webm", "retry-etag")));
                 var retryRegistry = new ResourceRegistryService(retryDb, TimeProvider.System);
+                var retryRegistryObjectRegistry = new ResourceObjectRegistryService(retryDb, TimeProvider.System);
                 var actualRetry = new AudioUploadPipelineService(
                     new UploadIngestService(workspace, new FileSignatureInspector(), scanner, Options.Create(new WorkspaceOptions())),
                     workspace,
                     retryRegistry,
+                    retryRegistryObjectRegistry,
                     processor,
                     new ObjectKeyBuilder(new ObjectStorageBoundaryGuard("poc_lab/", writeEnabled: true)),
                     recoveredStorage,
@@ -373,10 +380,12 @@ public sealed class AudioIntegrationHardeningTests
             {
                 await using var db = new ResourceLabDbContext(dbOptions);
                 var registry = new ResourceRegistryService(db, TimeProvider.System);
+                var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
                 var pipeline = new AudioUploadPipelineService(
                     new UploadIngestService(workspace, new FileSignatureInspector(), scanner, Options.Create(workspaceOptions)),
                     workspace,
                     registry,
+                    registryObjectRegistry,
                     processor,
                     new ObjectKeyBuilder(new ObjectStorageBoundaryGuard("poc_lab/", writeEnabled: true)),
                     storage,
@@ -467,21 +476,23 @@ public sealed class AudioIntegrationHardeningTests
             {
                 await seedDb.Database.MigrateAsync();
                 var registry = new ResourceRegistryService(seedDb, TimeProvider.System);
+                var registryObjectRegistry = new ResourceObjectRegistryService(seedDb, TimeProvider.System);
                 var reserve = await registry.ReserveOrReuseAsync(new ReserveResourceRequest(
                     "mxh", "LAB00001", ResourceObjectType.Audios, new string('c', 64), 10,
                     AudioProcessingOptions.DefaultProfileId, "1", "rollback", "LAB00001", "rollback.webm"));
                 resourceId = reserve.ResourceId;
                 const string key = "poc_lab/mxh/LAB00001/audios/rollback/audio.webm";
-                await registry.RecordExpectedObjectsAsync(resourceId, [
+                await registryObjectRegistry.RecordExpectedObjectsAsync(resourceId, [
                     new ExpectedResourceObject(key, "canonical", "audio/webm", true)
                 ]);
-                await registry.MarkObjectStoredAsync(resourceId, key, 10, new string('d', 64));
-                await registry.MarkAudioObjectVerifiedAsync(resourceId, key, 2, new AudioObjectMetadata("opus", 1, 48000));
+                await registryObjectRegistry.MarkObjectStoredAsync(resourceId, key, 10, new string('d', 64));
+                await registryObjectRegistry.MarkAudioObjectVerifiedAsync(resourceId, key, 2, new AudioObjectMetadata("opus", 1, 48000));
             }
 
             await using (var failedDb = new ResourceLabDbContext(interceptedOptions))
             {
                 var registry = new ResourceRegistryService(failedDb, TimeProvider.System);
+                var registryObjectRegistry = new ResourceObjectRegistryService(failedDb, TimeProvider.System);
                 await Assert.ThrowsAsync<InvalidOperationException>(() =>
                     registry.MarkReadyAsync(resourceId, "rollback", "LAB00001", "rollback.webm"));
                 Assert.DoesNotContain(failedDb.ChangeTracker.Entries<ResourceAttachment>(),
@@ -516,7 +527,8 @@ public sealed class AudioIntegrationHardeningTests
             {
                 await db.Database.MigrateAsync();
                 var registry = new ResourceRegistryService(db, TimeProvider.System);
-                var attachmentId = await SeedReadyAudioAsync(registry);
+                var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
+                var attachmentId = await SeedReadyAudioAsync(registry, registryObjectRegistry);
                 resourceId = await db.Attachments.Where(a => a.Id == attachmentId)
                     .Select(a => a.ResourceId).SingleAsync();
                 var lifecycleOptions = Options.Create(new LifecycleOptions
@@ -571,7 +583,8 @@ public sealed class AudioIntegrationHardeningTests
             {
                 await db.Database.MigrateAsync();
                 var registry = new ResourceRegistryService(db, TimeProvider.System);
-                var attachmentId = await SeedReadyAudioAsync(registry);
+                var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
+                var attachmentId = await SeedReadyAudioAsync(registry, registryObjectRegistry);
                 var resourceId = await db.Attachments.Where(a => a.Id == attachmentId)
                     .Select(a => a.ResourceId).SingleAsync();
 
@@ -637,7 +650,9 @@ public sealed class AudioIntegrationHardeningTests
             await using (var db = new ResourceLabDbContext(dbOptions))
             {
                 await db.Database.MigrateAsync();
-                attachmentId = await SeedReadyAudioAsync(new ResourceRegistryService(db, TimeProvider.System));
+                attachmentId = await SeedReadyAudioAsync(
+                    new ResourceRegistryService(db, TimeProvider.System),
+                    new ResourceObjectRegistryService(db, TimeProvider.System));
             }
 
             async Task<(IActionResult Result, SpyStream Stream, int Status)> InvokeAsync(
@@ -701,21 +716,15 @@ public sealed class AudioIntegrationHardeningTests
         }
     }
 
-    private static ResourceLabController CreateController(AudioDeliveryService audioDelivery) => new(
-        null!, null!, null!, null!, null!, null!, null!, audioDelivery,
-        null!, null!, null!, null!, null!, null!,
+    private static ResourceLabAudioController CreateController(AudioDeliveryService audioDelivery) => new(
+        null!, audioDelivery,
         new PoCResourceAccessPolicy(),
-        Options.Create(new ObjectStorageOptions()),
-        Options.Create(new LifecycleOptions()),
-        NullLogger<ResourceLabController>.Instance);
+        NullLogger<ResourceLabAudioController>.Instance);
 
-    private static ResourceLabController CreateUploadController(AudioUploadPipelineService audioUpload) => new(
-        null!, null!, null!, audioUpload, null!, null!, null!, null!,
-        null!, null!, null!, null!, null!, null!,
+    private static ResourceLabAudioController CreateUploadController(AudioUploadPipelineService audioUpload) => new(
+        audioUpload, null!,
         new PoCResourceAccessPolicy(),
-        Options.Create(new ObjectStorageOptions()),
-        Options.Create(new LifecycleOptions()),
-        NullLogger<ResourceLabController>.Instance);
+        NullLogger<ResourceLabAudioController>.Instance);
 
     private static IFormFile UploadFile()
     {
@@ -726,7 +735,9 @@ public sealed class AudioIntegrationHardeningTests
     private static ClaimsPrincipal User(string email) =>
         new(new ClaimsIdentity([new Claim(ClaimTypes.Name, email)], "Test"));
 
-    private static async Task<Guid> SeedReadyAudioAsync(ResourceRegistryService registry)
+    private static async Task<Guid> SeedReadyAudioAsync(
+        ResourceRegistryService registry,
+        ResourceObjectRegistryService registryObjectRegistry)
     {
         var hash = new string('a', 64);
         var reserve = await registry.ReserveOrReuseAsync(new ReserveResourceRequest(
@@ -734,11 +745,11 @@ public sealed class AudioIntegrationHardeningTests
             AudioProcessingOptions.DefaultProfileId, AudioProcessingOptions.DefaultProfileVersion,
             "audio-r1-test", "LAB00001", "tone.webm"));
         var key = $"poc_lab/mxh/LAB00001/audios/{reserve.ResourceId:N}/audio.webm";
-        await registry.RecordExpectedObjectsAsync(reserve.ResourceId, [
+        await registryObjectRegistry.RecordExpectedObjectsAsync(reserve.ResourceId, [
             new ExpectedResourceObject(key, "canonical", "audio/webm", true)
         ]);
-        await registry.MarkObjectStoredAsync(reserve.ResourceId, key, 1000, new string('b', 64));
-        await registry.MarkAudioObjectVerifiedAsync(
+        await registryObjectRegistry.MarkObjectStoredAsync(reserve.ResourceId, key, 1000, new string('b', 64));
+        await registryObjectRegistry.MarkAudioObjectVerifiedAsync(
             reserve.ResourceId, key, 3.5, new AudioObjectMetadata("opus", 1, 48000, [0.1f, 0.5f]));
         return await registry.MarkReadyAsync(reserve.ResourceId, "audio-r1-test", "LAB00001", "tone.webm");
     }

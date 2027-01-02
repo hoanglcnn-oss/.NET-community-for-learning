@@ -1,4 +1,4 @@
-using CrmCommunity.Web.Services.Storage;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 
 namespace CrmCommunity.Tests;
 

@@ -2,10 +2,10 @@ using System.Security.Cryptography;
 using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
-using CrmCommunity.Web.Services.Processing;
-using CrmCommunity.Web.Services.Registry;
+using CrmCommunity.Web.Services.Processing.Image;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using CrmCommunity.Web.Services.Security;
-using CrmCommunity.Web.Services.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -53,6 +53,7 @@ public sealed class PipelineHardeningTests : IDisposable
         await db.Database.MigrateAsync();
 
         var registry = new ResourceRegistryService(db, TimeProvider.System);
+        var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
         var scope = "H1-" + Guid.NewGuid().ToString("N")[..8];
         var hash = NewSha256Hex();
 
@@ -67,22 +68,22 @@ public sealed class PipelineHardeningTests : IDisposable
         var k1 = $"poc_lab/mxh/{scope}/images/{reserve.ResourceId:N}/thumbnail.webp";
         var k2 = $"poc_lab/mxh/{scope}/images/{reserve.ResourceId:N}/feed.webp";
         var k3 = $"poc_lab/mxh/{scope}/images/{reserve.ResourceId:N}/full.webp";
-        await registry.RecordExpectedObjectsAsync(reserve.ResourceId, [
+        await registryObjectRegistry.RecordExpectedObjectsAsync(reserve.ResourceId, [
             new ExpectedResourceObject(k1, "thumbnail", "image/webp", true),
             new ExpectedResourceObject(k2, "feed", "image/webp", true),
             new ExpectedResourceObject(k3, "full", "image/webp", true)
         ]);
-        await registry.MarkObjectStoredAsync(reserve.ResourceId, k1, 50, NewSha256Hex());
-        await registry.MarkObjectVerifiedAsync(reserve.ResourceId, k1);
+        await registryObjectRegistry.MarkObjectStoredAsync(reserve.ResourceId, k1, 50, NewSha256Hex());
+        await registryObjectRegistry.MarkObjectVerifiedAsync(reserve.ResourceId, k1);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             registry.MarkReadyAsync(reserve.ResourceId, "post-h1", scope, "h1.jpg", expectedRequiredCount: 3));
 
         // Complete 3/3 Verified -> succeeds
-        await registry.MarkObjectStoredAsync(reserve.ResourceId, k2, 60, NewSha256Hex());
-        await registry.MarkObjectVerifiedAsync(reserve.ResourceId, k2);
-        await registry.MarkObjectStoredAsync(reserve.ResourceId, k3, 70, NewSha256Hex());
-        await registry.MarkObjectVerifiedAsync(reserve.ResourceId, k3);
+        await registryObjectRegistry.MarkObjectStoredAsync(reserve.ResourceId, k2, 60, NewSha256Hex());
+        await registryObjectRegistry.MarkObjectVerifiedAsync(reserve.ResourceId, k2);
+        await registryObjectRegistry.MarkObjectStoredAsync(reserve.ResourceId, k3, 70, NewSha256Hex());
+        await registryObjectRegistry.MarkObjectVerifiedAsync(reserve.ResourceId, k3);
 
         var attachmentId = await registry.MarkReadyAsync(reserve.ResourceId, "post-h1", scope, "h1.jpg", expectedRequiredCount: 3);
         Assert.NotEqual(Guid.Empty, attachmentId);
@@ -111,6 +112,7 @@ public sealed class PipelineHardeningTests : IDisposable
 
         var storage = Substitute.For<IObjectStorageAdapter>();
         var registry = new ResourceRegistryService(db, TimeProvider.System);
+        var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
         var imageOptions = Microsoft.Extensions.Options.Options.Create(new ImageProcessingOptions());
         var keyBuilder = new ObjectKeyBuilder(new ObjectStorageBoundaryGuard("poc_lab/", writeEnabled: true));
 
@@ -118,6 +120,7 @@ public sealed class PipelineHardeningTests : IDisposable
             ingest,
             workspace,
             registry,
+            registryObjectRegistry,
             throwingProcessor,
             keyBuilder,
             storage,
@@ -148,9 +151,9 @@ public sealed class PipelineHardeningTests : IDisposable
         var readyReserve = await registry.ReserveOrReuseAsync(new ReserveResourceRequest(
             "mxh", scope, ResourceObjectType.Images, dummyHash, 512, "image-webp", "1", "post-h2b", scope, "ok.jpg"));
         var readyKey = $"poc_lab/mxh/{scope}/images/{readyReserve.ResourceId:N}/full.webp";
-        await registry.RecordExpectedObjectsAsync(readyReserve.ResourceId, [new ExpectedResourceObject(readyKey, "full", "image/webp", true)]);
-        await registry.MarkObjectStoredAsync(readyReserve.ResourceId, readyKey, 512, NewSha256Hex());
-        await registry.MarkObjectVerifiedAsync(readyReserve.ResourceId, readyKey);
+        await registryObjectRegistry.RecordExpectedObjectsAsync(readyReserve.ResourceId, [new ExpectedResourceObject(readyKey, "full", "image/webp", true)]);
+        await registryObjectRegistry.MarkObjectStoredAsync(readyReserve.ResourceId, readyKey, 512, NewSha256Hex());
+        await registryObjectRegistry.MarkObjectVerifiedAsync(readyReserve.ResourceId, readyKey);
         await registry.MarkReadyAsync(readyReserve.ResourceId, "post-h2b", scope, "ok.jpg", expectedRequiredCount: 1);
 
         var overwritten = await registry.MarkFailedIfStillPendingAsync(readyReserve.ResourceId);

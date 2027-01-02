@@ -8,11 +8,14 @@ using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Delivery;
 using CrmCommunity.Web.Services.Lifecycle;
-using CrmCommunity.Web.Services.Processing;
-using CrmCommunity.Web.Services.Registry;
+using CrmCommunity.Web.Services.Processing.AudioVideo.Audio;
+using CrmCommunity.Web.Services.Processing.AudioVideo.Transcription;
+using CrmCommunity.Web.Services.Processing.AudioVideo.Video;
+using CrmCommunity.Web.Services.Processing.Document;
+using CrmCommunity.Web.Services.Processing.Image;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using CrmCommunity.Web.Services.Security;
-using CrmCommunity.Web.Services.Storage;
-using CrmCommunity.Web.Services.Transcription;
 using FluentValidation;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Identity;
@@ -87,6 +90,8 @@ builder.Services.AddDbContext<ResourceLabDbContext>(options =>
     options.UseSqlServer(connectionString, sql =>
         sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema)));
 builder.Services.AddScoped<ResourceRegistryService>();
+builder.Services.AddScoped<ResourceObjectRegistryService>();
+builder.Services.AddScoped<VideoJobRegistryService>();
 builder.Services.AddScoped<ResourceLifecycleService>();
 builder.Services.AddScoped<ResourceGarbageCollectionService>();
 builder.Services.AddScoped<ResourceAvailabilityVerificationService>();

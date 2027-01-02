@@ -7,8 +7,8 @@ using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Lifecycle;
-using CrmCommunity.Web.Services.Registry;
-using CrmCommunity.Web.Services.Storage;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -102,6 +102,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
         var guard = new ObjectStorageBoundaryGuard("poc_lab/", writeEnabled: false, deleteEnabled: guardDeleteEnabled);
         var keyBuilder = new ObjectKeyBuilder(guard);
         var registry = new ResourceRegistryService(db, clock);
+        var registryObjectRegistry = new ResourceObjectRegistryService(db, clock);
         var opts = Microsoft.Extensions.Options.Options.Create(lifecycleOptions ?? new LifecycleOptions
         {
             PhysicalDeleteEnabled = true
@@ -127,22 +128,23 @@ public sealed class ResourceGarbageCollectionSqlServerTests
         long size2 = 2000)
     {
         var registry = new ResourceRegistryService(db, clock);
+        var registryObjectRegistry = new ResourceObjectRegistryService(db, clock);
         var res = await registry.ReserveOrReuseAsync(new ReserveResourceRequest(
             "mxh", scope, ResourceObjectType.Images, NewSha256Hex(), 4096, "image-adaptive", "1", "post-gc", scope, "img.jpg"));
 
         var key1 = $"poc_lab/mxh/{scope}/images/{res.ResourceId:N}/thumbnail.webp";
         var key2 = $"poc_lab/mxh/{scope}/images/{res.ResourceId:N}/full.webp";
 
-        await registry.RecordExpectedObjectsAsync(res.ResourceId,
+        await registryObjectRegistry.RecordExpectedObjectsAsync(res.ResourceId,
         [
             new ExpectedResourceObject(key1, "thumbnail", "image/webp", true, ImageRoleFlags.Thumbnail, 320, 240),
             new ExpectedResourceObject(key2, "full", "image/webp", true, ImageRoleFlags.Feed | ImageRoleFlags.Full, 1280, 960)
         ]);
 
-        await registry.MarkObjectStoredAsync(res.ResourceId, key1, size1, NewSha256Hex());
-        await registry.MarkObjectVerifiedAsync(res.ResourceId, key1);
-        await registry.MarkObjectStoredAsync(res.ResourceId, key2, size2, NewSha256Hex());
-        await registry.MarkObjectVerifiedAsync(res.ResourceId, key2);
+        await registryObjectRegistry.MarkObjectStoredAsync(res.ResourceId, key1, size1, NewSha256Hex());
+        await registryObjectRegistry.MarkObjectVerifiedAsync(res.ResourceId, key1);
+        await registryObjectRegistry.MarkObjectStoredAsync(res.ResourceId, key2, size2, NewSha256Hex());
+        await registryObjectRegistry.MarkObjectVerifiedAsync(res.ResourceId, key2);
 
         var attId = await registry.MarkReadyAsync(res.ResourceId, "post-gc", scope, "img.jpg", expectedRequiredCount: 2);
         return (res.ResourceId, attId, key1, key2);
@@ -160,6 +162,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
 
             var (res1Id, att1Id, _, _) = await SeedTwoObjectReadyImageAsync(db, clock, scope, 500, 1000);
             var registry = new ResourceRegistryService(db, clock);
+            var registryObjectRegistry = new ResourceObjectRegistryService(db, clock);
             var lifecycle = new ResourceLifecycleService(db, registry, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), clock);
             await lifecycle.SoftDeleteAttachmentAsync(att1Id);
 
@@ -168,13 +171,13 @@ public sealed class ResourceGarbageCollectionSqlServerTests
                 "mxh", scope, ResourceObjectType.Documents, NewSha256Hex(), 2048, "doc-pdf-lossless", "1", "post-f", scope, "doc.pdf"));
             var expKey = $"poc_lab/mxh/{scope}/documents/{failedRes.ResourceId:N}/expected.pdf";
             var verKey = $"poc_lab/mxh/{scope}/documents/{failedRes.ResourceId:N}/final.pdf";
-            await registry.RecordExpectedObjectsAsync(failedRes.ResourceId,
+            await registryObjectRegistry.RecordExpectedObjectsAsync(failedRes.ResourceId,
             [
                 new ExpectedResourceObject(expKey, "temp", "application/pdf", false),
                 new ExpectedResourceObject(verKey, "canonical", "application/pdf", true)
             ]);
-            await registry.MarkObjectStoredAsync(failedRes.ResourceId, verKey, 750, NewSha256Hex());
-            await registry.MarkObjectVerifiedAsync(failedRes.ResourceId, verKey);
+            await registryObjectRegistry.MarkObjectStoredAsync(failedRes.ResourceId, verKey, 750, NewSha256Hex());
+            await registryObjectRegistry.MarkObjectVerifiedAsync(failedRes.ResourceId, verKey);
             await registry.MarkFailedAsync(failedRes.ResourceId);
 
             // Advance past 7d recovery + 1h failed grace.
@@ -227,6 +230,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
 
             var (resId, attId, _, _) = await SeedTwoObjectReadyImageAsync(db, clock, scope);
             var registry = new ResourceRegistryService(db, clock);
+            var registryObjectRegistry = new ResourceObjectRegistryService(db, clock);
             var lifecycle = new ResourceLifecycleService(db, registry, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), clock);
             await lifecycle.ReleaseAttachmentAsync(attId, allowEarlyRelease: true);
 
@@ -263,6 +267,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
 
             var (resId, attId, key1, key2) = await SeedTwoObjectReadyImageAsync(db, clock, scope, 1100, 2200);
             var registry = new ResourceRegistryService(db, clock);
+            var registryObjectRegistry = new ResourceObjectRegistryService(db, clock);
             var lifecycle = new ResourceLifecycleService(db, registry, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), clock);
             await lifecycle.ReleaseAttachmentAsync(attId, allowEarlyRelease: true);
 
@@ -332,7 +337,8 @@ public sealed class ResourceGarbageCollectionSqlServerTests
             var (resId, attId, key1, key2) = await SeedTwoObjectReadyImageAsync(db, clock, scope, 1000, 2000);
             var keyExpected = $"poc_lab/mxh/{scope}/images/{resId:N}/expected-extra.webp";
             var registry = new ResourceRegistryService(db, clock);
-            await registry.RecordExpectedObjectsAsync(resId, [new ExpectedResourceObject(keyExpected, "extra", "image/webp", false)]);
+            var registryObjectRegistry = new ResourceObjectRegistryService(db, clock);
+            await registryObjectRegistry.RecordExpectedObjectsAsync(resId, [new ExpectedResourceObject(keyExpected, "extra", "image/webp", false)]);
 
             var lifecycle = new ResourceLifecycleService(db, registry, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), clock);
             await lifecycle.ReleaseAttachmentAsync(attId, allowEarlyRelease: true);
@@ -419,6 +425,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
 
             var (resId, attId, key1, key2) = await SeedTwoObjectReadyImageAsync(setupDb, clock, scope);
             var registry = new ResourceRegistryService(setupDb, clock);
+            var registryObjectRegistry = new ResourceObjectRegistryService(setupDb, clock);
             var lifecycle = new ResourceLifecycleService(setupDb, registry, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), clock);
             await lifecycle.ReleaseAttachmentAsync(attId, allowEarlyRelease: true);
 
@@ -502,6 +509,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
             await db.SaveChangesAsync();
 
             var registry = new ResourceRegistryService(db, clock);
+            var registryObjectRegistry = new ResourceObjectRegistryService(db, clock);
             var lifecycle = new ResourceLifecycleService(db, registry, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), clock);
             await lifecycle.ReleaseAttachmentAsync(attId, allowEarlyRelease: true);
 
@@ -547,6 +555,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
             // Tx1 holds row lock on PendingDeletion resource; meanwhile GC starts and waits on lock.
             await using var lockDb = CreateContext();
             var lockRegistry = new ResourceRegistryService(lockDb, clock);
+            var lockRegistryObjectRegistry = new ResourceObjectRegistryService(lockDb, clock);
             await using var lockTx = await lockDb.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             var locked = await lockRegistry.LockResourceByIdAsync(resId);
             Assert.NotNull(locked);
@@ -695,9 +704,10 @@ public sealed class ResourceGarbageCollectionSqlServerTests
             var (resId, _, key1, key2) = await SeedTwoObjectReadyImageAsync(db, clock, scope, 1000, 2000);
             var key3 = $"poc_lab/mxh/{scope}/images/{resId:N}/extra.webp";
             var registry = new ResourceRegistryService(db, clock);
-            await registry.RecordExpectedObjectsAsync(resId, [new ExpectedResourceObject(key3, "extra", "image/webp", false)]);
-            await registry.MarkObjectStoredAsync(resId, key3, 500, NewSha256Hex());
-            await registry.MarkObjectVerifiedAsync(resId, key3);
+            var registryObjectRegistry = new ResourceObjectRegistryService(db, clock);
+            await registryObjectRegistry.RecordExpectedObjectsAsync(resId, [new ExpectedResourceObject(key3, "extra", "image/webp", false)]);
+            await registryObjectRegistry.MarkObjectStoredAsync(resId, key3, 500, NewSha256Hex());
+            await registryObjectRegistry.MarkObjectVerifiedAsync(resId, key3);
 
             // Simulate prior SQL failure after DELETE: Resource is Deleting, all 3 objects are still DeletePending.
             await db.Resources.Where(r => r.Id == resId).ExecuteUpdateAsync(s => s
@@ -801,6 +811,7 @@ public sealed class ResourceGarbageCollectionSqlServerTests
             await db.Database.MigrateAsync();
 
             var registry = new ResourceRegistryService(db, clock);
+            var registryObjectRegistry = new ResourceObjectRegistryService(db, clock);
             var lifecycle = new ResourceLifecycleService(db, registry, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), clock);
 
             // Seed 3 older blocked resources: (1) Held PendingDeletion, (2) Retained SoftDeleted, (3) Un-graced Failed.

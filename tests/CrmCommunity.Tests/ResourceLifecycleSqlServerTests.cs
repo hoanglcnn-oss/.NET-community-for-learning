@@ -4,8 +4,8 @@ using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Lifecycle;
-using CrmCommunity.Web.Services.Registry;
-using CrmCommunity.Web.Services.Storage;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
@@ -94,12 +94,13 @@ public sealed class ResourceLifecycleSqlServerTests
         string contextId = "post-1")
     {
         var registry = new ResourceRegistryService(db, timeProvider);
+        var registryObjectRegistry = new ResourceObjectRegistryService(db, timeProvider);
         var req = new ReserveResourceRequest("mxh", scope, ResourceObjectType.Images, hash, 2048, "image-adaptive", "1", contextId, scope, "photo.jpg");
         var res = await registry.ReserveOrReuseAsync(req);
         var key = $"poc_lab/mxh/{scope}/images/{res.ResourceId:N}/full.webp";
-        await registry.RecordExpectedObjectsAsync(res.ResourceId, [new ExpectedResourceObject(key, "full", "image/webp", true, ImageRoleFlagsExtensions.All, 800, 600)]);
-        await registry.MarkObjectStoredAsync(res.ResourceId, key, 1024, NewSha256Hex());
-        await registry.MarkObjectVerifiedAsync(res.ResourceId, key);
+        await registryObjectRegistry.RecordExpectedObjectsAsync(res.ResourceId, [new ExpectedResourceObject(key, "full", "image/webp", true, ImageRoleFlagsExtensions.All, 800, 600)]);
+        await registryObjectRegistry.MarkObjectStoredAsync(res.ResourceId, key, 1024, NewSha256Hex());
+        await registryObjectRegistry.MarkObjectVerifiedAsync(res.ResourceId, key);
         var attId = await registry.MarkReadyAsync(res.ResourceId, contextId, scope, "photo.jpg", expectedRequiredCount: 1);
         return (res.ResourceId, attId);
     }
@@ -118,6 +119,7 @@ public sealed class ResourceLifecycleSqlServerTests
             var (resourceId, att1) = await SeedReadyResourceAsync(db, clock, scope, hash, "post-1");
 
             var registry = new ResourceRegistryService(db, clock);
+            var registryObjectRegistry = new ResourceObjectRegistryService(db, clock);
             var reuse = await registry.ReserveOrReuseAsync(
                 new ReserveResourceRequest("mxh", scope, ResourceObjectType.Images, hash, 2048, "image-adaptive", "1", "post-2", scope, "photo2.jpg"));
             var att2 = reuse.AttachmentId!.Value;
@@ -174,6 +176,7 @@ public sealed class ResourceLifecycleSqlServerTests
             var hash = NewSha256Hex();
             var (resourceId, att1) = await SeedReadyResourceAsync(db, clock, scope, hash, "post-1");
             var registry = new ResourceRegistryService(db, clock);
+            var registryObjectRegistry = new ResourceObjectRegistryService(db, clock);
             var att2 = (await registry.ReserveOrReuseAsync(
                 new ReserveResourceRequest("mxh", scope, ResourceObjectType.Images, hash, 2048, "image-adaptive", "1", "post-2", scope, "p2.jpg"))).AttachmentId!.Value;
 
@@ -228,6 +231,7 @@ public sealed class ResourceLifecycleSqlServerTests
             var (resourceId, attId) = await SeedReadyResourceAsync(db, clock, scope, NewSha256Hex());
 
             var registry = new ResourceRegistryService(db, clock);
+            var registryObjectRegistry = new ResourceObjectRegistryService(db, clock);
             var lifecycle = new ResourceLifecycleService(db, registry, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), clock);
 
             await lifecycle.SoftDeleteAttachmentAsync(attId);
@@ -263,6 +267,7 @@ public sealed class ResourceLifecycleSqlServerTests
             await db.Database.MigrateAsync();
 
             var registry = new ResourceRegistryService(db, clock);
+            var registryObjectRegistry = new ResourceObjectRegistryService(db, clock);
             var lifecycle = new ResourceLifecycleService(db, registry, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), clock);
 
             // Case A: PendingDeletion blocked by timed Hold until expiry.
@@ -337,12 +342,14 @@ public sealed class ResourceLifecycleSqlServerTests
             var hash = NewSha256Hex();
             var (resourceId, attId) = await SeedReadyResourceAsync(setupDb, clock, scope, hash);
             var setupRegistry = new ResourceRegistryService(setupDb, clock);
+            var setupRegistryObjectRegistry = new ResourceObjectRegistryService(setupDb, clock);
             var setupLifecycle = new ResourceLifecycleService(setupDb, setupRegistry, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), clock);
             await setupLifecycle.SoftDeleteAttachmentAsync(attId);
 
             // Tx1 simulates GC Claim acquiring UPDLOCK, ROWLOCK on the PendingDeletion resource.
             await using var claimDb = CreateContext();
             var claimRegistry = new ResourceRegistryService(claimDb, clock);
+            var claimRegistryObjectRegistry = new ResourceObjectRegistryService(claimDb, clock);
             await using var claimTx = await claimDb.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             var lockedResource = await claimRegistry.LockResourceByIdAsync(resourceId);
             Assert.NotNull(lockedResource);
@@ -353,6 +360,7 @@ public sealed class ResourceLifecycleSqlServerTests
             {
                 await using var restoreDb = CreateContext();
                 var reg = new ResourceRegistryService(restoreDb, clock);
+                var regObjectRegistry = new ResourceObjectRegistryService(restoreDb, clock);
                 var lc = new ResourceLifecycleService(restoreDb, reg, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), clock);
                 return await lc.RestoreAttachmentAsync(attId);
             });
@@ -361,6 +369,7 @@ public sealed class ResourceLifecycleSqlServerTests
             {
                 await using var reuseDb = CreateContext();
                 var reg = new ResourceRegistryService(reuseDb, clock);
+                var regObjectRegistry = new ResourceObjectRegistryService(reuseDb, clock);
                 return await reg.ReserveOrReuseAsync(
                     new ReserveResourceRequest("mxh", scope, ResourceObjectType.Images, hash, 2048, "image-adaptive", "1", "post-new", scope, "new.jpg"));
             });
@@ -420,6 +429,7 @@ public sealed class ResourceLifecycleSqlServerTests
             {
                 await using var db = CreateContext();
                 var reg = new ResourceRegistryService(db, clock);
+                var regObjectRegistry = new ResourceObjectRegistryService(db, clock);
                 barrier.SignalAndWait();
                 return await reg.ReserveOrReuseAsync(
                     new ReserveResourceRequest("mxh", scope, ResourceObjectType.Images, hash, 2048, "image-adaptive", "1", "post-race", scope, "race.jpg"));
@@ -429,6 +439,7 @@ public sealed class ResourceLifecycleSqlServerTests
             {
                 await using var db = CreateContext();
                 var reg = new ResourceRegistryService(db, clock);
+                var regObjectRegistry = new ResourceObjectRegistryService(db, clock);
                 var lc = new ResourceLifecycleService(db, reg, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), clock);
                 barrier.SignalAndWait();
                 return await lc.ReleaseAttachmentAsync(attId, allowEarlyRelease: true);
@@ -438,6 +449,7 @@ public sealed class ResourceLifecycleSqlServerTests
             {
                 await using var db = CreateContext();
                 var reg = new ResourceRegistryService(db, clock);
+                var regObjectRegistry = new ResourceObjectRegistryService(db, clock);
                 var lc = new ResourceLifecycleService(db, reg, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), clock);
                 barrier.SignalAndWait();
                 return await lc.SetResourceHoldAsync(resourceId, true, null, "Race hold");
@@ -483,12 +495,14 @@ public sealed class ResourceLifecycleSqlServerTests
             await using (var db2A = CreateContext())
             {
                 var reg2 = new ResourceRegistryService(db2A, clock);
+                var reg2ObjectRegistry = new ResourceObjectRegistryService(db2A, clock);
                 var lc2 = new ResourceLifecycleService(db2A, reg2, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), clock);
                 var rel = await lc2.ReleaseAttachmentAsync(attA, allowEarlyRelease: true);
                 Assert.Equal(AttachmentMutationOutcome.Released, rel.Outcome);
             }
 
             var reg1A = new ResourceRegistryService(db1A, clock);
+            var reg1AObjectRegistry = new ResourceObjectRegistryService(db1A, clock);
             var lc1A = new ResourceLifecycleService(db1A, reg1A, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), clock);
 
             var restoreStale = await lc1A.RestoreAttachmentAsync(attA);
@@ -505,6 +519,7 @@ public sealed class ResourceLifecycleSqlServerTests
             var hashB = NewSha256Hex();
             var (resB, attB) = await SeedReadyResourceAsync(db1B, clock, scope, hashB, "post-rev-b");
             var reg1B = new ResourceRegistryService(db1B, clock);
+            var reg1BObjectRegistry = new ResourceObjectRegistryService(db1B, clock);
             var lc1B = new ResourceLifecycleService(db1B, reg1B, Microsoft.Extensions.Options.Options.Create(new LifecycleOptions()), clock);
             await lc1B.SoftDeleteAttachmentAsync(attB);
 

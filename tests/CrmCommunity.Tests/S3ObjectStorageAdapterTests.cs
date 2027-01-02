@@ -3,7 +3,7 @@ using System.Text;
 using Amazon.S3;
 using Amazon.S3.Model;
 using CrmCommunity.Web.Options;
-using CrmCommunity.Web.Services.Storage;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 

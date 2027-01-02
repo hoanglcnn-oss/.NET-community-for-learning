@@ -5,8 +5,8 @@ using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Lifecycle;
-using CrmCommunity.Web.Services.Registry;
-using CrmCommunity.Web.Services.Storage;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -92,15 +92,16 @@ public sealed class OrphanDiscoverySqlServerTests
             await db.Database.MigrateAsync();
 
             var registry = new ResourceRegistryService(db, clock);
+            var registryObjectRegistry = new ResourceObjectRegistryService(db, clock);
 
             // 1. ConfirmedTracked resource + object
             var trackedRes = await registry.ReserveOrReuseAsync(new ReserveResourceRequest(
                 "mxh", scope, ResourceObjectType.Images, NewSha256Hex(), 2048, "image-adaptive", "1", "post-1", scope, "tracked.jpg"));
             var trackedKey = $"poc_lab/mxh/{scope}/images/{trackedRes.ResourceId:N}/full.webp";
-            await registry.RecordExpectedObjectsAsync(trackedRes.ResourceId,
+            await registryObjectRegistry.RecordExpectedObjectsAsync(trackedRes.ResourceId,
                 [new ExpectedResourceObject(trackedKey, "full", "image/webp", true, ImageRoleFlagsExtensions.All, 800, 600)]);
-            await registry.MarkObjectStoredAsync(trackedRes.ResourceId, trackedKey, 1000, NewSha256Hex());
-            await registry.MarkObjectVerifiedAsync(trackedRes.ResourceId, trackedKey);
+            await registryObjectRegistry.MarkObjectStoredAsync(trackedRes.ResourceId, trackedKey, 1000, NewSha256Hex());
+            await registryObjectRegistry.MarkObjectVerifiedAsync(trackedRes.ResourceId, trackedKey);
             await registry.MarkReadyAsync(trackedRes.ResourceId, "post-1", scope, "tracked.jpg", expectedRequiredCount: 1);
 
             // 2. ExistingResourceMissingInventory: Ready resource exists, but S3 key is not in ResourceObjects
@@ -319,6 +320,7 @@ public sealed class OrphanDiscoverySqlServerTests
             {
                 await using var rDb = CreateContext();
                 var reg = new ResourceRegistryService(rDb, clock);
+                var regObjectRegistry = new ResourceObjectRegistryService(rDb, clock);
                 var res = await reg.ReserveOrReuseAsync(new ReserveResourceRequest(
                     "mxh", scope, ResourceObjectType.Images, NewSha256Hex(), 1024, "image-adaptive", "1", "post-c", scope, "c.jpg"));
                 var lc = new ResourceLifecycleService(rDb, reg, opts, clock);

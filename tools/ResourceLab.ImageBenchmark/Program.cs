@@ -7,10 +7,10 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Options;
-using CrmCommunity.Web.Services.Processing;
-using CrmCommunity.Web.Services.Registry;
+using CrmCommunity.Web.Services.Processing.Image;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using CrmCommunity.Web.Services.Security;
-using CrmCommunity.Web.Services.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -356,6 +356,7 @@ internal static class Program
         var scanner = new ClamAvMalwareScanner(scannerOpts);
         var ingest = new UploadIngestService(workspace, new FileSignatureInspector(), scanner, workspaceOpts);
         var registry = new ResourceRegistryService(db, TimeProvider.System);
+        var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
         var isAdaptive = string.Equals(opts.Profile, "adaptive", StringComparison.OrdinalIgnoreCase);
         var activeProfileId = isAdaptive ? ImageProcessingOptions.AdaptiveProfileId : ImageProcessingOptions.FixedProfileId;
         var imageOpts = Microsoft.Extensions.Options.Options.Create(new ImageProcessingOptions { ProfileId = activeProfileId });
@@ -366,6 +367,7 @@ internal static class Program
             ingest,
             workspace,
             registry,
+            registryObjectRegistry,
             countingProcessor,
             keyBuilder,
             countingStorage,

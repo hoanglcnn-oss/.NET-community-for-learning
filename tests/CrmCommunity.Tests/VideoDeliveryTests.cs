@@ -9,10 +9,10 @@ using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Delivery;
-using CrmCommunity.Web.Services.Processing;
-using CrmCommunity.Web.Services.Registry;
+using CrmCommunity.Web.Services.Processing.AudioVideo.Video;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using CrmCommunity.Web.Services.Security;
-using CrmCommunity.Web.Services.Storage;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -296,7 +296,7 @@ public sealed class VideoDeliveryTests : IDisposable
             // 1. Upload vid06.mp4 & run 4C worker execution to publish HLS objects to real VNPT S3
             var workspace = sp.GetRequiredService<LocalWorkspaceManager>();
             var uploadPipeline = CreateUploadPipeline(db, workspace);
-            var registry = sp.GetRequiredService<ResourceRegistryService>();
+            var videoJobs = sp.GetRequiredService<VideoJobRegistryService>();
             var executor = sp.GetRequiredService<VideoJobExecutionService>();
 
             await using var fs = File.OpenRead(GetDatasetPath("vid06.mp4"));
@@ -309,7 +309,7 @@ public sealed class VideoDeliveryTests : IDisposable
             await db.ResourceJobs.Where(j => j.Id == jobId)
                 .ExecuteUpdateAsync(s => s.SetProperty(j => j.JobType, jobType));
 
-            var claimed = await registry.ClaimNextVideoJobAsync(jobType, 3);
+            var claimed = await videoJobs.ClaimNextVideoJobAsync(jobType, 3);
             var execRes = await executor.ExecuteClaimedJobAsync(claimed!);
             Assert.Equal(VideoJobExecutionOutcome.Succeeded, execRes.Outcome);
             var attachmentId = execRes.AttachmentId!.Value;
@@ -487,6 +487,8 @@ public sealed class VideoDeliveryTests : IDisposable
             o.UseSqlServer(GetSqlConnectionString(), sql =>
                 sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema)));
         services.AddScoped<ResourceRegistryService>();
+        services.AddScoped<ResourceObjectRegistryService>();
+        services.AddScoped<VideoJobRegistryService>();
         services.AddScoped<VideoJobExecutionService>();
         services.AddLogging();
         return services.BuildServiceProvider();
@@ -509,6 +511,7 @@ public sealed class VideoDeliveryTests : IDisposable
             ingest,
             workspace,
             new ResourceRegistryService(db, TimeProvider.System),
+            new VideoJobRegistryService(db, TimeProvider.System),
             new FfprobeVideoInspector(videoOpts),
             videoOpts,
             NullLogger<VideoUploadPipelineService>.Instance);

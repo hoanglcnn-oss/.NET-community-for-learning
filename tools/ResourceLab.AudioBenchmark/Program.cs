@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CrmCommunity.Web.Options;
-using CrmCommunity.Web.Services.Processing;
+using CrmCommunity.Web.Services.Processing.AudioVideo.Audio;
 using Microsoft.Extensions.Options;
 
 namespace ResourceLab.AudioBenchmark;

@@ -2,10 +2,10 @@ using System.Security.Cryptography;
 using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
-using CrmCommunity.Web.Services.Processing;
-using CrmCommunity.Web.Services.Registry;
+using CrmCommunity.Web.Services.Processing.Image;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using CrmCommunity.Web.Services.Security;
-using CrmCommunity.Web.Services.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -119,12 +119,13 @@ public sealed class ImageAdaptiveIntegrationTests : IDisposable
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
         var registry = new ResourceRegistryService(db, TimeProvider.System);
+        var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
         var scope = "INV-" + Guid.NewGuid().ToString("N")[..8];
 
         try
         {
             // Case 1: Incomplete coverage (Thumbnail + Feed, missing Full)
-            var rIncomplete = await ReserveVerifiedAdaptive(registry, scope, [
+            var rIncomplete = await ReserveVerifiedAdaptive(registry, registryObjectRegistry, scope, [
                 ("k1", "thumbnail", ImageRoleFlags.Thumbnail, 320, 240),
                 ("k2", "feed", ImageRoleFlags.Feed, 800, 600)
             ]);
@@ -132,7 +133,7 @@ public sealed class ImageAdaptiveIntegrationTests : IDisposable
                 registry.MarkReadyAsync(rIncomplete, "c1", scope, "a.png", expectedRequiredCount: 2));
 
             // Case 2: Overlapping flags (Thumbnail|Feed + Feed|Full -> OR=7, but Feed covered twice!)
-            var rOverlap = await ReserveVerifiedAdaptive(registry, scope, [
+            var rOverlap = await ReserveVerifiedAdaptive(registry, registryObjectRegistry, scope, [
                 ("k1", "feed", ImageRoleFlags.Thumbnail | ImageRoleFlags.Feed, 320, 240),
                 ("k2", "full", ImageRoleFlags.Feed | ImageRoleFlags.Full, 800, 600)
             ]);
@@ -140,14 +141,14 @@ public sealed class ImageAdaptiveIntegrationTests : IDisposable
                 registry.MarkReadyAsync(rOverlap, "c2", scope, "b.png", expectedRequiredCount: 2));
 
             // Case 3: Invalid flags bit (8)
-            var rInvalidFlag = await ReserveVerifiedAdaptive(registry, scope, [
+            var rInvalidFlag = await ReserveVerifiedAdaptive(registry, registryObjectRegistry, scope, [
                 ("k1", "full", ImageRoleFlagsExtensions.All | (ImageRoleFlags)8, 320, 240)
             ]);
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 registry.MarkReadyAsync(rInvalidFlag, "c3", scope, "c.png", expectedRequiredCount: 1));
 
             // Case 4: Zero width/height
-            var rZeroDim = await ReserveVerifiedAdaptive(registry, scope, [
+            var rZeroDim = await ReserveVerifiedAdaptive(registry, registryObjectRegistry, scope, [
                 ("k1", "full", ImageRoleFlagsExtensions.All, 0, 240)
             ]);
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
@@ -159,7 +160,7 @@ public sealed class ImageAdaptiveIntegrationTests : IDisposable
                 "mxh", scope, ResourceObjectType.Images, hashLegacy, 100,
                 ImageProcessingOptions.FixedProfileId, "1", "c5", scope, "legacy.jpg"));
             var outHash = Convert.ToHexStringLower(SHA256.HashData("ok"u8.ToArray()));
-            await registry.RecordExpectedObjectsAsync(resLegacy.ResourceId, [
+            await registryObjectRegistry.RecordExpectedObjectsAsync(resLegacy.ResourceId, [
                 new ExpectedResourceObject($"poc_lab/mxh/{scope}/images/{resLegacy.ResourceId:N}/thumbnail.webp", "thumbnail", "image/webp", true),
                 new ExpectedResourceObject($"poc_lab/mxh/{scope}/images/{resLegacy.ResourceId:N}/feed.webp", "feed", "image/webp", true),
                 new ExpectedResourceObject($"poc_lab/mxh/{scope}/images/{resLegacy.ResourceId:N}/full.webp", "full", "image/webp", true)
@@ -167,8 +168,8 @@ public sealed class ImageAdaptiveIntegrationTests : IDisposable
             foreach (var role in new[] { "thumbnail", "feed", "full" })
             {
                 var key = $"poc_lab/mxh/{scope}/images/{resLegacy.ResourceId:N}/{role}.webp";
-                await registry.MarkObjectStoredAsync(resLegacy.ResourceId, key, 10, outHash);
-                await registry.MarkObjectVerifiedAsync(resLegacy.ResourceId, key);
+                await registryObjectRegistry.MarkObjectStoredAsync(resLegacy.ResourceId, key, 10, outHash);
+                await registryObjectRegistry.MarkObjectVerifiedAsync(resLegacy.ResourceId, key);
             }
             var legacyAtt = await registry.MarkReadyAsync(resLegacy.ResourceId, "c5", scope, "legacy.jpg", expectedRequiredCount: 3);
             Assert.NotEqual(Guid.Empty, legacyAtt);
@@ -257,6 +258,7 @@ public sealed class ImageAdaptiveIntegrationTests : IDisposable
 
     private static async Task<Guid> ReserveVerifiedAdaptive(
         ResourceRegistryService registry,
+        ResourceObjectRegistryService registryObjectRegistry,
         string scope,
         IReadOnlyList<(string KeySuffix, string Role, ImageRoleFlags Flags, int W, int H)> objs)
     {
@@ -266,7 +268,7 @@ public sealed class ImageAdaptiveIntegrationTests : IDisposable
             ImageProcessingOptions.AdaptiveProfileId, "1", "ctx", scope, "test.png"));
 
         var outHash = Convert.ToHexStringLower(SHA256.HashData("ok"u8.ToArray()));
-        await registry.RecordExpectedObjectsAsync(res.ResourceId, objs.Select(o => new ExpectedResourceObject(
+        await registryObjectRegistry.RecordExpectedObjectsAsync(res.ResourceId, objs.Select(o => new ExpectedResourceObject(
             $"poc_lab/mxh/{scope}/images/{res.ResourceId:N}/{o.KeySuffix}",
             o.Role,
             "image/webp",
@@ -278,8 +280,8 @@ public sealed class ImageAdaptiveIntegrationTests : IDisposable
         foreach (var o in objs)
         {
             var key = $"poc_lab/mxh/{scope}/images/{res.ResourceId:N}/{o.KeySuffix}";
-            await registry.MarkObjectStoredAsync(res.ResourceId, key, 10, outHash);
-            await registry.MarkObjectVerifiedAsync(res.ResourceId, key);
+            await registryObjectRegistry.MarkObjectStoredAsync(res.ResourceId, key, 10, outHash);
+            await registryObjectRegistry.MarkObjectVerifiedAsync(res.ResourceId, key);
         }
 
         return res.ResourceId;
@@ -328,6 +330,7 @@ public sealed class ImageAdaptiveIntegrationTests : IDisposable
         var workspaceOpts = Microsoft.Extensions.Options.Options.Create(new WorkspaceOptions { RootPath = _workspaceRoot });
         var ingest = new UploadIngestService(workspace, new FileSignatureInspector(), scanner, workspaceOpts);
         var registry = new ResourceRegistryService(db, TimeProvider.System);
+        var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
         var imageOpts = Microsoft.Extensions.Options.Options.Create(new ImageProcessingOptions());
         var processor = new SkiaImageProcessor(imageOpts);
         var guard = new ObjectStorageBoundaryGuard(Microsoft.Extensions.Options.Options.Create(new ObjectStorageOptions
@@ -339,7 +342,7 @@ public sealed class ImageAdaptiveIntegrationTests : IDisposable
         var keyBuilder = new ObjectKeyBuilder(guard);
 
         return new ImageUploadPipelineService(
-            ingest, workspace, registry, processor, keyBuilder, storage, imageOpts,
+            ingest, workspace, registry, registryObjectRegistry, processor, keyBuilder, storage, imageOpts,
             NullLogger<ImageUploadPipelineService>.Instance);
     }
 

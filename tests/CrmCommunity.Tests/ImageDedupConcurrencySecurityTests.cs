@@ -2,10 +2,10 @@ using System.Security.Cryptography;
 using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
-using CrmCommunity.Web.Services.Processing;
-using CrmCommunity.Web.Services.Registry;
+using CrmCommunity.Web.Services.Processing.Image;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using CrmCommunity.Web.Services.Security;
-using CrmCommunity.Web.Services.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -136,6 +136,7 @@ public sealed class ImageDedupConcurrencySecurityTests : IDisposable
 
         var ingest = new UploadIngestService(workspace, new FileSignatureInspector(), scanner, workspaceOptions);
         var registry = new ResourceRegistryService(db, TimeProvider.System);
+        var registryObjectRegistry = new ResourceObjectRegistryService(db, TimeProvider.System);
         var imageOptions = Microsoft.Extensions.Options.Options.Create(new ImageProcessingOptions());
         var processor = imageProcessor ?? new SkiaImageProcessor(imageOptions);
         var keyBuilder = new ObjectKeyBuilder(new ObjectStorageBoundaryGuard("poc_lab/", writeEnabled: true));
@@ -144,6 +145,7 @@ public sealed class ImageDedupConcurrencySecurityTests : IDisposable
             ingest,
             workspace,
             registry,
+            registryObjectRegistry,
             processor,
             keyBuilder,
             storage,

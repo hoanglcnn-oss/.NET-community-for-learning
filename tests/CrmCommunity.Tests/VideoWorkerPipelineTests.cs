@@ -5,10 +5,10 @@ using CrmCommunity.Web.Data.ResourceLab;
 using CrmCommunity.Web.Data.ResourceLab.Entities;
 using CrmCommunity.Web.Options;
 using CrmCommunity.Web.Services.Delivery;
-using CrmCommunity.Web.Services.Processing;
-using CrmCommunity.Web.Services.Registry;
+using CrmCommunity.Web.Services.Processing.AudioVideo.Video;
+using CrmCommunity.Web.Services.ResourceManagement.Registry;
+using CrmCommunity.Web.Services.ResourceManagement.Storage;
 using CrmCommunity.Web.Services.Security;
-using CrmCommunity.Web.Services.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -135,8 +135,8 @@ public sealed class VideoWorkerPipelineTests : IDisposable
             await db.ResourceJobs.Where(j => j.Id == jobId)
                 .ExecuteUpdateAsync(s => s.SetProperty(j => j.JobType, jobType));
 
-            var registry = sp.GetRequiredService<ResourceRegistryService>();
-            var claimed = await registry.ClaimNextVideoJobAsync(jobType, 3);
+            var videoJobs = sp.GetRequiredService<VideoJobRegistryService>();
+            var claimed = await videoJobs.ClaimNextVideoJobAsync(jobType, 3);
             Assert.NotNull(claimed);
             Assert.Equal(jobId, claimed!.Id);
             Assert.Equal(ResourceJobStatus.Running, claimed.Status);
@@ -172,7 +172,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
             Assert.False(Directory.Exists(Path.Combine(_workspaceRoot, "processing", $"{jobId:N}")));
 
             // Job status endpoint service reflects Succeeded + AttachmentId for requester, masked for member
-            var statusSvc = new VideoJobStatusService(registry, new PoCResourceAccessPolicy());
+            var statusSvc = new VideoJobStatusService(videoJobs, new PoCResourceAccessPolicy());
             var ownerView = await statusSvc.GetJobStatusAsync(jobId, CreateUser("owner@demo.local"));
             Assert.Equal("Succeeded", ownerView.Value!.Status);
             Assert.Equal(execRes.AttachmentId, ownerView.Value.AttachmentId);
@@ -246,11 +246,12 @@ public sealed class VideoWorkerPipelineTests : IDisposable
             await db.ResourceJobs.Where(j => j.Id == jobId)
                 .ExecuteUpdateAsync(s => s.SetProperty(j => j.JobType, jobType));
 
-            var registry = sp.GetRequiredService<ResourceRegistryService>();
+            var videoJobs = sp.GetRequiredService<VideoJobRegistryService>();
+            var objectRegistry = sp.GetRequiredService<ResourceObjectRegistryService>();
             var executor = sp.GetRequiredService<VideoJobExecutionService>();
 
             // Attempt 1: fails on 3rd PUT -> Requeued, source.bin preserved, attempt-1 cleaned
-            var claim1 = await registry.ClaimNextVideoJobAsync(jobType, 3);
+            var claim1 = await videoJobs.ClaimNextVideoJobAsync(jobType, 3);
             Assert.NotNull(claim1);
             var res1 = await executor.ExecuteClaimedJobAsync(claim1!);
 
@@ -274,7 +275,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
             });
             await db.SaveChangesAsync();
 
-            var mismatchCheck = await registry.PrepareVideoExpectedObjectsAsync(
+            var mismatchCheck = await objectRegistry.PrepareVideoExpectedObjectsAsync(
                 resourceId.Value,
                 [new ExpectedResourceObject($"poc_lab/{testModule}/LAB00001/videos/{resourceId:N}/poster.webp", "poster", "image/webp")]);
             Assert.False(mismatchCheck.IsConsistent);
@@ -285,7 +286,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
 
             // Attempt 2: succeeds, resets prior Verified rows to Expected before re-PUT, commits Ready
             failOnThirdPut = false;
-            var claim2 = await registry.ClaimNextVideoJobAsync(jobType, 3);
+            var claim2 = await videoJobs.ClaimNextVideoJobAsync(jobType, 3);
             Assert.NotNull(claim2);
             Assert.Equal(2, claim2!.AttemptCount);
 
@@ -325,7 +326,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
         {
             var workspace = sp.GetRequiredService<LocalWorkspaceManager>();
             var uploadPipeline = CreateUploadPipeline(db, workspace);
-            var registry = sp.GetRequiredService<ResourceRegistryService>();
+            var videoJobs = sp.GetRequiredService<VideoJobRegistryService>();
             var executor = sp.GetRequiredService<VideoJobExecutionService>();
 
             // Part A: Retry exhaustion across 3 attempts
@@ -341,20 +342,20 @@ public sealed class VideoWorkerPipelineTests : IDisposable
 
                 for (var attempt = 1; attempt <= 3; attempt++)
                 {
-                    var claimed = await registry.ClaimNextVideoJobAsync(jobType, 3);
+                    var claimed = await videoJobs.ClaimNextVideoJobAsync(jobType, 3);
                     Assert.NotNull(claimed);
                     Assert.Equal(attempt, claimed!.AttemptCount);
 
                     // Verify fenced heartbeat rejects wrong attempt number
-                    Assert.False(await registry.TryHeartbeatVideoJobAsync(jobId, attempt + 1));
-                    Assert.True(await registry.TryHeartbeatVideoJobAsync(jobId, attempt));
+                    Assert.False(await videoJobs.TryHeartbeatVideoJobAsync(jobId, attempt + 1));
+                    Assert.True(await videoJobs.TryHeartbeatVideoJobAsync(jobId, attempt));
 
                     var res = await executor.ExecuteClaimedJobAsync(claimed);
                     Assert.Equal(attempt < 3 ? VideoJobExecutionOutcome.Requeued : VideoJobExecutionOutcome.FailedRetryExhausted, res.Outcome);
                 }
 
                 // Attempt 4 cannot be claimed
-                Assert.Null(await registry.ClaimNextVideoJobAsync(jobType, 3));
+                Assert.Null(await videoJobs.ClaimNextVideoJobAsync(jobType, 3));
                 var exhaustedJob = await db.ResourceJobs.AsNoTracking().FirstAsync(j => j.Id == jobId);
                 Assert.Equal(ResourceJobStatus.Failed, exhaustedJob.Status);
                 Assert.Equal(3, exhaustedJob.AttemptCount);
@@ -376,14 +377,14 @@ public sealed class VideoWorkerPipelineTests : IDisposable
                 // Delete staged source.bin to trigger permanent InvalidSource
                 File.Delete(workspace.ResolveWorkspacePath($"processing/{jobId2:N}/source.bin"));
 
-                var claimed2 = await registry.ClaimNextVideoJobAsync(jobType, 3);
+                var claimed2 = await videoJobs.ClaimNextVideoJobAsync(jobType, 3);
                 Assert.NotNull(claimed2);
 
                 // Verify RecoverStaleVideoJobsAsync NEVER reclaims locally active job even if UpdatedAtUtc looks old
                 await db.ResourceJobs.Where(j => j.Id == jobId2)
                     .ExecuteUpdateAsync(s => s.SetProperty(j => j.UpdatedAtUtc, DateTimeOffset.UtcNow.AddHours(-1)));
                 tracker.Register(jobId2, claimed2!.AttemptCount);
-                var skippedSweep = await registry.RecoverStaleVideoJobsAsync(jobType, TimeSpan.FromMinutes(3), 3, tracker.GetActiveJobIds());
+                var skippedSweep = await videoJobs.RecoverStaleVideoJobsAsync(jobType, TimeSpan.FromMinutes(3), 3, tracker.GetActiveJobIds());
                 Assert.Equal(0, skippedSweep.RequeuedCount);
                 tracker.Unregister(jobId2, claimed2.AttemptCount);
 
@@ -418,6 +419,8 @@ public sealed class VideoWorkerPipelineTests : IDisposable
             var workspace = sp.GetRequiredService<LocalWorkspaceManager>();
             var uploadPipeline = CreateUploadPipeline(db, workspace);
             var registry = sp.GetRequiredService<ResourceRegistryService>();
+            var objectRegistry = sp.GetRequiredService<ResourceObjectRegistryService>();
+            var videoJobs = sp.GetRequiredService<VideoJobRegistryService>();
 
             await using var fs = File.OpenRead(GetDatasetPath("vid06.mp4"));
             var up = await uploadPipeline.UploadAsync(new VideoUploadRequest(
@@ -428,12 +431,14 @@ public sealed class VideoWorkerPipelineTests : IDisposable
             await db.ResourceJobs.Where(j => j.Id == jobId)
                 .ExecuteUpdateAsync(s => s.SetProperty(j => j.JobType, jobType));
 
-            var claimed = await registry.ClaimNextVideoJobAsync(jobType, 3);
+            var claimed = await videoJobs.ClaimNextVideoJobAsync(jobType, 3);
             Assert.NotNull(claimed);
 
             // Simulate commit succeeding in SQL, then throwing transient network/timeout exception
             var uncertainExecutor = new VideoJobExecutionService(
                 registry,
+                objectRegistry,
+                videoJobs,
                 workspace,
                 sp.GetRequiredService<IVideoInspector>(),
                 sp.GetRequiredService<IVideoProcessor>(),
@@ -445,7 +450,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
                 NullLogger<VideoJobExecutionService>.Instance,
                 completeJobOverride: async (jId, att, reqCount, token) =>
                 {
-                    await registry.CompleteVideoJobReadyAsync(jId, att, reqCount, token);
+                    await videoJobs.CompleteVideoJobReadyAsync(jId, att, reqCount, token);
                     throw new TimeoutException("Simulated SQL commit ACK timeout after actual commit");
                 });
 
@@ -630,7 +635,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
             var claims = await Task.WhenAll(Enumerable.Range(0, 4).Select(async _ =>
             {
                 await using var workerDb = CreateSqlDbContext();
-                var reg = new ResourceRegistryService(workerDb, TimeProvider.System);
+                var reg = new VideoJobRegistryService(workerDb, TimeProvider.System);
                 return await reg.ClaimNextVideoJobAsync(jobType, 3);
             }));
 
@@ -695,8 +700,8 @@ public sealed class VideoWorkerPipelineTests : IDisposable
 
         try
         {
-            var registry = new ResourceRegistryService(db, TimeProvider.System);
-            var summary = await registry.RecoverStaleVideoJobsAsync(jobType, TimeSpan.FromMinutes(3), 3, []);
+            var videoJobs = new VideoJobRegistryService(db, TimeProvider.System);
+            var summary = await videoJobs.RecoverStaleVideoJobsAsync(jobType, TimeSpan.FromMinutes(3), 3, []);
 
             Assert.Equal(1, summary.RequeuedCount);
             Assert.Single(summary.TerminalFailedJobs);
@@ -738,7 +743,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
         {
             var workspace = sp.GetRequiredService<LocalWorkspaceManager>();
             var uploadPipeline = CreateUploadPipeline(db, workspace);
-            var registry = sp.GetRequiredService<ResourceRegistryService>();
+            var videoJobs = sp.GetRequiredService<VideoJobRegistryService>();
             var executor = sp.GetRequiredService<VideoJobExecutionService>();
 
             await using var fs = File.OpenRead(GetDatasetPath("vid06.mp4"));
@@ -750,7 +755,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
             await db.ResourceJobs.Where(j => j.Id == jobId)
                 .ExecuteUpdateAsync(s => s.SetProperty(j => j.JobType, jobType));
 
-            var claimedAttempt1 = await registry.ClaimNextVideoJobAsync(jobType, 3);
+            var claimedAttempt1 = await videoJobs.ClaimNextVideoJobAsync(jobType, 3);
             Assert.NotNull(claimedAttempt1);
             Assert.Equal(1, claimedAttempt1!.AttemptCount);
 
@@ -798,6 +803,8 @@ public sealed class VideoWorkerPipelineTests : IDisposable
             var workspace = sp.GetRequiredService<LocalWorkspaceManager>();
             var uploadPipeline = CreateUploadPipeline(db, workspace);
             var registry = sp.GetRequiredService<ResourceRegistryService>();
+            var objectRegistry = sp.GetRequiredService<ResourceObjectRegistryService>();
+            var videoJobs = sp.GetRequiredService<VideoJobRegistryService>();
 
             await using var fs = File.OpenRead(GetDatasetPath("vid06.mp4"));
             var up = await uploadPipeline.UploadAsync(new VideoUploadRequest(
@@ -808,12 +815,14 @@ public sealed class VideoWorkerPipelineTests : IDisposable
             await db.ResourceJobs.Where(j => j.Id == jobId)
                 .ExecuteUpdateAsync(s => s.SetProperty(j => j.JobType, jobType));
 
-            var claimed = await registry.ClaimNextVideoJobAsync(jobType, 3);
+            var claimed = await videoJobs.ClaimNextVideoJobAsync(jobType, 3);
             Assert.NotNull(claimed);
 
             // Simulate commit failing BEFORE SQL commit (Job stays Running)
             var uncommittedExecutor = new VideoJobExecutionService(
                 registry,
+                objectRegistry,
+                videoJobs,
                 workspace,
                 sp.GetRequiredService<IVideoInspector>(),
                 sp.GetRequiredService<IVideoProcessor>(),
@@ -885,7 +894,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
         {
             var workspace = sp.GetRequiredService<LocalWorkspaceManager>();
             var uploadPipeline = CreateUploadPipeline(db, workspace);
-            var registry = sp.GetRequiredService<ResourceRegistryService>();
+            var videoJobs = sp.GetRequiredService<VideoJobRegistryService>();
             var executor = sp.GetRequiredService<VideoJobExecutionService>();
 
             await using var fs = File.OpenRead(GetDatasetPath("vid06.mp4"));
@@ -899,7 +908,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
             await db.ResourceJobs.Where(j => j.Id == jobId)
                 .ExecuteUpdateAsync(s => s.SetProperty(j => j.JobType, jobType));
 
-            var claimed = await registry.ClaimNextVideoJobAsync(jobType, 3);
+            var claimed = await videoJobs.ClaimNextVideoJobAsync(jobType, 3);
             Assert.NotNull(claimed);
 
             var execRes = await executor.ExecuteClaimedJobAsync(claimed!);
@@ -995,6 +1004,8 @@ public sealed class VideoWorkerPipelineTests : IDisposable
             o.UseSqlServer(GetSqlConnectionString(), sql =>
                 sql.MigrationsHistoryTable("__EFMigrationsHistory", ResourceLabDbContext.Schema)));
         services.AddScoped<ResourceRegistryService>();
+        services.AddScoped<ResourceObjectRegistryService>();
+        services.AddScoped<VideoJobRegistryService>();
         services.AddScoped<VideoJobExecutionService>();
         services.AddLogging();
         return services.BuildServiceProvider();
@@ -1041,6 +1052,7 @@ public sealed class VideoWorkerPipelineTests : IDisposable
             ingest,
             workspace,
             new ResourceRegistryService(db, TimeProvider.System),
+            new VideoJobRegistryService(db, TimeProvider.System),
             new FfprobeVideoInspector(videoOpts),
             videoOpts,
             NullLogger<VideoUploadPipelineService>.Instance);

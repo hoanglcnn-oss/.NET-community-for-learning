@@ -86,7 +86,11 @@ public sealed class ImageUploadPipelineService
         ImageUploadRequest request,
         CancellationToken ct = default)
     {
+        // Shared ingestion chịu trách nhiệm staging, nhận diện loại file theo nội dung,
+        // giới hạn kích thước và quét malware.
         var ingest = await _ingestService.IngestAsync(request.Content, ct);
+        // Ingestion đã cleanup hoặc quarantine dữ liệu bị reject; mọi kết quả khác Accepted
+        // được map trực tiếp thành reject ingestion.
         if (ingest.Status != UploadIngestStatus.Accepted)
         {
             return new ImageUploadResult(
@@ -103,6 +107,8 @@ public sealed class ImageUploadPipelineService
 
         try
         {
+            // Shared ingestion không gắn với một resource type cụ thể; validation riêng
+            // của pipeline bắt đầu tại đây bằng việc yêu cầu detected type phải là image.
             if (ingest.DetectedType?.ResourceType != ResourceObjectType.Images)
             {
                 return new ImageUploadResult(

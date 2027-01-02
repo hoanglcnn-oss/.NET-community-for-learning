@@ -9,6 +9,11 @@ public sealed record DetectedFileType(
     string MediaType,
     string CanonicalExtension);
 
+/// <summary>
+/// Nhận diện loại file dựa trên signature của nội dung thay vì extension hay Content-Type.
+/// Cách này chỉ kiểm tra các byte header; không xác thực toàn bộ cấu trúc container và
+/// cũng không chứng minh decoder có thể xử lý được file.
+/// </summary>
 public sealed class FileSignatureInspector
 {
     private readonly FileFormatInspector _inspector = new();
@@ -129,6 +134,9 @@ public sealed class FileSignatureInspector
         };
     }
 
+    // Các container mà thư viện FileSignatures không hỗ trợ (WebP, ISO BMFF MP4/MOV,
+    // WebM/Matroska) được nhận diện tại đây từ header bytes trước khi Inspect fallback
+    // sang FileSignatures.
     private static DetectedFileType? DetectAdditionalContainerFormats(ReadOnlySpan<byte> header)
     {
         // WebP: "RIFF" <4 bytes> "WEBP"

@@ -50,6 +50,7 @@ public sealed class UploadIngestService
         long? maxInputSizeBytes = null,
         bool videoToAudioExtraction = false)
     {
+        // 1. Stage input, áp giới hạn kích thước input và tính SHA-256
         var uploadId = Guid.NewGuid().ToString("N");
         var sourcePath = _workspace.GetUploadSourcePath(uploadId);
 
@@ -67,11 +68,16 @@ public sealed class UploadIngestService
                 bufferSize: 81920,
                 useAsync: true))
             {
+                // Dùng lại một buffer 80 KiB cho mỗi lần đọc. Cách này chỉ chặn allocation
+                // theo từng lần đọc, không có nghĩa toàn bộ request chỉ dùng 80 KiB RAM:
+                // dữ liệu được ghi xuống local workspace và băm incremental trong cùng vòng lặp.
                 var buffer = new byte[81920];
                 int read;
                 while ((read = await content.ReadAsync(buffer, ct)) > 0)
                 {
                     totalBytes += read;
+                    // Kiểm tra giới hạn dựa trên số byte thực đọc, không dựa vào độ dài khai báo.
+                    // Vượt giới hạn thì dừng ngay và xóa phần file đã stage.
                     if (totalBytes > (maxInputSizeBytes ?? _options.MaxUploadSizeBytes))
                     {
                         await fs.DisposeAsync();
@@ -108,10 +114,14 @@ public sealed class UploadIngestService
         }
         catch
         {
+            // Staging có thể lỗi giữa chừng; dọn phần upload còn dở trước khi ném lỗi ra ngoài.
             _workspace.CleanupUpload(uploadId);
             throw;
         }
 
+        // 2. Nhận diện loại file từ nội dung
+        // Phương pháp inspection được chọn theo input type/mode; mọi inspector đều dựa vào
+        // nội dung file, không tin extension hay Content-Type do client gửi lên.
         var detected = videoToAudioExtraction
             ? _signatureInspector.InspectVideoAudioCandidate(sourcePath)
             : expectedType == ResourceObjectType.Audios
@@ -130,6 +140,9 @@ public sealed class UploadIngestService
                 "Unsupported or unrecognized file signature.");
         }
 
+        // 3. Áp dụng giới hạn dung lượng theo loại file
+        // Stage 1 đã áp giới hạn input chung trong lúc streaming khi chưa biết loại file;
+        // đến đây mới áp giới hạn riêng theo detected resource type.
         var maxForType = detected.ResourceType switch
         {
             ResourceObjectType.Images => _options.MaxImageSizeBytes,
@@ -152,6 +165,7 @@ public sealed class UploadIngestService
                 $"Payload size {totalBytes} exceeded limit {maxForType} for {detected.ResourceType}.");
         }
 
+        // 4. Quét malware và áp dụng policy fail-closed
         MalwareScanResult scanResult;
         try
         {
@@ -159,11 +173,13 @@ public sealed class UploadIngestService
         }
         catch (Exception ex)
         {
+            // Lỗi scanner được quy về Unavailable để nhánh fail-closed bên dưới reject upload.
             scanResult = new MalwareScanResult(MalwareScanVerdict.Unavailable, Detail: ex.Message);
         }
 
         if (scanResult.Verdict == MalwareScanVerdict.Infected)
         {
+            // File Infected bị reject và đưa vào quarantine thay vì xóa tại chỗ.
             var quarantinePath = _workspace.MoveToQuarantine(uploadId);
             return new UploadIngestResult(
                 UploadIngestStatus.RejectedMalwareDetected,
@@ -177,6 +193,8 @@ public sealed class UploadIngestService
 
         if (scanResult.Verdict != MalwareScanVerdict.Clean)
         {
+            // Fail-closed: chỉ verdict Clean rõ ràng mới được đi tiếp; Unavailable hoặc mọi
+            // verdict không xác nhận được Clean đều reject và cleanup dữ liệu đã stage.
             _workspace.CleanupUpload(uploadId);
             return new UploadIngestResult(
                 UploadIngestStatus.RejectedScannerUnavailable,
@@ -188,6 +206,12 @@ public sealed class UploadIngestService
                 scanResult.Detail ?? "Malware scanner unavailable (fail-closed).");
         }
 
+        // 5. Trả kết quả ingestion đã chấp nhận
+        // UploadIngestResult là contract giữa shared ingestion và resource-specific pipeline:
+        // nó cung cấp source đã stage, kích thước, SHA-256 và loại file đã nhận diện.
+        // Accepted chỉ có nghĩa file đã vượt qua các ingestion check; Resource chưa Ready
+        // và chưa có object nào được publish lên Object Storage. Verdict Clean chỉ là kết quả
+        // của một lớp kiểm tra, không phải bảo đảm tuyệt đối file không chứa malware.
         return new UploadIngestResult(
             UploadIngestStatus.Accepted,
             uploadId,
